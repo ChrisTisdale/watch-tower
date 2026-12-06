@@ -58,7 +58,7 @@ fn rust_sources(root: &Path) -> Vec<String> {
     files_with_extension(root, "rs", &mut files);
     files
         .iter()
-        .map(|path| std::fs::read_to_string(path).unwrap())
+        .map(|path| std::fs::read_to_string(path).unwrap().replace("\r\n", "\n"))
         .collect()
 }
 
