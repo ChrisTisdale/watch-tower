@@ -1,11 +1,12 @@
 name: Set up Rust
 description: >
   Installs the toolchain pinned in rust-toolchain.toml, the system libraries
-  GPUI needs on Linux, and a cargo cache.
+  GPUI needs on Linux, CI build settings, and a cargo cache.
 
 runs:
   using: composite
   steps:
+    # rustup reads rust-toolchain.toml and installs the pinned toolchain.
     - run: rustup toolchain install
       shell: bash
     - name: Install Linux GPUI dependencies
@@ -17,4 +18,31 @@ runs:
           libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
           libfontconfig-dev libfreetype-dev libx11-xcb-dev libxcb1-dev \
           libssl-dev libzstd-dev libasound2-dev
+    # CI checks that the code builds, lints and passes its tests; it ships
+    # nothing and debugs nothing. Profiles in Cargo's home config override the
+    # ones in Cargo.toml, so these apply only here.
+    - name: Use faster CI build profiles
+      shell: bash
+      run: |
+        cat >> "${CARGO_HOME:-$HOME/.cargo}/config.toml" <<'TOML'
+        # No debug info, and unoptimized dependencies (Cargo.toml optimizes
+        # them so the app is usable when run locally).
+        [profile.dev]
+        debug = false
+        [profile.dev.package."*"]
+        opt-level = 0
+
+        # Still an optimized build, but without fat LTO and a single codegen
+        # unit, which only make the shipped binary smaller and faster.
+        [profile.release]
+        lto = false
+        codegen-units = 16
+        TOML
     - uses: Swatinem/rust-cache@v2
+      with:
+        # Bump when the CI build settings above change, so a cache built with
+        # the old settings isn't restored and rebuilt on every run.
+        prefix-key: v1-rust
+        # Only main saves caches: GitHub keeps 10 GB per repository, and GPUI
+        # builds are large, so pull requests reuse main's instead.
+        save-if: ${{ github.ref == 'refs/heads/main' }}
