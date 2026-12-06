@@ -1,0 +1,7 @@
+# Spelling check settings: https://github.com/crate-ci/typos
+[files]
+extend-exclude = [
+    "*.icns",
+    "*.ico",
+    "*.png",
+]

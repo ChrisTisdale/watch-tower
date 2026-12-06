@@ -1,0 +1,17 @@
+[package]
+name = "watch-tower-ui"
+version = { workspace = true }
+description = "The Watch Tower window, built with GPUI."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui-kit = { workspace = true }

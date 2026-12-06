@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/*",
+    "watch-tower",
+]
+
+[workspace.package]
+version = "0.1.0"
+authors = ["Chris Tisdale"]
+readme = "README.md"
+rust-version = "1.100.1"
+repository = "https://github.com/ChrisTisdale/watch-tower"
+license = "GPL-3.0-or-later"
+edition = "2024"
+
+[workspace.dependencies]
+gpui-kit = { version = "0.12.0" }
+
+# Workspace crates.
+watch-tower-ui = { path = "crates/watch-tower-ui" }
+
+[workspace.lints.rust]
+unused_qualifications = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+redundant_pub_crate = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+allow_attributes_without_reason = "warn"
+clone_on_ref_ptr = "warn"
+let_underscore_must_use = "warn"
+as_conversions = "warn"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+
+# GPUI is slow unoptimized; optimize dependencies in debug builds so the app
+# is usable there, keeping the crate itself fast to build.
+[profile.dev.package."*"]
+opt-level = 2

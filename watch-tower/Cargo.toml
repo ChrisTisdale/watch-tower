@@ -1,0 +1,19 @@
+[package]
+name = "watch-tower"
+version = { workspace = true }
+description = "A desktop viewer for tailing and searching log files."
+keywords = ["log", "tail", "viewer", "search", "gpui"]
+categories = ["development-tools", "gui"]
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+watch-tower-ui = { workspace = true }
