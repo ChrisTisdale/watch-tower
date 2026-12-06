@@ -43,7 +43,9 @@ pub use macos::set_dock_icon as install;
 
 /// Sets the application icon for platforms that take it from the running process.
 #[cfg(not(target_os = "macos"))]
-pub const fn install() {}
+pub fn install() {
+    tracing::trace!("The application icon is not set on the running process on this platform");
+}
 
 /// The icon to set on each window, where the platform takes one.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

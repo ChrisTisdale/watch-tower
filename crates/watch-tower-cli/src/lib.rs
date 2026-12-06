@@ -178,7 +178,10 @@ mod tests {
     #[test]
     fn files_open_by_default_and_with_the_open_command() {
         let expected = Command::Open {
-            files: vec![std::path::absolute("app.log").unwrap(), PathBuf::from("/var/log/b.log")],
+            files: vec![
+                std::path::absolute("app.log").unwrap(),
+                std::path::absolute("/var/log/b.log").unwrap(),
+            ],
         };
         assert_eq!(
             parse(["watch-tower", "app.log", "/var/log/b.log"]).unwrap(),
