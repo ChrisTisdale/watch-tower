@@ -24,7 +24,10 @@ runs:
     - name: Use faster CI build profiles
       shell: bash
       run: |
-        cat >> "${CARGO_HOME:-$HOME/.cargo}/config.toml" <<'TOML'
+        # Cargo's home directory doesn't exist yet on every runner (macOS).
+        cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+        mkdir -p "$cargo_home"
+        cat >> "$cargo_home/config.toml" <<'TOML'
         # No debug info, and unoptimized dependencies (Cargo.toml optimizes
         # them so the app is usable when run locally).
         [profile.dev]
