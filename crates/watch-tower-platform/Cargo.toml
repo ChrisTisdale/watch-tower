@@ -1,0 +1,23 @@
+[package]
+name = "watch-tower-platform"
+version = { workspace = true }
+description = "Platform integration for Watch Tower: the application ID and icon. The only crate with unsafe code."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+image = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true }
+objc2-foundation = { workspace = true }

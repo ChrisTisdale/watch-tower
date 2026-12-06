@@ -1,0 +1,17 @@
+[package]
+name = "watch-tower-build"
+version = { workspace = true }
+description = "Build-script helper that compiles resource files into a Watch Tower crate."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = { workspace = true }

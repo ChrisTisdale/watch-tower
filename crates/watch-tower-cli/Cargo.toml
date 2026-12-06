@@ -1,0 +1,24 @@
+[package]
+name = "watch-tower-cli"
+version = { workspace = true }
+description = "The Watch Tower command line: parsing, shell completions and their errors."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { workspace = true }
+clap_complete = { workspace = true }
+snafu = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+tempfile = { workspace = true }

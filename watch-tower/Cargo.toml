@@ -15,5 +15,14 @@ edition = { workspace = true }
 [lints]
 workspace = true
 
+# Only a binary: the code is in the library crates under crates/.
 [dependencies]
+snafu = { workspace = true }
+tracing = { workspace = true }
+watch-tower-cli = { workspace = true }
+watch-tower-config = { workspace = true }
 watch-tower-ui = { workspace = true }
+
+[build-dependencies]
+embed-resource = { workspace = true }
+watch-tower-build = { workspace = true }

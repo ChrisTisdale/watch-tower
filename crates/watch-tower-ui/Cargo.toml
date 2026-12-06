@@ -1,7 +1,7 @@
 [package]
 name = "watch-tower-ui"
 version = { workspace = true }
-description = "The Watch Tower window, built with GPUI."
+description = "The Watch Tower window: tabs and themes, built with GPUI."
 publish = false
 authors = { workspace = true }
 rust-version = { workspace = true }
@@ -15,3 +15,19 @@ workspace = true
 
 [dependencies]
 gpui-kit = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+watch-tower-config = { workspace = true }
+watch-tower-localization = { workspace = true, features = ["gpui"] }
+watch-tower-platform = { workspace = true }
+watch-tower-text = { workspace = true }
+
+[build-dependencies]
+watch-tower-build = { workspace = true }
+
+[dev-dependencies]
+# TestAppContext and #[gpui_kit::test], for tests of GPUI entities.
+gpui-kit = { workspace = true, features = ["test-support"] }
+rstest = { workspace = true }
+tempfile = { workspace = true }

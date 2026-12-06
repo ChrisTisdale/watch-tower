@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Watch Tower
+GenericName=Log Viewer
+Comment=Tail and search log files
+Exec=watch-tower %F
+Icon=io.github.christisdale.WatchTower
+Terminal=false
+Categories=Development;Utility;Monitor;
+Keywords=log;tail;search;viewer;
+MimeType=text/plain;text/x-log;
+StartupNotify=true
+StartupWMClass=io.github.christisdale.WatchTower

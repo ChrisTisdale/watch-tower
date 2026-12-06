@@ -1,0 +1,98 @@
+/*
+ * watch-tower
+ * Copyright (C) 2026 Chris Tisdale
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+use crate::app::application::WatchTower;
+use crate::commands::actions::register_global_actions;
+use crate::commands::menus;
+use crate::state::AppState;
+use crate::style::{TRAFFIC_LIGHT_POSITION, WINDOW_MIN_SIZE, default_window_bounds};
+use crate::theme;
+use crate::{natural_sort, session_state};
+use gpui_kit::{App, AppContext, QuitMode, TitlebarOptions, WindowBounds, WindowOptions};
+use std::path::PathBuf;
+use tracing::{debug, error, info, trace};
+use watch_tower_config::AppConfig;
+use watch_tower_localization::{self as localization, translate};
+use watch_tower_platform as app_icon;
+
+fn on_run(config: AppConfig, files: Vec<PathBuf>, cx: &mut App) {
+    info!("Starting Watch Tower application runtime");
+    debug!("Initializing gpui-kit runtime subsystem");
+    gpui_kit::init(cx);
+    cx.set_global(AppState::new(config));
+
+    theme::init_and_watch(cx);
+
+    app_icon::install();
+    cx.activate(true);
+    trace!("Registering global action handlers");
+    register_global_actions(cx);
+    menus::set_app_menus(cx);
+
+    let saved = session_state::SessionState::load().window;
+    let window_bounds = match saved {
+        Some(g) if g.maximized => WindowBounds::Maximized(g.bounds()),
+        Some(g) => WindowBounds::Windowed(g.bounds()),
+        None => WindowBounds::Windowed(default_window_bounds(None, cx)),
+    };
+    // The tab strip is the title bar: the window draws it, and moves itself
+    // from its empty space.
+    let options = WindowOptions {
+        window_bounds: Some(window_bounds),
+        window_min_size: Some(WINDOW_MIN_SIZE),
+        titlebar: Some(TitlebarOptions {
+            title: Some(translate!("app-title").into()),
+            appears_transparent: true,
+            traffic_light_position: Some(TRAFFIC_LIGHT_POSITION),
+        }),
+        app_owns_titlebar_drag: true,
+        app_id: Some(app_icon::APP_ID.to_owned()),
+        icon: app_icon::window_icon(),
+        ..Default::default()
+    };
+
+    debug!("Opening primary application window");
+    if let Err(err) = gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| {
+            let mut watch_tower = WatchTower::new(window, cx);
+            let mut files = files;
+            files.sort_by(|a, b| natural_sort::natural_path_cmp(a, b));
+            for path in files {
+                watch_tower.open_file(path, window, cx);
+            }
+            watch_tower
+        })
+    }) {
+        error!(error = %err, "Failed to open primary application window");
+        // Without a window there is nothing to show the error in, and on
+        // macOS quitting doesn't return to `main`, so report it and exit.
+        eprintln!("Watch Tower couldn't open its window: {err:#}");
+        std::process::exit(1);
+    }
+}
+
+/// Starts the application and opens `files` in tabs. Returns when the
+/// application quits.
+pub fn run(app_config: AppConfig, files: Vec<PathBuf>) {
+    let locale = &app_config.config().locale;
+    localization::configure(locale.locale.as_deref(), locale.number_format());
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(|cx: &mut App| on_run(app_config, files, cx));
+}

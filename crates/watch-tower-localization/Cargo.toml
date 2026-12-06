@@ -1,0 +1,32 @@
+[package]
+name = "watch-tower-localization"
+version = { workspace = true }
+description = "Translations and number formatting for Watch Tower, with the catalogs compiled in."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+# `FluentArg` for GPUI's `SharedString`, so UI text can be passed to `translate!`.
+gpui = ["dep:gpui-kit"]
+
+[dependencies]
+fluent = { workspace = true }
+gpui-kit = { workspace = true, optional = true }
+icu = { workspace = true }
+sys-locale = { workspace = true }
+tracing = { workspace = true }
+unic-langid = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+
+[build-dependencies]
+watch-tower-build = { workspace = true }

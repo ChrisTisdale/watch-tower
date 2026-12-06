@@ -1,0 +1,104 @@
+/*
+ * watch-tower
+ * Copyright (C) 2026 Chris Tisdale
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+//! Platform integration: the application ID and the application icon at
+//! runtime.
+//!
+//! Each platform takes the icon differently:
+//!
+//! - macOS shows the icon of the application bundle in the Dock. When the
+//!   executable runs outside a bundle, as it does under `cargo run`, the icon
+//!   is set on the running application instead.
+//! - Windows reads the icon from the executable's resources, which the build
+//!   script embeds.
+//! - On Linux and FreeBSD, Wayland compositors don't take an icon from the
+//!   window. They match the window's application ID, [`APP_ID`], to an
+//!   installed desktop entry of the same name and show that entry's themed
+//!   icon; `resources/linux/install.sh` installs both. Builds with the `x11`
+//!   feature also run under X11, where the ID becomes the window class and
+//!   the icon is set on each window as well.
+
+/// The application ID: the Wayland `app_id`, the X11 window class, and the
+/// name of the desktop entry and themed icon under `resources/linux/`.
+pub const APP_ID: &str = "io.github.christisdale.WatchTower";
+
+/// Sets the application icon for platforms that take it from the running process.
+#[cfg(target_os = "macos")]
+pub use macos::set_dock_icon as install;
+
+/// Sets the application icon for platforms that take it from the running process.
+#[cfg(not(target_os = "macos"))]
+pub fn install() {
+    tracing::trace!("The application icon is not set on the running process on this platform");
+}
+
+/// The icon to set on each window, where the platform takes one.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[must_use]
+pub fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    const PNG: &[u8] = include_bytes!("../../../resources/icons/watch-tower.png");
+    match image::load_from_memory_with_format(PNG, image::ImageFormat::Png) {
+        Ok(icon) => Some(std::sync::Arc::new(icon.into_rgba8())),
+        Err(err) => {
+            tracing::warn!(error = %err, "Failed to decode the window icon");
+            None
+        }
+    }
+}
+
+/// The icon to set on each window, where the platform takes one.
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+#[must_use]
+pub const fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use objc2::AllocAnyThread as _;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    const ICNS: &[u8] = include_bytes!("../../../resources/icons/watch-tower.icns");
+
+    /// Sets the Dock icon of the running application.
+    pub fn set_dock_icon() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            tracing::warn!("The Dock icon can only be set from the main thread");
+            return;
+        };
+
+        let data = NSData::with_bytes(ICNS);
+        let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+            tracing::warn!("Failed to decode the Dock icon");
+            return;
+        };
+
+        let app = NSApplication::sharedApplication(mtm);
+
+        #[expect(
+            unsafe_code,
+            reason = "AppKit's icon setter is unsafe; it is the only unsafe call"
+        )]
+        // SAFETY: called on the main thread with a valid, retained image.
+        unsafe {
+            app.setApplicationIconImage(Some(&image));
+        }
+    }
+}

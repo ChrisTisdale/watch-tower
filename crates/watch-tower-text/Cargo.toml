@@ -1,0 +1,14 @@
+[package]
+name = "watch-tower-text"
+version = { workspace = true }
+description = "Text for Watch Tower: control-character escaping."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
