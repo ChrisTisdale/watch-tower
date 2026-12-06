@@ -1,6 +1,9 @@
 # Spelling check settings: https://github.com/crate-ci/typos
 [files]
 extend-exclude = [
+    "crates/watch-tower-localization/locales/*.ftl",
+    "!crates/watch-tower-localization/locales/en-US.ftl",
+    "themes/",
     "*.icns",
     "*.ico",
     "*.png",

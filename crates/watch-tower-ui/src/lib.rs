@@ -16,41 +16,26 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The Watch Tower window, built with GPUI.
+//! The Watch Tower window, built with GPUI: the application shell, one tab
+//! per open file, and themes.
+//!
+//! [`run`] starts the application. Everything else is private to this crate;
+//! the work that doesn't need GPUI (configuration, localization, text) lives
+//! in crates of its own.
 
 mod app;
+mod commands;
+mod controls;
+mod highlight_engine;
+mod natural_sort;
+mod resources;
+mod session;
+mod session_state;
+mod startup;
+mod state;
+mod style;
+mod theme;
+#[cfg(test)]
+mod translation_keys;
 
-use app::WatchTower;
-use gpui_kit::{App, AppContext as _, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-
-/// Starts the application and opens its window. Returns when the application quits.
-pub fn run() {
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(on_run);
-}
-
-fn on_run(cx: &mut App) {
-    gpui_kit::init(cx);
-    cx.activate(true);
-
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(
-            None,
-            size(px(1200.0), px(800.0)),
-            cx,
-        )),
-        window_min_size: Some(size(px(640.0), px(400.0))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Watch Tower".into()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-
-    if let Err(err) = gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| WatchTower)) {
-        eprintln!("Watch Tower couldn't open its window: {err}");
-        std::process::exit(1);
-    }
-}
+pub use startup::run;

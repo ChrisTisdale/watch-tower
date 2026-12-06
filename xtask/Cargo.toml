@@ -1,0 +1,20 @@
+[package]
+name = "xtask"
+version = { workspace = true }
+description = "Workspace tasks for Watch Tower, run with `cargo xtask`."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { workspace = true }
+png = { version = "0.18.1" }
+resvg = { version = "0.49.0", default-features = false }
+snafu = { workspace = true }

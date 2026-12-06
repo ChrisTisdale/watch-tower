@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22304a"/>
+      <stop offset="1" stop-color="#0c1220"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="1" y1="0" x2="0" y2="0">
+      <stop offset="0" stop-color="#ffd27a" stop-opacity="0.85"/>
+      <stop offset="0.55" stop-color="#ffb547" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ffb547" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fff3d1"/>
+      <stop offset="0.45" stop-color="#ffc35c" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffb547" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tower" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#e9eef6"/>
+      <stop offset="1" stop-color="#aab6c8"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)" filter="url(#shadow)"/>
+
+  <g clip-path="url(#tile)">
+    <!-- Log lines: a short timestamp, then the message -->
+    <g fill="#34445e">
+      <rect x="180" y="262" width="70"  height="30" rx="15"/><rect x="270" y="262" width="250" height="30" rx="15"/>
+      <rect x="180" y="342" width="70"  height="30" rx="15"/><rect x="270" y="342" width="190" height="30" rx="15"/>
+      <rect x="180" y="502" width="70"  height="30" rx="15"/><rect x="270" y="502" width="230" height="30" rx="15"/>
+      <rect x="180" y="582" width="70"  height="30" rx="15"/><rect x="270" y="582" width="150" height="30" rx="15"/>
+      <rect x="180" y="662" width="70"  height="30" rx="15"/><rect x="270" y="662" width="210" height="30" rx="15"/>
+      <rect x="180" y="742" width="70"  height="30" rx="15"/><rect x="270" y="742" width="120" height="30" rx="15"/>
+    </g>
+
+    <!-- Beam from the lantern across the log -->
+    <polygon points="700,404 100,330 100,530" fill="url(#beam)"/>
+
+    <!-- The line the beam finds -->
+    <rect x="180" y="422" width="70"  height="30" rx="15" fill="#c98a2e"/>
+    <rect x="270" y="422" width="280" height="30" rx="15" fill="#ffc35c"/>
+
+    <!-- Ground -->
+    <rect x="100" y="842" width="824" height="90" fill="#0a0f1a"/>
+  </g>
+
+  <!-- Tower -->
+  <g>
+    <!-- Body -->
+    <polygon points="650,480 750,480 790,846 610,846" fill="url(#tower)"/>
+    <!-- Bands -->
+    <polygon points="658,555 742,555 750,628 650,628" fill="#e0565b"/>
+    <polygon points="642,703 758,703 766,776 634,776" fill="#e0565b"/>
+    <!-- Door -->
+    <path d="M684,846 v-46 a16,16 0 0 1 32,0 v46 z" fill="#1a2335"/>
+    <!-- Gallery -->
+    <rect x="618" y="462" width="164" height="24" rx="6" fill="#d5dde9"/>
+    <!-- Lantern room -->
+    <rect x="652" y="372" width="96" height="92" rx="10" fill="#1a2335"/>
+    <rect x="664" y="384" width="72" height="68" rx="6" fill="#ffd27a"/>
+    <!-- Roof -->
+    <polygon points="636,376 764,376 700,304" fill="#e0565b"/>
+    <circle cx="700" cy="298" r="12" fill="#e0565b"/>
+  </g>
+
+  <!-- Light glow -->
+  <circle cx="700" cy="418" r="70" fill="url(#glow)"/>
+</svg>

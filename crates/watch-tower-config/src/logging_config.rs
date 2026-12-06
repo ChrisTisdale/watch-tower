@@ -1,0 +1,587 @@
+/*
+ * watch-tower
+ * Copyright (C) 2026 Chris Tisdale
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+use crate::config_enum::config_enum;
+use crate::logging_error::{
+    CreateAppenderSnafu, CreateLogDirectorySnafu, ResolveLogDirectorySnafu, SetGlobalDefaultSnafu, SetLoggerSnafu,
+};
+use crate::{AppDirectories, InvalidValue, LoggingError, StringOrI64Visitor};
+use bitflags::bitflags;
+use serde::{Deserialize, Deserializer, Serialize};
+use snafu::ResultExt;
+use std::env;
+use std::fmt::Display;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::{Arc, Mutex};
+use tracing::level_filters::LevelFilter;
+use tracing::subscriber;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
+use tracing_log::{LogTracer, log};
+use tracing_subscriber::fmt::format::FmtSpan;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::{Layer, Registry};
+
+/// The accepted span event values, for error messages.
+const SPANS: &str = "none or new or enter or exit or close or all";
+
+const DEFAULT_LOG_FILE: &str = "watchtower.log";
+
+/// Every log file ends in this, so retention never deletes other files.
+const LOG_FILE_SUFFIX: &str = "log";
+
+config_enum! {
+    /// The most detailed level of diagnostic messages written.
+    pub enum LoggingLevel("log level") {
+        /// Nothing is logged.
+        Off = 0 => "off",
+        /// Everything, including the most detailed tracing.
+        Trace = 1 => "trace",
+        /// Debugging messages and above.
+        Debug = 2 => "debug",
+        /// Informational messages and above.
+        Info = 3 => "info",
+        /// Warnings and errors.
+        #[default]
+        Warn = 4 => "warn",
+        /// Errors only.
+        Error = 5 => "error",
+    }
+}
+
+impl From<LevelFilter> for LoggingLevel {
+    fn from(value: LevelFilter) -> Self {
+        match value {
+            LevelFilter::OFF => Self::Off,
+            LevelFilter::TRACE => Self::Trace,
+            LevelFilter::DEBUG => Self::Debug,
+            LevelFilter::INFO => Self::Info,
+            LevelFilter::WARN => Self::Warn,
+            LevelFilter::ERROR => Self::Error,
+        }
+    }
+}
+
+impl From<LoggingLevel> for LevelFilter {
+    fn from(value: LoggingLevel) -> Self {
+        match value {
+            LoggingLevel::Off => Self::OFF,
+            LoggingLevel::Trace => Self::TRACE,
+            LoggingLevel::Debug => Self::DEBUG,
+            LoggingLevel::Info => Self::INFO,
+            LoggingLevel::Warn => Self::WARN,
+            LoggingLevel::Error => Self::ERROR,
+        }
+    }
+}
+
+impl From<log::LevelFilter> for LoggingLevel {
+    fn from(value: log::LevelFilter) -> Self {
+        match value {
+            log::LevelFilter::Off => Self::Off,
+            log::LevelFilter::Trace => Self::Trace,
+            log::LevelFilter::Debug => Self::Debug,
+            log::LevelFilter::Info => Self::Info,
+            log::LevelFilter::Warn => Self::Warn,
+            log::LevelFilter::Error => Self::Error,
+        }
+    }
+}
+
+impl From<LoggingLevel> for log::LevelFilter {
+    fn from(value: LoggingLevel) -> Self {
+        match value {
+            LoggingLevel::Off => Self::Off,
+            LoggingLevel::Trace => Self::Trace,
+            LoggingLevel::Debug => Self::Debug,
+            LoggingLevel::Info => Self::Info,
+            LoggingLevel::Warn => Self::Warn,
+            LoggingLevel::Error => Self::Error,
+        }
+    }
+}
+
+bitflags! {
+    /// The span events written to the diagnostic log.
+    #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+    pub struct TracingSpan: u8 {
+        /// When a span is created.
+        const NEW = 0b0001;
+        /// When a span is entered.
+        const ENTER = 0b0010;
+        /// When a span is exited.
+        const EXIT = 0b0100;
+        /// When a span is closed.
+        const CLOSE = 0b1000;
+    }
+}
+
+impl TracingSpan {
+    /// No span events.
+    pub const NONE: Self = Self::empty();
+    /// Every span event.
+    pub const ALL: Self = Self::all();
+
+    /// Each event with the name it is written and read as.
+    const NAMED: [(Self, &'static str); 4] = [
+        (Self::NEW, "New"),
+        (Self::ENTER, "Enter"),
+        (Self::EXIT, "Exit"),
+        (Self::CLOSE, "Close"),
+    ];
+}
+
+impl Default for TracingSpan {
+    fn default() -> Self {
+        Self::ENTER | Self::CLOSE | Self::EXIT
+    }
+}
+
+impl TryFrom<i64> for TracingSpan {
+    type Error = InvalidValue;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        u8::try_from(value)
+            .ok()
+            .and_then(Self::from_bits)
+            .ok_or_else(|| InvalidValue::new("span events", value, SPANS))
+    }
+}
+
+/// Reads `none`, `all`, or event names joined by `|`, ignoring case.
+impl FromStr for TracingSpan {
+    type Err = InvalidValue;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.eq_ignore_ascii_case("none") {
+            return Ok(Self::NONE);
+        }
+        if s.eq_ignore_ascii_case("all") {
+            return Ok(Self::ALL);
+        }
+        s.split('|')
+            .map(str::trim)
+            .try_fold(Self::NONE, |spans, name| {
+                Self::NAMED
+                    .iter()
+                    .find(|(_, known)| known.eq_ignore_ascii_case(name))
+                    .map(|&(span, _)| spans | span)
+                    .ok_or_else(|| InvalidValue::new("span events", name, SPANS))
+            })
+    }
+}
+
+impl Serialize for TracingSpan {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for TracingSpan {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(StringOrI64Visitor::<Self>::new(SPANS))
+    }
+}
+
+impl From<TracingSpan> for FmtSpan {
+    fn from(value: TracingSpan) -> Self {
+        [
+            (TracingSpan::NEW, Self::NEW),
+            (TracingSpan::ENTER, Self::ENTER),
+            (TracingSpan::EXIT, Self::EXIT),
+            (TracingSpan::CLOSE, Self::CLOSE),
+        ]
+        .into_iter()
+        .filter(|&(span, _)| value.contains(span))
+        .fold(Self::NONE, |events, (_, event)| events | event)
+    }
+}
+
+/// Written as `None`, `All`, or event names joined by ` | `.
+impl Display for TracingSpan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.is_empty() {
+            return f.write_str("None");
+        }
+        if self.is_all() {
+            return f.write_str("All");
+        }
+        let mut names = Self::NAMED
+            .iter()
+            .filter(|&&(span, _)| self.contains(span))
+            .map(|&(_, name)| name);
+        if let Some(first) = names.next() {
+            f.write_str(first)?;
+        }
+        names.try_for_each(|name| write!(f, " | {name}"))
+    }
+}
+
+config_enum! {
+    /// How often a new diagnostic log file is started.
+    pub enum RotationType("log rotation") {
+        /// A new file each hour.
+        Hourly = 1 => "hourly",
+        /// A new file each day.
+        #[default]
+        Daily = 2 => "daily",
+    }
+}
+
+impl From<RotationType> for Rotation {
+    fn from(value: RotationType) -> Self {
+        match value {
+            RotationType::Hourly => Self::HOURLY,
+            RotationType::Daily => Self::DAILY,
+        }
+    }
+}
+
+config_enum! {
+    /// How diagnostic messages are formatted.
+    pub enum LoggingFormat("log format") {
+        /// One line per message.
+        #[default]
+        Compact = 1 => "compact",
+        /// Several lines per message, for reading.
+        Pretty = 2 => "pretty",
+        /// One JSON object per line.
+        Json = 3 => "json",
+    }
+}
+
+type LoggingLayer = Box<dyn Layer<Registry> + Send + Sync>;
+type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
+
+#[derive(Clone)]
+struct DynamicWriter(SharedWriter);
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for DynamicWriter {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+impl Write for DynamicWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| io::Error::other("logging writer poisoned"))?
+            .write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0
+            .lock()
+            .map_err(|_| io::Error::other("logging writer poisoned"))?
+            .flush()
+    }
+}
+
+const fn default_max_log_files() -> usize {
+    5
+}
+
+fn default_logging_file() -> PathBuf {
+    PathBuf::from(DEFAULT_LOG_FILE)
+}
+
+/// Where and how diagnostic messages are logged.
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
+pub struct LoggingConfig {
+    /// The most detailed level of message written.
+    #[serde(default)]
+    pub level: LoggingLevel,
+    /// How often a new log file is started.
+    #[serde(default)]
+    pub rotation: RotationType,
+    /// How messages are formatted.
+    #[serde(default)]
+    pub format: LoggingFormat,
+    /// The name of the log file.
+    #[serde(default = "default_logging_file")]
+    pub file: PathBuf,
+    /// Where logs are written; `None` means the application's log directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logging_path: Option<PathBuf>,
+    /// Which span events are logged.
+    #[serde(default)]
+    pub tracing_span: TracingSpan,
+    /// How many log files are kept; older ones are deleted.
+    #[serde(default = "default_max_log_files")]
+    pub max_log_files: usize,
+}
+
+impl LoggingConfig {
+    /// Installs the global logger, writing to the log file in
+    /// `app_directories`.
+    ///
+    /// If the log file can't be opened (or `app_directories` is `None`), the
+    /// logger is still installed with a writer that discards everything, and
+    /// the error is returned.
+    ///
+    /// # Errors
+    /// Returns [`LoggingError`] if the global logger can't be installed, or the
+    /// log file can't be opened.
+    pub fn setup_logger(&self, app_directories: Option<&AppDirectories>) -> Result<(), LoggingError> {
+        let (writer, writer_error) = match app_directories
+            .ok_or(LoggingError::NoLogDirectory)
+            .and_then(|dirs| self.build_writer(dirs))
+        {
+            Ok(writer) => (writer, None),
+            Err(err) => {
+                let sink: Box<dyn Write + Send> = Box::new(io::sink());
+                (sink, Some(err))
+            }
+        };
+        let layer = self.build_layer(DynamicWriter(Arc::new(Mutex::new(writer))));
+        subscriber::set_global_default(Registry::default().with(layer)).context(SetGlobalDefaultSnafu)?;
+        LogTracer::builder()
+            .with_max_level(log::LevelFilter::Trace)
+            .init()
+            .context(SetLoggerSnafu)?;
+        writer_error.map_or(Ok(()), Err)
+    }
+
+    fn build_writer(&self, app_directories: &AppDirectories) -> Result<Box<dyn Write + Send>, LoggingError> {
+        if self.level == LoggingLevel::Off {
+            Ok(Box::new(io::sink()))
+        } else {
+            Ok(Box::new(self.rolling_appender(app_directories)?))
+        }
+    }
+
+    fn build_layer(&self, writer: DynamicWriter) -> LoggingLayer {
+        let span = self.tracing_span.into();
+        let level: LevelFilter = self.level.into();
+        macro_rules! layer {
+            ($format:ident) => {
+                level
+                    .and_then(
+                        tracing_subscriber::fmt::layer()
+                            .$format()
+                            .with_ansi(false)
+                            .with_writer(writer)
+                            .with_file(true)
+                            .with_line_number(true)
+                            .with_thread_ids(true)
+                            .with_thread_names(true)
+                            .with_target(true)
+                            .with_span_events(span),
+                    )
+                    .boxed()
+            };
+        }
+        match self.format {
+            LoggingFormat::Compact => layer!(compact),
+            LoggingFormat::Pretty => layer!(pretty),
+            LoggingFormat::Json => layer!(json),
+        }
+    }
+
+    /// The appender writing to the configured log file, creating its folder
+    /// if needed.
+    fn rolling_appender(&self, app_directories: &AppDirectories) -> Result<RollingFileAppender, LoggingError> {
+        let log_dir = self
+            .logging_path
+            .as_ref()
+            .unwrap_or(&app_directories.log_dir);
+        let base = Self::absolute(log_dir)?;
+        let dir = self
+            .file
+            .parent()
+            .map_or_else(|| base.clone(), |parent| Self::get_log_path(&base, parent));
+        Self::create_directory_if_necessary(&dir).context(CreateLogDirectorySnafu { path: &dir })?;
+        RollingFileAppender::builder()
+            .rotation(self.rotation.into())
+            .max_log_files(self.max_log_files)
+            .filename_prefix(Self::log_file_prefix(&self.file))
+            .filename_suffix(LOG_FILE_SUFFIX)
+            .build(&dir)
+            .context(CreateAppenderSnafu { path: dir })
+    }
+
+    /// The name logs start with: the configured file name without its
+    /// extension. Log files are named `<prefix>.<date>.log`, and retention
+    /// deletes only files with this prefix and the `.log` suffix.
+    fn log_file_prefix(path: &Path) -> String {
+        path.file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(|stem| stem.trim_matches('.'))
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or_else(|| {
+                Path::new(DEFAULT_LOG_FILE)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("watchtower")
+            })
+            .to_string()
+    }
+
+    fn get_log_path(root: &Path, dir: &Path) -> PathBuf {
+        if dir.is_absolute() {
+            dir.to_owned()
+        } else {
+            root.join(dir)
+        }
+    }
+
+    fn create_directory_if_necessary(dir: &Path) -> Result<(), io::Error> {
+        if !dir.exists() {
+            crate::path_resolver::create_private_dir_all(dir)?;
+        }
+
+        Ok(())
+    }
+
+    fn absolute(path: &Path) -> Result<PathBuf, LoggingError> {
+        if path.is_absolute() {
+            Ok(path.to_owned())
+        } else {
+            env::current_dir()
+                .map(|cwd| cwd.join(path))
+                .context(ResolveLogDirectorySnafu { path })
+        }
+    }
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: LoggingLevel::default(),
+            rotation: RotationType::default(),
+            format: LoggingFormat::default(),
+            file: default_logging_file(),
+            logging_path: None,
+            tracing_span: TracingSpan::default(),
+            max_log_files: default_max_log_files(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[test]
+    fn logging_configuration_roundtrips_and_missing_fields_default() {
+        let config = LoggingConfig {
+            level: LoggingLevel::Debug,
+            rotation: RotationType::Hourly,
+            format: LoggingFormat::Json,
+            file: PathBuf::from("nested/diagnostics.log"),
+            logging_path: Some(PathBuf::from("logs")),
+            tracing_span: TracingSpan::NEW | TracingSpan::CLOSE,
+            max_log_files: 8,
+        };
+        let serialized = toml::to_string(&config).unwrap();
+        assert_eq!(
+            toml::from_str::<LoggingConfig>(&serialized).unwrap(),
+            config
+        );
+        assert_eq!(
+            toml::from_str::<LoggingConfig>("").unwrap(),
+            LoggingConfig::default()
+        );
+        assert!(toml::from_str::<LoggingConfig>("level = 'invalid'").is_err());
+        // The removed `color_support` key is still accepted, and dropped on save.
+        let old = toml::from_str::<LoggingConfig>("color_support = false\nmax_log_files = 3").unwrap();
+        assert_eq!(old.max_log_files, 3);
+        assert!(!toml::to_string(&old).unwrap().contains("color_support"));
+    }
+
+    #[test]
+    fn every_span_combination_round_trips_through_text_and_numbers() {
+        for bits in 0..=15_u8 {
+            let span = TracingSpan::from_bits(bits).unwrap();
+            assert_eq!(span.to_string().parse::<TracingSpan>().unwrap(), span);
+            assert_eq!(TracingSpan::try_from(i64::from(bits)).unwrap(), span);
+        }
+        assert_eq!(TracingSpan::NONE.to_string(), "None");
+        assert_eq!(TracingSpan::ALL.to_string(), "All");
+        assert_eq!(TracingSpan::default().to_string(), "Enter | Exit | Close");
+        assert_eq!(
+            "new | CLOSE".parse::<TracingSpan>().unwrap(),
+            TracingSpan::NEW | TracingSpan::CLOSE
+        );
+        assert_eq!("ALL".parse::<TracingSpan>().unwrap(), TracingSpan::ALL);
+        assert!(TracingSpan::try_from(16).is_err());
+        assert!(TracingSpan::try_from(-1).is_err());
+        assert_eq!(
+            "new | later"
+                .parse::<TracingSpan>()
+                .unwrap_err()
+                .to_string(),
+            "invalid span events: later (expected none or new or enter or exit or close or all)"
+        );
+        let events = FmtSpan::from(TracingSpan::NEW | TracingSpan::EXIT);
+        assert_eq!(events, FmtSpan::NEW | FmtSpan::EXIT);
+    }
+
+    #[test]
+    fn config_enums_read_names_ignoring_case_and_numbers() {
+        for &level in LoggingLevel::ALL {
+            assert_eq!(
+                level.name().to_uppercase().parse::<LoggingLevel>().unwrap(),
+                level
+            );
+        }
+        assert_eq!(LoggingLevel::try_from(0).unwrap(), LoggingLevel::Off);
+        assert_eq!(LoggingLevel::try_from(5).unwrap(), LoggingLevel::Error);
+        assert_eq!(RotationType::try_from(1).unwrap(), RotationType::Hourly);
+        assert_eq!(LoggingFormat::try_from(3).unwrap(), LoggingFormat::Json);
+        assert_eq!(
+            "loud".parse::<LoggingLevel>().unwrap_err().to_string(),
+            "invalid log level: loud (expected off or trace or debug or info or warn or error)"
+        );
+        assert_eq!(
+            LoggingFormat::try_from(0).unwrap_err().to_string(),
+            "invalid log format: 0 (expected compact or pretty or json)"
+        );
+        let config: LoggingConfig = toml::from_str("level = 3\nformat = 'Pretty'\nrotation = 'hourly'").unwrap();
+        assert_eq!(
+            (config.level, config.format, config.rotation),
+            (
+                LoggingLevel::Info,
+                LoggingFormat::Pretty,
+                RotationType::Hourly
+            )
+        );
+        assert!(
+            toml::to_string(&config)
+                .unwrap()
+                .contains("format = \"pretty\"")
+        );
+    }
+
+    #[rstest]
+    #[case("watchtower.log", "watchtower")]
+    #[case("logs/app.txt", "app")]
+    #[case(".b", "b")]
+    #[case("", "watchtower")]
+    fn log_files_always_use_a_stem_prefix_and_log_suffix(#[case] file: &str, #[case] prefix: &str) {
+        assert_eq!(LoggingConfig::log_file_prefix(Path::new(file)), prefix);
+    }
+}

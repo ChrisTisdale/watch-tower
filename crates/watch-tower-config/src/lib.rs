@@ -1,0 +1,497 @@
+/*
+ * watch-tower
+ * Copyright (C) 2026 Chris Tisdale
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+//! The configuration file: loading, defaults, validation and saving; the
+//! application's directories; and diagnostic logging.
+
+mod app_directories;
+mod appearance_config;
+mod config_enum;
+mod config_file_version;
+mod error;
+mod locale_config;
+mod logging_config;
+mod logging_error;
+pub mod path_resolver;
+mod resolve_error;
+mod visitor;
+
+use crate::error::{ParseSnafu, ReadSnafu, ResolveSnafu, SerializeSnafu, WriteSnafu};
+pub use app_directories::{AppDirectories, app_dirs};
+pub use appearance_config::{AppearanceConfig, ThemeConfig};
+pub use error::{ConfigError, InvalidValue};
+
+pub use config_file_version::ConfigFileVersion;
+pub use locale_config::{LocaleConfig, NumberFormat, SYSTEM_NUMBER_FORMAT};
+pub use logging_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TracingSpan};
+pub use logging_error::LoggingError;
+pub use resolve_error::ResolveError;
+use serde::de::IntoDeserializer;
+use serde::{Deserialize, Serialize};
+use snafu::ResultExt;
+use std::path::{Path, PathBuf};
+use std::{env, fs};
+use toml::de::DeTable;
+use tracing::{debug, error, info, trace, warn};
+pub use visitor::StringOrI64Visitor;
+
+/// The name of the global configuration file in the configuration folder.
+pub const GLOBAL_CONFIG_FILE: &str = "config.toml";
+
+/// The name of the alternative configuration file, used when the folder has no `config.toml`.
+pub const DEFAULT_CONFIG_FILE: &str = ".watch-tower.toml";
+
+/// The contents of a configuration file.
+#[derive(Debug, Serialize, Deserialize, Eq, PartialEq)]
+pub struct Config {
+    /// The file format version.
+    #[serde(default)]
+    pub version: ConfigFileVersion,
+    /// The display language and number formatting.
+    #[serde(flatten, default)]
+    pub locale: LocaleConfig,
+    /// Diagnostic logging.
+    #[serde(default)]
+    pub logging: LoggingConfig,
+    /// How the window looks.
+    #[serde(default)]
+    pub appearance: AppearanceConfig,
+}
+
+/// Why the configuration file couldn't be used at startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigLoadProblem {
+    /// The error, including its causes.
+    pub error: String,
+    /// Where an unparsable file was moved, so defaults can be saved in its place.
+    pub moved_to: Option<PathBuf>,
+}
+
+/// The loaded configuration, and why the file couldn't be used, if it couldn't.
+#[derive(Debug, Default)]
+pub struct AppConfig {
+    config: Config,
+    load_problem: Option<ConfigLoadProblem>,
+}
+
+impl AppConfig {
+    /// Loads the configuration, falling back to defaults if it can't be used,
+    /// so a bad file never stops the application from starting.
+    ///
+    /// A file that fails to parse is renamed to `<name>.bad-<unix time>` so
+    /// saving the defaults doesn't overwrite it. [`Self::load_problem`] reports
+    /// what happened so it can be shown to the user.
+    #[must_use]
+    pub fn load_config_or_default() -> Self {
+        match app_dirs() {
+            Ok(app_directories) => Self::load_or_default_in(app_directories),
+            Err(err) => Self {
+                config: Config::default(),
+                load_problem: Some(ConfigLoadProblem {
+                    error: snafu::Report::from_error(&err).to_string(),
+                    moved_to: None,
+                }),
+            },
+        }
+    }
+
+    fn load_or_default_in(app_directories: &AppDirectories) -> Self {
+        match Config::from_file(None, app_directories) {
+            Ok(config) => Self {
+                config,
+                load_problem: None,
+            },
+            Err(err) => {
+                let error = snafu::Report::from_error(&err).to_string();
+                error!(error = %error, "Failed to load configuration; starting with defaults");
+                let moved_to = if matches!(err, ConfigError::Parse { .. }) {
+                    Config::get_global_config_file(app_directories)
+                        .ok()
+                        .flatten()
+                        .and_then(|file| path_resolver::resolve_path(&file).ok())
+                        .and_then(|file| Self::move_aside(&file))
+                } else {
+                    None
+                };
+                Self {
+                    config: Config::default(),
+                    load_problem: Some(ConfigLoadProblem { error, moved_to }),
+                }
+            }
+        }
+    }
+
+    fn move_aside(file: &Path) -> Option<PathBuf> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let mut name = file.file_name()?.to_os_string();
+        name.push(format!(".bad-{stamp}"));
+        let target = file.with_file_name(name);
+        match fs::rename(file, &target) {
+            Ok(()) => {
+                warn!(from = %file.display(), to = %target.display(), "Moved unreadable configuration file aside");
+                Some(target)
+            }
+            Err(err) => {
+                error!(file = %file.display(), error = %err, "Failed to move unreadable configuration file aside");
+                None
+            }
+        }
+    }
+
+    /// Why the configuration file couldn't be used at startup, if it couldn't.
+    #[must_use]
+    pub const fn load_problem(&self) -> Option<&ConfigLoadProblem> {
+        self.load_problem.as_ref()
+    }
+
+    /// The configuration.
+    #[must_use]
+    pub const fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// The appearance settings.
+    #[must_use]
+    pub const fn appearance(&self) -> &AppearanceConfig {
+        &self.config.appearance
+    }
+
+    /// The configuration, to change it; [`Self::save_config`] keeps the changes.
+    pub const fn config_mut(&mut self) -> &mut Config {
+        &mut self.config
+    }
+
+    /// Saves the current configuration to the global `config.toml` file.
+    ///
+    /// # Errors
+    /// Returns [`ConfigError`] if the directory cannot be created, serialized, or written.
+    pub fn save_config(&self) -> Result<(), ConfigError> {
+        self.save_config_in(app_dirs()?)
+    }
+
+    /// Saves the configuration in `app_directories`; see [`Self::save_config`].
+    ///
+    /// # Errors
+    /// As [`Self::save_config`].
+    pub fn save_config_in(&self, app_directories: &AppDirectories) -> Result<(), ConfigError> {
+        info!("Saving application configuration to disk");
+        let resolved_dir =
+            path_resolver::resolve_home_path(&app_directories.config_dir).with_context(|_| ResolveSnafu {
+                path: &app_directories.config_dir,
+            })?;
+        path_resolver::create_private_dir_all(&resolved_dir).with_context(|_| WriteSnafu {
+            path: &resolved_dir,
+        })?;
+        let target = Self::resolve_save_target(&resolved_dir).with_context(|_| WriteSnafu {
+            path: &resolved_dir,
+        })?;
+        debug!(target = %target.display(), "Resolved configuration save destination");
+        self.config.save_to_path(&target).inspect_err(
+            |err| error!(target = %target.display(), error = %err, "Failed to write configuration to path"),
+        )
+    }
+
+    /// The file to save to: the existing settings file in `config_dir`, or
+    /// a new global one.
+    fn resolve_save_target(config_dir: &Path) -> std::io::Result<PathBuf> {
+        let global_path = config_dir.join(GLOBAL_CONFIG_FILE);
+        if fs::exists(&global_path)? {
+            return Ok(global_path);
+        }
+        let dot_path = config_dir.join(DEFAULT_CONFIG_FILE);
+        if fs::exists(&dot_path)? {
+            return Ok(dot_path);
+        }
+        Ok(global_path)
+    }
+
+    /// Installs the global logger from the configuration.
+    ///
+    /// # Errors
+    /// Returns [`LoggingError`] if the logger can't be installed, or its log
+    /// file can't be opened. In the second case the logger is still installed,
+    /// discarding output, so later settings can be applied.
+    pub fn setup_logging(&self) -> Result<(), LoggingError> {
+        debug!("Setting up logging subsystem from configuration");
+        self.config.logging.setup_logger(app_dirs().ok())
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: ConfigFileVersion::V1,
+            locale: LocaleConfig::default(),
+            logging: LoggingConfig::default(),
+            appearance: AppearanceConfig::default(),
+        }
+    }
+}
+
+impl Config {
+    fn from_file(file_path: Option<&Path>, app_directories: &AppDirectories) -> Result<Self, ConfigError> {
+        if let Some(file_path) = file_path {
+            info!(file = %file_path.display(), "Loading explicit configuration file");
+            return Self::read_config_file(file_path);
+        }
+
+        let config_file = Self::get_global_config_file(app_directories)?;
+        if let Some(config_file) = config_file
+            && let Ok(config_file) = path_resolver::resolve_path(&config_file)
+        {
+            info!(file = %config_file.display(), "Loading global configuration file");
+            return Self::read_config_file(&config_file);
+        }
+
+        debug!("No existing configuration file found; initializing default configuration");
+        Ok(Self::default())
+    }
+
+    /// The settings file in the configuration folder, if there is one. An
+    /// error checking for it (such as a folder that can't be read) is
+    /// returned, rather than treated as no file, so settings aren't silently
+    /// replaced by defaults.
+    fn get_global_config_file(app_directories: &AppDirectories) -> Result<Option<PathBuf>, ConfigError> {
+        let Ok(resolved) = path_resolver::resolve_path(&app_directories.config_dir) else {
+            return Ok(None);
+        };
+        let exists = |path: &Path| fs::exists(path).with_context(|_| ReadSnafu { path });
+        if !exists(&resolved)? {
+            return Ok(None);
+        }
+        for name in [GLOBAL_CONFIG_FILE, DEFAULT_CONFIG_FILE] {
+            let config_file = resolved.join(name);
+            if exists(&config_file)? {
+                return Ok(Some(config_file));
+            }
+        }
+        Ok(None)
+    }
+
+    fn get_version(content: &DeTable) -> ConfigFileVersion {
+        content
+            .get_key_value("version")
+            .and_then(|v| ConfigFileVersion::deserialize(v.1.to_owned().into_deserializer()).ok())
+            .unwrap_or(ConfigFileVersion::V1)
+    }
+
+    fn read_config_file(file_path: &Path) -> Result<Self, ConfigError> {
+        trace!(file = %file_path.display(), "Reading configuration file content");
+        let content = fs::read_to_string(file_path).with_context(|_| ReadSnafu { path: file_path })?;
+
+        let table = DeTable::parse(&content).context(ParseSnafu { path: file_path })?;
+
+        let version = Self::get_version(table.as_ref());
+        debug!(file = %file_path.display(), version = %version, "Parsed TOML configuration file");
+        let mut config = match version {
+            ConfigFileVersion::V1 => {
+                Self::deserialize(table.into_deserializer()).with_context(|_| ParseSnafu { path: file_path })?
+            }
+        };
+
+        // A missing log directory stays missing, so the default is worked out
+        // when logging starts and never written into the file.
+        if let Some(path) = config.logging.logging_path.take() {
+            let path = path_resolver::resolve_home_path(&path).with_context(|_| ResolveSnafu { path: &path })?;
+            config.logging.logging_path = Some(if path.is_relative() {
+                let home_dir = env::home_dir().ok_or(ConfigError::HomeDirectory)?;
+                file_path.parent().unwrap_or(home_dir.as_path()).join(path)
+            } else {
+                path
+            });
+        }
+
+        trace!(file = %file_path.display(), "Configuration loaded and paths resolved successfully");
+        Ok(config)
+    }
+
+    /// Writes the configuration as pretty TOML to `file_path`.
+    ///
+    /// # Errors
+    /// Returns [`ConfigError`] if serialization or writing fails.
+    pub fn save_to_path(&self, file_path: &Path) -> Result<(), ConfigError> {
+        trace!(file = %file_path.display(), "Serializing configuration to pretty TOML format");
+        let content = toml::to_string_pretty(self).context(SerializeSnafu)?;
+        debug!(file = %file_path.display(), bytes = content.len(), "Writing serialized configuration to disk");
+        Self::write_atomically(file_path, content.as_bytes()).with_context(|_| WriteSnafu { path: file_path })?;
+        info!(file = %file_path.display(), "Configuration saved successfully");
+        Ok(())
+    }
+}
+
+impl Config {
+    /// Writes `content` to a temporary file beside `file_path`, flushes it to
+    /// disk, then renames it over `file_path`, so an interrupted save leaves
+    /// either the old file or the new one, never a partial file.
+    fn write_atomically(file_path: &Path, content: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let mut tmp_name = file_path.file_name().unwrap_or_default().to_os_string();
+        tmp_name.push(format!(".tmp-{}", std::process::id()));
+        let tmp_path = file_path.with_file_name(tmp_name);
+        let result = (|| {
+            let mut file = fs::File::create(&tmp_path)?;
+            file.write_all(content)?;
+            file.sync_all()?;
+            fs::rename(&tmp_path, file_path)
+        })();
+        if result.is_err()
+            && let Err(err) = fs::remove_file(&tmp_path)
+        {
+            warn!(file = %tmp_path.display(), error = %err, "Failed to remove the temporary settings file");
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_directories(root: &Path) -> AppDirectories {
+        AppDirectories {
+            config_dir: root.join("config"),
+            log_dir: root.join("logs"),
+            state_dir: root.join("state"),
+        }
+    }
+
+    #[test]
+    fn default_log_directory_is_not_written_into_the_config() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let root = tmp.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join(GLOBAL_CONFIG_FILE);
+        Config::default().save_to_path(&file).unwrap();
+        let reloaded = Config::from_file(Some(&file), &test_directories(&root)).unwrap();
+        assert_eq!(reloaded.logging.logging_path, None);
+        reloaded.save_to_path(&file).unwrap();
+        assert!(!fs::read_to_string(&file).unwrap().contains("logging_path"));
+
+        fs::write(&file, "[logging]\nlogging_path = \"diagnostics\"\n").unwrap();
+        let reloaded = Config::from_file(Some(&file), &test_directories(&root)).unwrap();
+        assert_eq!(
+            reloaded.logging.logging_path,
+            Some(root.join("diagnostics"))
+        );
+    }
+
+    #[test]
+    fn save_creates_config_directory_and_reloads_settings() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let root = tmp.path().join("root");
+        let directories = AppDirectories {
+            config_dir: root.join("nested/config"),
+            log_dir: root.join("logs"),
+            state_dir: root.join("state"),
+        };
+        let mut app = AppConfig::default();
+        app.config_mut().locale.locale = Some("de".to_string());
+        app.config_mut().logging.level = LoggingLevel::Debug;
+        app.save_config_in(&directories)
+            .expect("save into missing directory");
+        let reloaded = Config::from_file(None, &directories).expect("reload saved configuration");
+        assert_eq!(reloaded.locale.locale.as_deref(), Some("de"));
+        assert_eq!(reloaded.logging.level, LoggingLevel::Debug);
+    }
+
+    #[test]
+    fn unparsable_config_is_moved_aside_and_defaults_are_used() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let root = tmp.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        let directories = AppDirectories {
+            config_dir: root.clone(),
+            log_dir: root.join("logs"),
+            state_dir: root.join("state"),
+        };
+        let file = root.join(GLOBAL_CONFIG_FILE);
+        fs::write(&file, "[appearance").unwrap();
+
+        let app = AppConfig::load_or_default_in(&directories);
+        assert_eq!(app.config(), &Config::default());
+        let problem = app.load_problem().expect("problem is reported");
+        assert!(problem.error.contains("TOML"), "{}", problem.error);
+        let moved_to = problem.moved_to.clone().expect("file moved aside");
+        assert_eq!(fs::read_to_string(&moved_to).unwrap(), "[appearance");
+        assert!(!fs::exists(&file).unwrap());
+
+        app.save_config_in(&directories).expect("save defaults");
+        let names: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|name| name.contains(".tmp-")),
+            "{names:?}"
+        );
+        assert!(
+            AppConfig::load_or_default_in(&directories)
+                .load_problem()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn config_save_and_reload_roundtrip() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let temp_dir = tmp.path().join("root");
+        fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let cfg_path = temp_dir.join("config.toml");
+
+        let mut cfg = Config::default();
+        cfg.appearance.theme.theme = "Tokyo Night".to_string();
+        cfg.locale.locale = Some("de-DE".to_string());
+        cfg.locale.number_format = Some("de-CH".to_string());
+        cfg.logging.level = LoggingLevel::Trace;
+        cfg.logging.format = LoggingFormat::Json;
+        cfg.logging.rotation = RotationType::Hourly;
+        cfg.logging.tracing_span = TracingSpan::NEW | TracingSpan::CLOSE;
+        cfg.logging.max_log_files = 7;
+        cfg.save_to_path(&cfg_path).expect("save config");
+
+        let reloaded = Config::from_file(Some(&cfg_path), &test_directories(&temp_dir)).expect("reload config");
+        assert_eq!(reloaded.locale.locale.as_deref(), Some("de-DE"));
+        assert_eq!(
+            reloaded.locale.number_format(),
+            NumberFormat::Locale("de-CH")
+        );
+        assert_eq!(reloaded.logging.level, LoggingLevel::Trace);
+        assert_eq!(reloaded.logging.format, LoggingFormat::Json);
+        assert_eq!(reloaded.logging.rotation, RotationType::Hourly);
+        assert_eq!(
+            reloaded.logging.tracing_span,
+            TracingSpan::NEW | TracingSpan::CLOSE
+        );
+        assert_eq!(reloaded.logging.max_log_files, 7);
+        assert_eq!(reloaded, cfg);
+    }
+
+    #[test]
+    fn missing_locale_defaults_to_system() {
+        let config: Config = toml::from_str("").expect("valid empty configuration");
+        assert_eq!(config.locale.locale, None);
+        assert!(!toml::to_string(&config).unwrap().contains("locale"));
+    }
+
+    #[test]
+    fn invalid_locale_is_a_config_parse_error() {
+        assert!(toml::from_str::<Config>("locale = 42").is_err());
+    }
+}

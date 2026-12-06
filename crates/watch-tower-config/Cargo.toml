@@ -1,0 +1,29 @@
+[package]
+name = "watch-tower-config"
+version = { workspace = true }
+description = "Watch Tower's configuration file, application directories and diagnostic logging."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+bitflags = { workspace = true }
+serde = { workspace = true }
+snafu = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-log = { workspace = true }
+tracing-subscriber = { workspace = true }
+watch-tower-localization = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+tempfile = { workspace = true }
