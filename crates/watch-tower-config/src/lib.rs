@@ -24,11 +24,14 @@ mod appearance_config;
 mod config_enum;
 mod config_file_version;
 mod error;
+mod highlight_rule_config;
 mod locale_config;
+mod log_view_config;
 mod logging_config;
 mod logging_error;
 pub mod path_resolver;
 mod resolve_error;
+mod shortcuts_config;
 mod visitor;
 
 use crate::error::{ParseSnafu, ReadSnafu, ResolveSnafu, SerializeSnafu, WriteSnafu};
@@ -37,12 +40,19 @@ pub use appearance_config::{AppearanceConfig, ThemeConfig};
 pub use error::{ConfigError, InvalidValue};
 
 pub use config_file_version::ConfigFileVersion;
+pub use highlight_rule_config::{
+    HighlightRuleConfig, HighlightScope, MatchOptions, default_highlight_rules, next_highlight_rule_number,
+};
 pub use locale_config::{LocaleConfig, NumberFormat, SYSTEM_NUMBER_FORMAT};
+pub use log_view_config::{
+    AnsiMode, DEFAULT_CONTENT_FONT_SIZE, LogViewConfig, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE, RowDensity,
+};
 pub use logging_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TracingSpan};
 pub use logging_error::LoggingError;
 pub use resolve_error::ResolveError;
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
+pub use shortcuts_config::{ShortcutDisplay, ShortcutsConfig};
 use snafu::ResultExt;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -71,6 +81,16 @@ pub struct Config {
     /// How the window looks.
     #[serde(default)]
     pub appearance: AppearanceConfig,
+    /// How file content is shown and followed.
+    #[serde(default)]
+    pub log_view: LogViewConfig,
+    /// Keyboard shortcuts: how keys are written, and the ones the user changed.
+    #[serde(default)]
+    pub shortcuts: ShortcutsConfig,
+    /// The rules that style matching log rows, in order: the first rule
+    /// that matches a row styles it.
+    #[serde(default = "default_highlight_rules")]
+    pub highlight_rules: Vec<HighlightRuleConfig>,
 }
 
 /// Why the configuration file couldn't be used at startup.
@@ -232,6 +252,16 @@ impl AppConfig {
         debug!("Setting up logging subsystem from configuration");
         self.config.logging.setup_logger(app_dirs().ok())
     }
+
+    /// Applies the current logging settings to the running logger, without
+    /// saving them.
+    ///
+    /// # Errors
+    /// Returns [`LoggingError`] if the logger can't be changed.
+    pub fn reconfigure_logging(&self) -> Result<(), LoggingError> {
+        let app_directories = app_dirs().map_err(|_| LoggingError::NoLogDirectory)?;
+        self.config.logging.reconfigure(app_directories)
+    }
 }
 
 impl Default for Config {
@@ -241,6 +271,9 @@ impl Default for Config {
             locale: LocaleConfig::default(),
             logging: LoggingConfig::default(),
             appearance: AppearanceConfig::default(),
+            log_view: LogViewConfig::default(),
+            shortcuts: ShortcutsConfig::default(),
+            highlight_rules: default_highlight_rules(),
         }
     }
 }
@@ -464,6 +497,31 @@ mod tests {
         cfg.logging.rotation = RotationType::Hourly;
         cfg.logging.tracing_span = TracingSpan::NEW | TracingSpan::CLOSE;
         cfg.logging.max_log_files = 7;
+        cfg.log_view.follow_tail = false;
+        cfg.log_view.font_size = 16;
+        cfg.log_view.font_family = Some("Menlo".to_string());
+        cfg.log_view.row_density = RowDensity::Relaxed;
+        cfg.log_view.tab_width = 8;
+        cfg.log_view.ansi = AnsiMode::Strip;
+        cfg.log_view.show_whitespace = true;
+        cfg.locale.group_line_numbers = true;
+        cfg.shortcuts.display = ShortcutDisplay::Text;
+        cfg.shortcuts
+            .set("view.zoom_in", vec!["Mod+K".to_string()], false);
+        cfg.shortcuts.set("go.top", Vec::new(), false);
+        cfg.highlight_rules[0].enabled = false;
+        cfg.highlight_rules.push(HighlightRuleConfig {
+            id: "rule-3".to_string(),
+            name: "Timeouts".to_string(),
+            name_key: None,
+            pattern: "timeout".to_string(),
+            match_options: MatchOptions::default(),
+            enabled: true,
+            foreground: None,
+            background: Some("#ff000020".to_string()),
+            bold: true,
+            scope: HighlightScope::Match,
+        });
         cfg.save_to_path(&cfg_path).expect("save config");
 
         let reloaded = Config::from_file(Some(&cfg_path), &test_directories(&temp_dir)).expect("reload config");
@@ -481,6 +539,26 @@ mod tests {
         );
         assert_eq!(reloaded.logging.max_log_files, 7);
         assert_eq!(reloaded, cfg);
+    }
+
+    #[test]
+    fn settings_are_written_in_their_own_tables() {
+        let mut cfg = Config::default();
+        cfg.shortcuts
+            .set("view.zoom_in", vec!["Mod+K".to_string()], false);
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        for table in ["[log_view]", "[shortcuts]", "[shortcuts.keys]", "[[highlight_rules]]"] {
+            assert!(text.contains(table), "missing {table} in {text}");
+        }
+        assert!(!text.contains("follow_tail_by_default"), "{text}");
+    }
+
+    #[test]
+    fn missing_highlight_rules_start_with_the_defaults_and_an_empty_list_stays_empty() {
+        let config: Config = toml::from_str("").unwrap();
+        assert_eq!(config.highlight_rules, default_highlight_rules());
+        let config: Config = toml::from_str("highlight_rules = []").unwrap();
+        assert_eq!(config.highlight_rules, Vec::new());
     }
 
     #[test]

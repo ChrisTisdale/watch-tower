@@ -1,0 +1,27 @@
+[package]
+name = "watch-tower-tail"
+version = { workspace = true }
+description = "Reading, indexing and following growing log files for Watch Tower, without the UI."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+memchr = { workspace = true }
+notify = { workspace = true }
+snafu = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+tempfile = { workspace = true }

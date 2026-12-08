@@ -63,4 +63,13 @@ pub enum LoggingError {
         /// The underlying error.
         source: tracing_appender::rolling::InitError,
     },
+    /// Logging was already set up.
+    #[snafu(display("Logging is already initialized"))]
+    AlreadyInitialized,
+    /// Logging hasn't been set up yet.
+    #[snafu(display("Logging is not initialized"))]
+    NotInitialized,
+    /// The new logging settings couldn't be applied.
+    #[snafu(display("Unable to apply the new logging settings"))]
+    ReloadFailed,
 }

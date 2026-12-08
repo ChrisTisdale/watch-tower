@@ -18,7 +18,8 @@
 
 use crate::app::application::WatchTower;
 use crate::commands::actions::register_global_actions;
-use crate::commands::menus;
+use crate::commands::recorder::ShortcutRecorder;
+use crate::commands::shortcuts;
 use crate::state::AppState;
 use crate::style::{TRAFFIC_LIGHT_POSITION, WINDOW_MIN_SIZE, default_window_bounds};
 use crate::theme;
@@ -35,6 +36,7 @@ fn on_run(config: AppConfig, files: Vec<PathBuf>, cx: &mut App) {
     debug!("Initializing gpui-kit runtime subsystem");
     gpui_kit::init(cx);
     cx.set_global(AppState::new(config));
+    AppState::flush_on_quit(cx);
 
     theme::init_and_watch(cx);
 
@@ -42,7 +44,9 @@ fn on_run(config: AppConfig, files: Vec<PathBuf>, cx: &mut App) {
     cx.activate(true);
     trace!("Registering global action handlers");
     register_global_actions(cx);
-    menus::set_app_menus(cx);
+    // Binds the keys and builds the menus, which show them.
+    shortcuts::apply(cx);
+    ShortcutRecorder::init(cx);
 
     let saved = session_state::SessionState::load().window;
     let window_bounds = match saved {
@@ -90,7 +94,11 @@ fn on_run(config: AppConfig, files: Vec<PathBuf>, cx: &mut App) {
 /// application quits.
 pub fn run(app_config: AppConfig, files: Vec<PathBuf>) {
     let locale = &app_config.config().locale;
-    localization::configure(locale.locale.as_deref(), locale.number_format());
+    localization::configure(
+        locale.locale.as_deref(),
+        locale.number_format(),
+        locale.group_line_numbers,
+    );
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)

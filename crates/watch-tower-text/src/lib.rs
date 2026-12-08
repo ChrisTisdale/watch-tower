@@ -19,8 +19,13 @@
 //! Text shown in the interface without the UI.
 //!
 //! Control and bidirectional formatting characters are escaped here, so a
-//! crafted file name can't hide or reorder the text shown around it.
+//! crafted file name can't hide or reorder the text shown around it. Lines of
+//! file content are prepared for drawing in [`line`]: ANSI escapes parsed,
+//! tabs expanded and the same characters escaped.
 
+mod line;
+
+pub use line::{AnsiColor, AnsiMode, AnsiStyle, LineOptions, PreparedLine, is_wide, prepare_line};
 use std::borrow::Cow;
 
 /// Whether `c` is shown as an escape: C0 and C1 control characters other

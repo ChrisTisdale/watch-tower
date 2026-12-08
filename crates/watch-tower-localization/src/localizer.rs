@@ -20,6 +20,9 @@ use fluent::{FluentArgs, FluentResource, FluentValue, concurrent::FluentBundle};
 use icu::decimal::input::Decimal;
 use icu::decimal::options::{DecimalFormatterOptions, GroupingStrategy};
 use icu::decimal::{DecimalFormatter, DecimalFormatterPreferences};
+use icu::locale::names::{
+    DisplayNamesPreferences, LanguageIdentifierDisplayName, LanguageIdentifierDisplayNameOptions,
+};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
@@ -31,14 +34,79 @@ const ENGLISH: &str = include_str!("../locales/en-US.ftl");
 /// Catalogs by locale ID and Fluent source: the embedded ones, or test data.
 type Catalogs<'a> = &'a [(&'a str, &'a str)];
 
+/// A locale offered in Settings: its ID and the name to show for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocaleChoice {
+    /// The locale ID, such as `de-CH`.
+    pub id: String,
+    /// The name to show for it, in its own language.
+    pub label: String,
+}
+
+/// The name of locale `id` in its own language, or `id` itself when ICU has
+/// no name for it.
+fn native_name(id: &str) -> String {
+    let Ok(language) = id.parse::<icu::locale::LanguageIdentifier>() else {
+        return id.to_owned();
+    };
+    LanguageIdentifierDisplayName::try_new_menu_heavy(
+        DisplayNamesPreferences::from(icu::locale::Locale::from(language.clone())),
+        language,
+        LanguageIdentifierDisplayNameOptions::default(),
+    )
+    .map_or_else(|_| id.to_owned(), |name| name.as_borrowed().to_string())
+}
+
+/// The display languages `catalogs` offer: built-in English and every
+/// catalog that loads, by its canonical ID.
+fn available_locales_in(catalogs: Catalogs<'_>) -> Vec<LocaleChoice> {
+    let mut ids = vec!["en-US".to_owned()];
+    for &(id, source) in catalogs {
+        let Ok(parsed) = id.parse::<LanguageIdentifier>() else {
+            continue;
+        };
+        if id == "en-US" || parsed != id {
+            continue;
+        }
+        if Localization::try_bundle(id, source.to_owned()).is_some() {
+            ids.push(id.to_owned());
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .map(|id| LocaleChoice {
+            label: native_name(&id),
+            id,
+        })
+        .collect()
+}
+
+/// The display languages that can be chosen, with their native names,
+/// including built-in English.
+#[must_use]
+pub fn available_locales() -> Vec<LocaleChoice> {
+    available_locales_in(crate::resources::CATALOGS)
+}
+
 struct Localization {
     english: FluentBundle<FluentResource>,
     selected: Option<FluentBundle<FluentResource>>,
+    /// The catalog in use: the selected one, or built-in English.
+    language: String,
 }
 
 impl Localization {
     fn new(locale: &str) -> Self {
         Self::from_catalogs(locale, crate::resources::CATALOGS)
+    }
+
+    fn english_only() -> Self {
+        Self {
+            english: Self::bundle("en-US", ENGLISH),
+            selected: None,
+            language: "en-US".to_owned(),
+        }
     }
 
     /// The catalog for `locale` from `catalogs`, by full ID and then by
@@ -67,9 +135,14 @@ impl Localization {
                         })
                     })
             });
+        let language = selected
+            .as_ref()
+            .and_then(|bundle| bundle.locales.first())
+            .map_or_else(|| "en-US".to_owned(), ToString::to_string);
         Self {
             english: Self::bundle("en-US", ENGLISH),
             selected,
+            language,
         }
     }
 
@@ -145,16 +218,19 @@ fn normalize_locale(locale: &str) -> String {
         .replace('_', "-")
 }
 
+/// How numbers are formatted: the number locale and whether line numbers are grouped.
 struct NumberSettings {
     locale: icu::locale::Locale,
+    group_line_numbers: bool,
 }
 
 impl NumberSettings {
-    fn new(locale: &str) -> Self {
+    fn new(locale: &str, group_line_numbers: bool) -> Self {
         Self {
             locale: normalize_locale(locale)
                 .parse()
                 .unwrap_or(icu::locale::locale!("en-US")),
+            group_line_numbers,
         }
     }
 }
@@ -229,10 +305,10 @@ fn format_fluent_value<M>(value: &FluentValue<'_>, _memoizer: &M) -> Option<Stri
 }
 
 static NUMBERS: LazyLock<RwLock<NumberSettings>> = LazyLock::new(|| {
-    RwLock::new(NumberSettings::new(effective_locale(
-        None,
-        sys_locale::get_locale().as_deref(),
-    )))
+    RwLock::new(NumberSettings::new(
+        effective_locale(None, sys_locale::get_locale().as_deref()),
+        false,
+    ))
 });
 
 fn format_integer(value: i64) -> String {
@@ -242,6 +318,16 @@ fn format_integer(value: i64) -> String {
         .locale
         .clone();
     format_in(&locale, value)
+}
+
+/// Formats a 1-based line number for the gutter: grouped only when the user asked for it.
+#[must_use]
+pub fn format_line_number(value: usize) -> String {
+    let numbers = NUMBERS.read().unwrap_or_else(PoisonError::into_inner);
+    match i64::try_from(value) {
+        Ok(value) if numbers.group_line_numbers => format_in(&numbers.locale, value),
+        _ => value.to_string(),
+    }
 }
 
 static LOCALIZATION: LazyLock<RwLock<Localization>> = LazyLock::new(|| {
@@ -257,14 +343,56 @@ fn initialize(locale: Option<&str>) {
     *LOCALIZATION.write().unwrap_or_else(PoisonError::into_inner) = localization;
 }
 
-/// Applies the display language (`None` follows the system) and the number
-/// format.
-pub fn configure(language: Option<&str>, number_format: NumberFormat<'_>) {
+/// Applies the display language (`None` follows the system), the number
+/// format, and whether line numbers use digit grouping.
+pub fn configure(language: Option<&str>, number_format: NumberFormat<'_>, group_line_numbers: bool) {
     initialize(language);
     let system = sys_locale::get_locale();
     let language = effective_locale(language, system.as_deref());
-    let numbers = NumberSettings::new(number_locale(number_format, language, system.as_deref()));
+    let numbers = NumberSettings::new(
+        number_locale(number_format, language, system.as_deref()),
+        group_line_numbers,
+    );
     *NUMBERS.write().unwrap_or_else(PoisonError::into_inner) = numbers;
+}
+
+/// The native name of the language the interface is shown in.
+#[must_use]
+pub fn current_language_name() -> String {
+    native_name(
+        &LOCALIZATION
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .language,
+    )
+}
+
+/// The system locale's native name, if the system reports one.
+#[must_use]
+pub fn system_locale_name() -> Option<String> {
+    sys_locale::get_locale().map(|locale| native_name(&normalize_locale(&locale)))
+}
+
+/// Regions offered for number formatting, with their native names.
+#[must_use]
+pub fn number_format_locales() -> Vec<LocaleChoice> {
+    [
+        "en-US", "en-GB", "en-IN", "de-DE", "de-CH", "es-ES", "es-MX", "fr-FR", "fr-CH", "it-IT", "ja-JP", "pt-BR",
+        "sv-SE",
+    ]
+    .into_iter()
+    .map(|id| LocaleChoice {
+        label: native_name(id),
+        id: id.to_owned(),
+    })
+    .collect()
+}
+
+/// The built-in English text of a message, whatever the display language.
+#[must_use]
+pub fn english_text(id: &str) -> String {
+    static ENGLISH_ONLY: LazyLock<Localization> = LazyLock::new(Localization::english_only);
+    ENGLISH_ONLY.translate(id, None)
 }
 
 /// The message `id` in the display language, formatted with `args`; the
@@ -288,6 +416,59 @@ mod tests {
         let english = Localization::new("en-US");
         assert_eq!(english.translate("app-title", None), "Watch Tower");
         assert_eq!(english.translate("menu-quit-app", None), "Quit Watch Tower");
+    }
+
+    #[test]
+    fn english_is_the_only_built_in_language() {
+        let choices = available_locales();
+        assert_eq!(
+            choices
+                .iter()
+                .map(|choice| choice.id.as_str())
+                .collect::<Vec<_>>(),
+            ["en-US"]
+        );
+        assert_eq!(choices[0].label, "English (United States)");
+        assert_eq!(english_text("app-title"), "Watch Tower");
+        assert_eq!(Localization::english_only().language, "en-US");
+    }
+
+    #[test]
+    fn discovers_only_loadable_catalogs_with_native_names() {
+        // Test catalogs only: the application ships English alone.
+        let catalogs: Catalogs<'_> = &[
+            ("de", "menu-file = Datei"),
+            ("fr", "broken = {"),
+            ("de-DE", "menu-file = Regional"),
+            ("IT", "menu-file = wrong"),
+            ("en-US", "menu-file = wrong"),
+            ("abc123", "menu-file = wrong"),
+        ];
+        let choices = available_locales_in(catalogs);
+        assert_eq!(
+            choices
+                .iter()
+                .map(|choice| choice.id.as_str())
+                .collect::<Vec<_>>(),
+            ["de", "de-DE", "en-US"]
+        );
+        assert_eq!(choices[0].label, "Deutsch");
+        let german = Localization::from_catalogs("de", catalogs);
+        assert_eq!(german.translate("menu-file", None), "Datei");
+        assert_eq!(german.language, "de");
+        assert_eq!(
+            Localization::from_catalogs("fr", catalogs).language,
+            "en-US"
+        );
+        assert_eq!(native_name("not a locale"), "not a locale");
+        assert_eq!(native_name("zz"), "zz");
+    }
+
+    #[test]
+    fn number_format_regions_have_names() {
+        let regions = number_format_locales();
+        assert!(regions.iter().any(|region| region.id == "de-CH"));
+        assert!(regions.iter().all(|region| !region.label.is_empty()));
     }
 
     #[test]
@@ -317,7 +498,7 @@ mod tests {
     #[case("not a locale", 1_234, "1,234")]
     fn formats_numbers_for_the_locale(#[case] locale: &str, #[case] value: i64, #[case] expected: &str) {
         assert_eq!(
-            format_in(&NumberSettings::new(locale).locale, value),
+            format_in(&NumberSettings::new(locale, false).locale, value),
             expected
         );
     }

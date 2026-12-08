@@ -1,0 +1,113 @@
+/*
+ * watch-tower
+ * Copyright (C) 2026 Chris Tisdale
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+//! The choices offered in Settings dropdowns, with their localized labels.
+
+use watch_tower_config::{AnsiMode, LoggingFormat, LoggingLevel, RotationType, RowDensity, ShortcutDisplay};
+use watch_tower_localization::translate;
+
+/// The localized label of a choice in a settings dropdown.
+pub(super) trait Choice: Copy + PartialEq + 'static {
+    fn label(self) -> String;
+}
+
+impl Choice for LoggingLevel {
+    fn label(self) -> String {
+        match self {
+            Self::Off => translate!("settings-log-level-off"),
+            Self::Trace => translate!("settings-log-level-trace"),
+            Self::Debug => translate!("settings-log-level-debug"),
+            Self::Info => translate!("settings-log-level-info"),
+            Self::Warn => translate!("settings-log-level-warn"),
+            Self::Error => translate!("settings-log-level-error"),
+        }
+    }
+}
+
+impl Choice for LoggingFormat {
+    fn label(self) -> String {
+        match self {
+            Self::Compact => translate!("settings-log-format-compact"),
+            Self::Pretty => translate!("settings-log-format-pretty"),
+            Self::Json => translate!("settings-log-format-json"),
+        }
+    }
+}
+
+impl Choice for RotationType {
+    fn label(self) -> String {
+        match self {
+            Self::Hourly => translate!("settings-log-rotation-hourly"),
+            Self::Daily => translate!("settings-log-rotation-daily"),
+        }
+    }
+}
+
+impl Choice for ShortcutDisplay {
+    fn label(self) -> String {
+        match self {
+            Self::Symbols => translate!("settings-shortcut-display-symbols"),
+            Self::Text => translate!("settings-shortcut-display-text"),
+        }
+    }
+}
+
+impl Choice for usize {
+    fn label(self) -> String {
+        translate!("settings-count", { "count" => self })
+    }
+}
+
+impl Choice for RowDensity {
+    fn label(self) -> String {
+        match self {
+            Self::Compact => translate!("settings-row-density-compact"),
+            Self::Normal => translate!("settings-row-density-normal"),
+            Self::Relaxed => translate!("settings-row-density-relaxed"),
+        }
+    }
+}
+
+impl Choice for AnsiMode {
+    fn label(self) -> String {
+        match self {
+            Self::Render => translate!("settings-ansi-render"),
+            Self::Strip => translate!("settings-ansi-strip"),
+        }
+    }
+}
+
+/// A content font size choice, in pixels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FontSize(pub(super) u8);
+
+impl Choice for FontSize {
+    fn label(self) -> String {
+        translate!("settings-font-size-value", { "size" => self.0 })
+    }
+}
+
+/// A tab width choice, in columns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct TabWidth(pub(super) u8);
+
+impl Choice for TabWidth {
+    fn label(self) -> String {
+        translate!("settings-tab-width-value", { "count" => self.0 })
+    }
+}

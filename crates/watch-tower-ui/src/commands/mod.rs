@@ -17,7 +17,13 @@
  */
 
 //! Commands: the actions, the menus, and the keyboard shortcuts that trigger
-//! them.
+//! them, with the shortcut registry, recorder and conflict checks.
 
+pub mod accelerator;
 pub mod actions;
+pub mod conflicts;
 pub mod menus;
+pub mod placement;
+pub mod recorder;
+pub mod registry;
+pub mod shortcuts;

@@ -23,6 +23,7 @@ tracing-appender = { workspace = true }
 tracing-log = { workspace = true }
 tracing-subscriber = { workspace = true }
 watch-tower-localization = { workspace = true }
+watch-tower-text = { workspace = true }
 
 [dev-dependencies]
 rstest = { workspace = true }
