@@ -1,0 +1,65 @@
+name: Bug report
+description: Something in Watch Tower doesn't work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem.
+  - type: checkboxes
+    id: search
+    attributes:
+      label: Existing issues
+      options:
+        - label: I have searched the [existing issues](../issues?q=is%3Aissue) and this bug has not been reported yet.
+          required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: What went wrong, and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How to make it happen again. Mention the kind and size of the file being tailed if it matters.
+      placeholder: |
+        1. Open a file that...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Watch Tower version
+      description: Shown in the About window.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: The system and its version, such as macOS 15.2, Windows 11 or Ubuntu 24.04 (Wayland).
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Relevant lines from the diagnostic log, in the `watch-tower/logs` folder:
+        - macOS: `~/Library/Application Support/watch-tower/logs`
+        - Linux: `~/.local/state/watch-tower/logs`
+        - Windows: `%LOCALAPPDATA%\watch-tower\logs`
+
+        Raising the log level under Settings > Diagnostics can help. Remove anything private, such as file paths.
+      render: text
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: The parts of `config.toml` that may matter, if you changed any settings.
+      render: toml
