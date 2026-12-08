@@ -27,7 +27,10 @@ use watch_tower_localization::translate;
 
 const ICON_SIZE: f32 = 96.0;
 const DIALOG_WIDTH: f32 = 360.0;
-const ISSUES_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues");
+const BUG_REPORT_URL: &str = concat!(
+    env!("CARGO_PKG_REPOSITORY"),
+    "/issues/new?template=bug_report.yml"
+);
 
 pub fn open(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, _, cx| {
@@ -72,11 +75,8 @@ fn content(cx: &App) -> impl IntoElement {
                     .outline()
                     .label(translate!("about-report-bug"))
                     .on_click(|_, _, cx| {
-                        info!(
-                            url = ISSUES_URL,
-                            "Opening the issue tracker to report a bug"
-                        );
-                        cx.open_url(ISSUES_URL);
+                        info!(url = BUG_REPORT_URL, "Opening the bug report form");
+                        cx.open_url(BUG_REPORT_URL);
                     }),
             ),
         )
