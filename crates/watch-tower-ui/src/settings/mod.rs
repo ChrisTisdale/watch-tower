@@ -16,9 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The Settings window: a sidebar of pages, a fuzzy search over every
-//! setting, and a footer with Done. Each page lives in its own module.
-
 mod appearance;
 mod choice;
 mod diagnostics;
@@ -57,18 +54,14 @@ fn fuzzy_matches(query: &str, terms: &[String]) -> bool {
     })
 }
 
-/// The open Settings window, so a second request brings it forward.
 struct SettingsWindowHandle(AnyWindowHandle);
 
 impl gpui_kit::Global for SettingsWindowHandle {}
 
-/// Set while the Settings window is opening, which happens asynchronously,
-/// so a second request meanwhile doesn't open another window.
 struct SettingsWindowOpening;
 
 impl gpui_kit::Global for SettingsWindowOpening {}
 
-/// The Settings window's root: the settings, and a footer with Done.
 struct SettingsWindow {
     view: Entity<SettingsView>,
 }
@@ -82,7 +75,6 @@ impl Render for SettingsWindow {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            // Esc, Cmd/Ctrl+W and Done close the window.
             .on_action(|_: &CloseSettings, window, _| window.remove_window())
             .on_action(|_: &CloseActiveTab, window, _| window.remove_window())
             .child(div().flex_1().min_h_0().p_4().child(self.view.clone()))
@@ -112,8 +104,6 @@ impl Render for SettingsWindow {
     }
 }
 
-/// Opens Settings in its own window, or brings it to the front if it is
-/// already open.
 pub fn open_window(cx: &mut App) {
     SettingsView::open_window(cx);
 }
@@ -126,8 +116,6 @@ pub struct SettingsView {
 }
 
 impl SettingsView {
-    /// Opens Settings in its own window, or brings it to the front if it is
-    /// already open. Changes apply to the main window as they are made.
     fn open_window(cx: &mut App) {
         if crate::app::single_window::bring_to_front(cx.try_global::<SettingsWindowHandle>().map(|h| h.0), cx) {
             debug!("Settings window already open; activating it");
@@ -252,12 +240,9 @@ impl Render for SettingsView {
     }
 }
 
-/// Width of the settings sidebar.
 const SIDEBAR_WIDTH: gpui_kit::Pixels = px(200.0);
-/// Padding of the settings sidebar's header and navigation list.
 const SIDEBAR_INSET: gpui_kit::Pixels = px(12.0);
 
-/// Style of each settings page header: a larger semibold title over a rule.
 pub fn page_header_style() -> gpui_kit::StyleRefinement {
     div()
         .pt_0()

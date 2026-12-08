@@ -16,8 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The Diagnostics page: settings for the application's own log.
-
 use super::choice::Choice;
 use super::widgets::{SettingDef, choice_row, setting_row};
 use super::{SettingsView, page_header_style};
@@ -51,7 +49,6 @@ impl SettingsView {
             .group(advanced)
     }
 
-    /// The common logging settings: level, rotation and retention.
     fn logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingGroup {
         SettingGroup::new()
             .title(translate!("settings-logging"))
@@ -115,7 +112,6 @@ impl SettingsView {
             )
     }
 
-    /// Rarely needed logging options, kept apart so they don't crowd the common ones.
     fn advanced_logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingGroup {
         SettingGroup::new()
             .title(translate!("settings-advanced"))
@@ -150,7 +146,6 @@ impl SettingsView {
             )
     }
 
-    /// One checkbox per span event, so each can be turned on or off on its own.
     fn render_span_events_item(cx: &App) -> AnyElement {
         let current = AppState::config(cx).logging.tracing_span;
         let events = [
@@ -223,7 +218,6 @@ impl SettingsView {
         )
     }
 
-    /// Applies new logging settings, telling the user if the logger couldn't restart.
     fn apply_logging(logging: watch_tower_config::LoggingConfig, window: &mut Window, cx: &mut App) {
         if let Err(err) = AppState::set_logging(logging, cx) {
             let error = snafu::Report::from_error(err).to_string();

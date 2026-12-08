@@ -20,10 +20,8 @@
 //! every reader of the file (the log view now, search later) shows a line
 //! the same way.
 
-/// The most bytes of a line that are shown; longer lines are cut and marked.
 pub(crate) const MAX_DISPLAY_LINE_BYTES: usize = 16 * 1024;
 
-/// `raw` without its trailing `\n` and `\r` bytes.
 #[must_use]
 pub(crate) fn trim_line_ending(raw: &[u8]) -> &[u8] {
     let end = raw
@@ -44,7 +42,6 @@ pub struct DisplayLine {
 }
 
 impl DisplayLine {
-    /// The line for `raw` bytes that were already cut, if `truncated`.
     #[must_use]
     pub(crate) fn decode(raw: &[u8], truncated: bool) -> Self {
         Self {

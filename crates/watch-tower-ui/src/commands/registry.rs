@@ -16,17 +16,13 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Every keyboard shortcut the application binds: its id in the configuration
-//! file, the action it runs, where it applies, its default keys on each
-//! platform, and whether the user may change it.
-
 use crate::commands::accelerator::{Accelerator, ShortcutOs};
 use crate::commands::actions::{
-    ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6, ActivateTab7,
-    ActivateTab8, CloseActiveTab, CloseSettings, CopySelection, ExtendSelectionDown, ExtendSelectionPageDown,
-    ExtendSelectionPageUp, ExtendSelectionUp, JumpToBottom, JumpToTop, NextTab, OpenFile, OpenSettings, PreviousTab,
-    Quit, ResetZoom, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage,
-    SelectPreviousRow, ToggleTailFollow, ZoomIn, ZoomOut,
+    About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
+    ActivateTab7, ActivateTab8, CloseActiveTab, CloseSettings, CopySelection, ExtendSelectionDown,
+    ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp, JumpToBottom, JumpToTop, NextTab, OpenFile,
+    OpenSettings, PreviousTab, Quit, ResetZoom, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage,
+    SelectNextRow, SelectPreviousPage, SelectPreviousRow, ToggleTailFollow, ZoomIn, ZoomOut,
 };
 use crate::commands::conflicts::{self, Verdict};
 use crate::commands::placement::{EmptySlot, MenuName, MenuSlot};
@@ -35,24 +31,16 @@ use gpui_kit::{Action, OsAction};
 use tracing::warn;
 use watch_tower_config::ShortcutsConfig;
 
-/// The key context of the log view, for keys that only act on its rows.
 pub const LOG_VIEW_CONTEXT: &str = "LogView";
-
-/// The key context of the Settings window.
 pub const SETTINGS_WINDOW_CONTEXT: &str = "SettingsWindow";
 
-/// Where a shortcut applies: everywhere, or only while focus is in one part of
-/// the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scope {
     Global,
-    /// The log.
     LogView,
-    /// The Settings window.
     SettingsWindow,
 }
 
-/// Places focus can be. A scope applies in some of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FocusPlace {
     Log,
@@ -60,7 +48,6 @@ enum FocusPlace {
 }
 
 impl Scope {
-    /// The GPUI key contexts the shortcut is bound in; `None` is global.
     #[must_use]
     pub const fn contexts(self) -> &'static [Option<&'static str>] {
         match self {
@@ -78,8 +65,6 @@ impl Scope {
         }
     }
 
-    /// Whether the two scopes can both apply at once, so the same keys in
-    /// both would clash.
     #[must_use]
     pub fn overlaps(self, other: Self) -> bool {
         self.places()
@@ -87,15 +72,12 @@ impl Scope {
             .any(|place| other.places().contains(place))
     }
 
-    /// Whether the shortcut can fire while the user types in a text field,
-    /// such as the Settings window's fields.
     #[must_use]
     pub const fn reaches_text_fields(self) -> bool {
         matches!(self, Self::Global)
     }
 }
 
-/// The headings the Settings page groups shortcuts under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Group {
     App,
@@ -108,7 +90,6 @@ pub enum Group {
 impl Group {
     pub const ALL: [Self; 5] = [Self::App, Self::Log, Self::Rows, Self::Tabs, Self::TextSize];
 
-    /// The localization key of the heading.
     #[must_use]
     pub const fn label_key(self) -> &'static str {
         match self {
@@ -120,8 +101,6 @@ impl Group {
         }
     }
 
-    /// The localization key of the description under the heading, if the
-    /// short heading needs one.
     #[must_use]
     pub const fn description_key(self) -> Option<&'static str> {
         match self {
@@ -131,14 +110,10 @@ impl Group {
     }
 }
 
-/// A shortcut's default keys.
 #[derive(Debug, Clone, Copy)]
 pub enum Defaults {
-    /// The same on every platform.
     All(&'static [&'static str]),
-    /// One set on macOS, another elsewhere.
     MacOther(&'static [&'static str], &'static [&'static str]),
-    /// Keys on every platform but Windows, which has none.
     NotWindows(&'static [&'static str]),
 }
 
@@ -154,27 +129,19 @@ impl Defaults {
     }
 }
 
-/// A shortcut the application binds.
 pub struct ShortcutDef {
-    /// The key in the `[shortcuts.keys]` table of the configuration file.
     pub id: &'static str,
     pub action: fn() -> Box<dyn Action>,
     pub scope: Scope,
     pub group: Group,
     pub defaults: Defaults,
-    /// Platforms on which this is a standard system operation that can't be
-    /// changed.
     pub fixed_on: &'static [ShortcutOs],
-    /// Platforms the shortcut exists on.
     pub platforms: &'static [ShortcutOs],
-    /// The command's menu items, if it has any.
     pub menu: &'static [MenuSlot],
-    /// The command's row in the empty window, if it has one.
     pub empty_state: Option<EmptySlot>,
 }
 
 impl ShortcutDef {
-    /// Whether the user may change the shortcut on `os`.
     #[must_use]
     pub fn is_fixed(&self, os: ShortcutOs) -> bool {
         self.fixed_on.contains(&os)
@@ -185,15 +152,11 @@ impl ShortcutDef {
         self.platforms.contains(&os)
     }
 
-    /// The localization key of the shortcut's name.
     #[must_use]
     pub fn label_key(&self) -> String {
         format!("shortcut-{}", self.id.replace(['.', '_'], "-"))
     }
 
-    /// The default accelerators on `os`.
-    /// A default that can't be parsed is logged and left out; the tests
-    /// check that every one parses.
     #[must_use]
     pub fn default_accelerators(&self, os: ShortcutOs) -> Vec<Accelerator> {
         self.defaults
@@ -239,11 +202,7 @@ macro_rules! shortcut {
 
 use Defaults::{All, MacOther, NotWindows};
 
-/// Every shortcut, in the order the Settings page lists them. Within a group,
-/// earlier entries are bound first; the first key of a shortcut is the one
-/// shown in menus.
 pub static SHORTCUTS: &[ShortcutDef] = &[
-    // App and window
     ShortcutDef {
         menu: &[MenuSlot::new(MenuName::File, 10, "menu-open")],
         empty_state: Some(EmptySlot {
@@ -254,7 +213,9 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     },
     ShortcutDef {
         menu: &[
-            MenuSlot::new(MenuName::App, 20, "menu-settings").on(MAC),
+            MenuSlot::new(MenuName::App, 20, "menu-settings")
+                .after_separator()
+                .on(MAC),
             MenuSlot::new(MenuName::File, 40, "menu-settings")
                 .after_separator()
                 .on(NOT_MAC),
@@ -271,6 +232,17 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
             All(&["Mod+,"]),
             MAC
         )
+    },
+    ShortcutDef {
+        menu: &[
+            MenuSlot::new(MenuName::App, 10, "about-title").on(MAC),
+            MenuSlot::new(MenuName::Help, 10, "about-title").on(NOT_MAC),
+        ],
+        empty_state: Some(EmptySlot {
+            label_key: "empty-about",
+            icon: IconName::Info,
+        }),
+        ..shortcut!("app.about", About, Global, App, All(&[]))
     },
     ShortcutDef {
         menu: &[
@@ -337,7 +309,6 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         All(&["Escape"]),
         EVERYWHERE
     ),
-    // Log
     ShortcutDef {
         menu: &[MenuSlot::new(MenuName::View, 10, "menu-toggle-tailing")],
         ..shortcut!(
@@ -375,7 +346,6 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
             MacOther(&["Mod+Down"], &["Ctrl+End"])
         )
     },
-    // Rows, in the log
     shortcut!(
         "rows.previous",
         SelectPreviousRow,
@@ -428,7 +398,6 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         Rows,
         All(&["Shift+PageDown"])
     ),
-    // Tabs
     shortcut!(
         "tabs.next",
         NextTab,
@@ -458,7 +427,6 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         Tabs,
         All(&["Mod+9"])
     ),
-    // Text size
     ShortcutDef {
         menu: &[MenuSlot::new(MenuName::View, 30, "menu-zoom-in").after_separator()],
         ..shortcut!(
@@ -485,27 +453,19 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     },
 ];
 
-/// The shortcut with id `id`.
 #[must_use]
 pub fn find(id: &str) -> Option<&'static ShortcutDef> {
     SHORTCUTS.iter().find(|def| def.id == id)
 }
 
-/// Where a shortcut's keys came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// The platform default.
     Default,
-    /// A fixed system shortcut.
     Fixed,
-    /// The user's configuration.
     User,
-    /// The default, because the configured value can't be used. Holds the
-    /// values that were rejected.
     Invalid(Vec<String>),
 }
 
-/// A shortcut and the keys it has after the user's configuration is applied.
 #[derive(Debug, Clone)]
 pub struct EffectiveShortcut {
     pub def: &'static ShortcutDef,
@@ -513,7 +473,6 @@ pub struct EffectiveShortcut {
     pub source: Source,
 }
 
-/// Shortcuts are the same when their ids are.
 impl PartialEq for ShortcutDef {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
@@ -530,11 +489,6 @@ impl std::fmt::Debug for ShortcutDef {
     }
 }
 
-/// The keys of every shortcut on `os`, with `config` applied.
-///
-/// Fixed shortcuts always keep their defaults. A configured value that can't
-/// be parsed, or that a fixed or system shortcut needs, is ignored and the
-/// shortcut keeps its default.
 #[must_use]
 pub fn effective_shortcuts(config: &ShortcutsConfig, os: ShortcutOs) -> Vec<EffectiveShortcut> {
     let mut resolved: Vec<EffectiveShortcut> = SHORTCUTS
@@ -582,7 +536,6 @@ pub fn effective_shortcuts(config: &ShortcutsConfig, os: ShortcutOs) -> Vec<Effe
     resolved
 }
 
-/// Whether `accelerators` are exactly the default keys of `def` on `os`.
 #[must_use]
 pub fn is_default(def: &ShortcutDef, accelerators: &[Accelerator], os: ShortcutOs) -> bool {
     let defaults = def.default_accelerators(os);
@@ -593,7 +546,6 @@ pub fn is_default(def: &ShortcutDef, accelerators: &[Accelerator], os: ShortcutO
             .all(|(a, b)| a.same_keys(b, os))
 }
 
-/// Checks `candidate` as a new key for `target`.
 #[must_use]
 pub fn check(
     candidate: &Accelerator,
@@ -670,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn the_empty_window_offers_open_and_settings() {
+    fn the_empty_window_offers_open_settings_and_about() {
         let rows: Vec<_> = SHORTCUTS
             .iter()
             .filter_map(|def| {
@@ -681,7 +633,11 @@ mod tests {
             .collect();
         assert_eq!(
             rows,
-            [("file.open", "empty-open-file"), ("app.settings", "empty-settings")]
+            [
+                ("file.open", "empty-open-file"),
+                ("app.settings", "empty-settings"),
+                ("app.about", "empty-about")
+            ]
         );
     }
 

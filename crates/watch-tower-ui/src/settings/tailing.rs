@@ -16,8 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The Tailing page: how new tabs start.
-
 use super::widgets::{SettingDef, switch_row};
 use super::{SettingsView, page_header_style};
 use crate::state::{AppState, Changed};

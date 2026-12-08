@@ -16,9 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Commands: the actions, the menus, and the keyboard shortcuts that trigger
-//! them, with the shortcut registry, recorder and conflict checks.
-
 pub mod accelerator;
 pub mod actions;
 pub mod conflicts;

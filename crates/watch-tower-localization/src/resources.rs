@@ -16,7 +16,4 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The translation catalogs compiled into the crate. `build.rs` lists the
-//! files in `locales/`, so adding a catalog needs no code.
-
 include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));

@@ -16,8 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Why the command line couldn't be used.
-
 use snafu::Snafu;
 
 /// Why the command line couldn't be parsed or a completion script couldn't be written.

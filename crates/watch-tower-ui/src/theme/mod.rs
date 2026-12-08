@@ -16,10 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Themes: the bundled theme files, the user's own themes, choosing the
-//! light or dark theme for the system appearance, and the theme's log level
-//! colors for highlight rules.
-
 pub mod level_colors;
 
 use crate::state::AppState;
@@ -49,8 +45,6 @@ fn source_custom_themes_dir() -> Option<PathBuf> {
     }
 }
 
-/// Loads the themes compiled into the application and, when the
-/// configuration folder has a `themes` folder, watches it for changes.
 pub fn init_and_watch(cx: &mut App) {
     if let Some(dir) = source_custom_themes_dir() {
         info!(themes_dir = %dir.display(), "Watching the custom source themes directory");
@@ -68,8 +62,6 @@ pub fn init_and_watch(cx: &mut App) {
     }
 }
 
-/// Adds the bundled themes to the registry, before the first window looks
-/// one up.
 fn load_bundled_themes(cx: &mut App) {
     let registry = ThemeRegistry::global_mut(cx);
     for &(file, json) in crate::resources::THEMES {
@@ -126,8 +118,6 @@ pub fn apply_theme_by_name(name: &str, cx: &mut App) {
     Theme::change(mode, None, cx);
 }
 
-/// Every loaded theme, sorted, as its name and the label the Settings window
-/// shows for it, such as "Catppuccin Latte (Light)".
 #[must_use]
 pub fn available_themes(cx: &App) -> Vec<(SharedString, SharedString)> {
     ThemeRegistry::global(cx)

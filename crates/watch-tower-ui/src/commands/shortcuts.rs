@@ -16,12 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Binds the keyboard shortcuts.
-//!
-//! The bindings are the shortcut registry's defaults with the user's
-//! configuration applied. [`apply`] runs at startup and again
-//! whenever a shortcut changes, so changes take effect at once.
-
 use crate::commands::accelerator::{Accelerator, ShortcutOs};
 use crate::commands::menus;
 use crate::commands::registry::{EffectiveShortcut, Scope, effective_shortcuts};
@@ -31,15 +25,11 @@ use std::rc::Rc;
 use tracing::{debug, warn};
 use watch_tower_config::ShortcutsConfig;
 
-/// The namespace of the application's actions. Bindings for other actions,
-/// such as the text field's editing keys, are left alone when rebinding.
 const ACTION_NAMESPACE: &str = "watch_tower::";
 
-/// One key binding to register.
 #[derive(Debug)]
 pub struct BindingSpec {
     pub id: &'static str,
-    /// The GPUI keystroke, such as `cmd-shift-f`.
     pub keystroke: String,
     pub action: fn() -> Box<dyn Action>,
     pub context: Option<&'static str>,
@@ -81,9 +71,6 @@ pub fn binding_specs(shortcuts: &[EffectiveShortcut], os: ShortcutOs) -> Vec<Bin
     global
 }
 
-/// Binds the shortcuts from the configuration in [`AppState`], replacing
-/// the application's earlier bindings, and rebuilds the menus so macOS
-/// shows the new keys in them.
 pub fn apply(cx: &mut App) {
     let os = ShortcutOs::current();
     let config: ShortcutsConfig = AppState::config(cx).shortcuts.clone();
@@ -122,8 +109,6 @@ pub fn apply(cx: &mut App) {
     menus::rebuild(cx);
 }
 
-/// Keys that text fields use for editing on `os`. A global shortcut with
-/// these keys doesn't fire while typing in a text field.
 #[must_use]
 pub fn text_field_keys(cx: &App, os: ShortcutOs) -> Vec<Accelerator> {
     let keymap = cx.key_bindings();
@@ -148,8 +133,6 @@ mod tests {
     use gpui_kit::{Keystroke, OperatingSystem};
     use std::collections::BTreeSet;
 
-    /// A binding as (modifiers and key, action name, context), comparable
-    /// however the keystroke was spelled.
     type Binding = (String, String, Option<String>);
 
     fn normalize(keystroke: &str, os: ShortcutOs) -> String {
@@ -187,8 +170,6 @@ mod tests {
             .collect()
     }
 
-    /// The bindings the application had before shortcuts could be
-    /// configured, plus Open Settings and Close Settings.
     fn expected(os: ShortcutOs) -> BTreeSet<Binding> {
         let m = if os == ShortcutOs::Mac { "cmd" } else { "ctrl" };
         let mut list: Vec<(String, &str, Option<&str>)> = vec![

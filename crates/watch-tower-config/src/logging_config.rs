@@ -38,7 +38,6 @@ use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{Layer, Registry, reload};
 
-/// The accepted span event values, for error messages.
 const SPANS: &str = "none or new or enter or exit or close or all";
 
 const DEFAULT_LOG_FILE: &str = "watchtower.log";
@@ -138,7 +137,6 @@ impl TracingSpan {
     /// Every span event.
     pub const ALL: Self = Self::all();
 
-    /// Each event with the name it is written and read as.
     const NAMED: [(Self, &'static str); 4] = [
         (Self::NEW, "New"),
         (Self::ENTER, "Enter"),
@@ -164,7 +162,6 @@ impl TryFrom<i64> for TracingSpan {
     }
 }
 
-/// Reads `none`, `all`, or event names joined by `|`, ignoring case.
 impl FromStr for TracingSpan {
     type Err = InvalidValue;
 
@@ -216,7 +213,6 @@ impl From<TracingSpan> for FmtSpan {
     }
 }
 
-/// Written as `None`, `All`, or event names joined by ` | `.
 impl Display for TracingSpan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.is_empty() {
@@ -273,7 +269,6 @@ type LoggingLayer = Box<dyn Layer<Registry> + Send + Sync>;
 type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 type ReloadHandle = reload::Handle<LoggingLayer, Registry>;
 
-/// The handle that swaps the installed logger's layer for new settings.
 static LOGGER: OnceLock<Mutex<ReloadHandle>> = OnceLock::new();
 
 #[derive(Clone)]
@@ -427,8 +422,6 @@ impl LoggingConfig {
         }
     }
 
-    /// The appender writing to the configured log file, creating its folder
-    /// if needed.
     fn rolling_appender(&self, app_directories: &AppDirectories) -> Result<RollingFileAppender, LoggingError> {
         let log_dir = self
             .logging_path
@@ -449,9 +442,6 @@ impl LoggingConfig {
             .context(CreateAppenderSnafu { path: dir })
     }
 
-    /// The name logs start with: the configured file name without its
-    /// extension. Log files are named `<prefix>.<date>.log`, and retention
-    /// deletes only files with this prefix and the `.log` suffix.
     fn log_file_prefix(path: &Path) -> String {
         path.file_stem()
             .and_then(|stem| stem.to_str())

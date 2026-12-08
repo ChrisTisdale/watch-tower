@@ -86,8 +86,6 @@ pub struct AppDirectories {
     pub state_dir: PathBuf,
 }
 
-/// The application's directories, resolved on first use; `None` when they
-/// can't be resolved because the home directory can't be found.
 static APP_DIRS: LazyLock<Option<AppDirectories>> = LazyLock::new(|| {
     AppDirectories::load()
         .inspect_err(|err| error!(error = %err, "Failed to resolve the application directories"))
@@ -108,10 +106,6 @@ impl AppDirectories {
         Self::from_env(|var| env::var_os(var))
     }
 
-    /// The directories for the environment that `get` reads.
-    /// `WATCH_TOWER_CONFIG_DIR` comes first for the configuration, then the
-    /// system base directory (`XDG_*` or `APPDATA`/`LOCALAPPDATA`) when it is
-    /// absolute, then the platform default.
     fn from_env(get: impl Fn(&str) -> Option<OsString>) -> Result<Self, ResolveError> {
         let system_directory =
             |var: &str, default: &str| absolute_dir(get(var)).unwrap_or_else(|| PathBuf::from(default));
@@ -133,10 +127,6 @@ impl AppDirectories {
     }
 }
 
-/// The `WATCH_TOWER_CONFIG_DIR` directory. A relative path is made absolute
-/// against the working directory now, when the directories are first
-/// resolved at startup, so loading and saving use the same directory. A path
-/// starting with `~` is kept for home-directory expansion.
 fn override_directory(path: PathBuf) -> PathBuf {
     if path.is_absolute() || path.starts_with("~") {
         path

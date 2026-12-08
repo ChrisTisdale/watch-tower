@@ -16,12 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The choices offered in Settings dropdowns, with their localized labels.
-
 use watch_tower_config::{AnsiMode, LoggingFormat, LoggingLevel, RotationType, RowDensity, ShortcutDisplay};
 use watch_tower_localization::translate;
 
-/// The localized label of a choice in a settings dropdown.
 pub(super) trait Choice: Copy + PartialEq + 'static {
     fn label(self) -> String;
 }
@@ -92,7 +89,6 @@ impl Choice for AnsiMode {
     }
 }
 
-/// A content font size choice, in pixels.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct FontSize(pub(super) u8);
 
@@ -102,7 +98,6 @@ impl Choice for FontSize {
     }
 }
 
-/// A tab width choice, in columns.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct TabWidth(pub(super) u8);
 

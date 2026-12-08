@@ -16,10 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Turning a line of file content into the text drawn for it: ANSI escapes
-//! are parsed, tabs expanded, and control and bidirectional characters
-//! escaped.
-
 use crate::{needs_escape, push_escape};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -62,7 +58,6 @@ impl AnsiStyle {
         self.foreground.is_none() && self.background.is_none() && !self.bold && !self.underline
     }
 
-    /// Applies one SGR sequence's parameters, such as `1;31` or `38;5;208`.
     fn apply_sgr(&mut self, params: &str) {
         let mut codes = params
             .split([';', ':'])
@@ -146,7 +141,6 @@ pub struct PreparedLine {
     pub columns: usize,
 }
 
-/// Arrow drawn in place of a tab when whitespace is shown.
 const TAB_MARK: char = '→';
 
 /// Whether `c` takes two columns in a monospace font (CJK, full-width forms and emoji).
@@ -169,8 +163,6 @@ pub const fn is_wide(c: char) -> bool {
         | '\u{20000}'..='\u{3FFFD}')
 }
 
-/// Skips the escape sequence starting after an ESC, returning the SGR
-/// parameters if it was a color sequence.
 fn take_escape<'a>(rest: &mut std::iter::Peekable<std::str::CharIndices<'a>>, raw: &'a str) -> Option<&'a str> {
     match rest.peek().map(|&(_, c)| c) {
         Some('[') => {
@@ -336,7 +328,6 @@ mod tests {
         );
         assert_eq!(line.columns, line.text.chars().count());
         assert_eq!(render("a\u{2066}b\u{85}c").text, "a\\u{2066}b\\u{0085}c");
-        // Tabs and ANSI colors are handled as before, and plain text is unchanged.
         assert_eq!(render("\x1b[31mred\x1b[0m\tx").text, "red x");
         assert_eq!(render("héllo 世界").text, "héllo 世界");
     }
@@ -354,7 +345,6 @@ mod tests {
             ..LineOptions::default()
         };
         assert_eq!(prepare_line("ab\tc", eight).text, "ab      c");
-        // Wide characters take two columns.
         assert_eq!(render("日本\tx").text, "日本    x");
         assert_eq!(render("日本\tx").columns, 9);
     }

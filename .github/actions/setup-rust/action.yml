@@ -6,7 +6,6 @@ description: >
 runs:
   using: composite
   steps:
-    # rustup reads rust-toolchain.toml and installs the pinned toolchain.
     - run: rustup toolchain install
       shell: bash
     - name: Install Linux GPUI dependencies

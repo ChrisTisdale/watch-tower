@@ -16,9 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The GPUI model of an open file, which follows the file as it grows. It runs
-//! the scans and page reads that [`TailState`] asks for on the background executor.
-
 use gpui_kit::{Context, Task};
 use notify::RecommendedWatcher;
 use std::ops::Range;
@@ -31,30 +28,18 @@ use watch_tower_tail::tail_state::{PageJob, TailState};
 use watch_tower_tail::watcher::start_watcher;
 use watch_tower_tail::{DisplayLine, LineCopy, ReadProblem};
 
-/// How often change events are checked for, coalescing bursts of writes into one scan.
 const POLL_COALESCE_INTERVAL: Duration = Duration::from_millis(100);
-
-/// Every this many coalescing ticks (about a second), the file's size and
-/// modification time are checked even without a change event, and a missing
-/// watcher is created again. Change events don't arrive on network and FUSE
-/// file systems, and the watcher can fail, for example at the inotify limit.
 const METADATA_CHECK_TICKS: u32 = 10;
 
-/// GPUI model of a tailed file: runs the scans and page reads its
-/// [`TailState`] asks for on the background executor, and watches the file.
 #[derive(Debug)]
 pub struct FileBufferModel {
     state: TailState,
     watcher: Option<RecommendedWatcher>,
-    /// Set by the watcher when the file may have changed.
     dirty: Arc<AtomicBool>,
     _poll_task: Option<Task<()>>,
 }
 
 impl FileBufferModel {
-    /// Opens `path` and starts indexing it in the background. The model is
-    /// empty until the first scan finishes; scan errors are kept in
-    /// [`Self::last_error`].
     pub fn open(path: PathBuf, cx: &mut Context<Self>) -> Self {
         info!(path = %path.display(), "Opening file buffer model and starting live tail watcher");
         let dirty = Arc::new(AtomicBool::new(false));
@@ -74,69 +59,56 @@ impl FileBufferModel {
         model
     }
 
-    /// The file's size at the last scan, if it could be read.
     #[must_use]
     pub const fn file_len(&self) -> Option<u64> {
         self.state.file_len()
     }
 
-    /// The file's modification time at the last scan, if it could be read.
     #[must_use]
     pub const fn modified(&self) -> Option<SystemTime> {
         self.state.modified()
     }
 
-    /// What kind of problem the last read error was, for a friendlier message.
     #[must_use]
     pub const fn last_problem(&self) -> Option<ReadProblem> {
         self.state.last_problem()
     }
 
-    /// The file's path.
     #[must_use]
     pub fn path(&self) -> &Path {
         self.state.path()
     }
 
-    /// The number of lines.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.state.len()
     }
 
-    /// True until the first scan of the file has finished.
     #[must_use]
     pub const fn is_indexing(&self) -> bool {
         self.state.is_indexing()
     }
 
-    /// Whether the file has no lines.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.state.is_empty()
     }
 
-    /// Identifies the current contents of the file. It changes when the file
-    /// is truncated or replaced, so content seen before is no longer valid;
-    /// appends alone do not change it.
     #[must_use]
     pub const fn content_generation(&self) -> u64 {
         self.state.content_generation()
     }
 
-    /// Whether new lines are followed as they are written.
     #[must_use]
     pub const fn is_tailing(&self) -> bool {
         self.state.is_tailing()
     }
 
-    /// Why the last read failed, if it did.
     #[must_use]
     pub fn last_error(&self) -> Option<&str> {
         self.state.last_error()
     }
 
-    /// Starts or stops following new lines; starting reads what was written meanwhile.
     pub fn set_tailing(&mut self, tailing: bool, cx: &mut Context<Self>) {
         debug!(path = %self.path().display(), is_tailing = tailing, "Setting tailing state");
         self.state.set_tailing(tailing);
@@ -147,10 +119,6 @@ impl FileBufferModel {
         }
     }
 
-    /// The display lines of `range` that are cached, `None` for the rest.
-    /// Missing pages, and a page on each side, are read on the background
-    /// executor; the model notifies when they arrive, so the caller draws
-    /// again. Nothing is read on the calling thread.
     pub fn display_lines(&mut self, range: Range<usize>, cx: &Context<Self>) -> Vec<Option<DisplayLine>> {
         let (lines, job) = self.state.display_lines(range);
         if let Some(job) = job {
@@ -177,8 +145,6 @@ impl FileBufferModel {
         .detach();
     }
 
-    /// Plans reading the whole text of `ranges` for the clipboard; see
-    /// [`watch_tower_tail::PagedFileIndex::line_copy`].
     #[must_use]
     pub fn line_copy(&self, ranges: impl IntoIterator<Item = Range<usize>>) -> LineCopy {
         self.state.line_copy(ranges)
@@ -211,9 +177,6 @@ impl FileBufferModel {
         .detach();
     }
 
-    /// Rescans when the watcher reported a change and, every
-    /// [`METADATA_CHECK_TICKS`], when the file's size or modification time
-    /// changed without an event. A missing watcher is created again then too.
     fn start_coalesce_loop(dirty: Arc<AtomicBool>, path: PathBuf, cx: &Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let mut tick = 0_u32;
@@ -255,7 +218,6 @@ impl FileBufferModel {
         })
     }
 
-    /// Creates the watcher again if it couldn't be created before.
     fn ensure_watcher(&mut self) {
         if self.watcher.is_none() {
             self.watcher = start_watcher(self.state.path(), &self.dirty, true);

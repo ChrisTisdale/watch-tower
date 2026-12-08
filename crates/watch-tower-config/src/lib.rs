@@ -228,8 +228,6 @@ impl AppConfig {
         )
     }
 
-    /// The file to save to: the existing settings file in `config_dir`, or
-    /// a new global one.
     fn resolve_save_target(config_dir: &Path) -> std::io::Result<PathBuf> {
         let global_path = config_dir.join(GLOBAL_CONFIG_FILE);
         if fs::exists(&global_path)? {

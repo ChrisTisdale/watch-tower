@@ -16,8 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The Language & region page.
-
 use super::widgets::{SettingDef, dropdown, setting_row, switch_row};
 use super::{SettingsView, page_header_style};
 use crate::state::{AppState, Changed};

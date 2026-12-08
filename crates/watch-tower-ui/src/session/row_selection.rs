@@ -16,12 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Row selection in the log view: click,
-//! Shift-click and Cmd/Ctrl-click, and keyboard movement with a cursor row.
-
 use std::ops::Range;
 
-/// Where a keyboard movement goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Movement {
     Up,
@@ -32,11 +28,8 @@ pub enum Movement {
     Last,
 }
 
-/// A set of rows kept as sorted, disjoint ranges, so selecting every line of
-/// a large file costs one range rather than one entry per line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowSet {
-    /// Sorted, non-empty, and neither overlapping nor touching.
     ranges: Vec<Range<usize>>,
 }
 
@@ -50,20 +43,17 @@ impl RowSet {
         self.ranges.is_empty()
     }
 
-    /// How many rows the set holds.
     #[cfg(test)]
     #[must_use]
     pub fn len(&self) -> usize {
         self.ranges.iter().map(ExactSizeIterator::len).sum()
     }
 
-    /// The rows as sorted, disjoint ranges.
     #[must_use]
     pub fn ranges(&self) -> &[Range<usize>] {
         &self.ranges
     }
 
-    /// The rows in ascending order.
     #[cfg(test)]
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.ranges.iter().flat_map(Clone::clone)
@@ -81,7 +71,6 @@ impl RowSet {
         self.insert_range(row..row.saturating_add(1));
     }
 
-    /// Adds `rows`, merging it with the ranges it overlaps or touches.
     pub fn insert_range(&mut self, rows: Range<usize>) {
         if rows.is_empty() {
             return;
@@ -94,7 +83,6 @@ impl RowSet {
         self.ranges.splice(first..last, std::iter::once(merged));
     }
 
-    /// Removes `row`, returning whether it was in the set.
     pub fn remove(&mut self, row: usize) -> bool {
         let ix = self.ranges.partition_point(|range| range.end <= row);
         let Some(range) = self
@@ -117,9 +105,7 @@ impl RowSet {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowSelection {
     selected: RowSet,
-    /// The row a Shift-click or Shift-movement extends from.
     pub anchor: Option<usize>,
-    /// The row the keyboard is on.
     pub cursor: Option<usize>,
 }
 
@@ -140,13 +126,11 @@ impl RowSelection {
         self.selected.is_empty()
     }
 
-    /// The selected rows.
     #[must_use]
     pub const fn rows(&self) -> &RowSet {
         &self.selected
     }
 
-    /// Selects exactly one row and puts the cursor on it.
     pub fn select_only(&mut self, row: usize) {
         self.selected.clear();
         self.selected.insert(row);
@@ -159,7 +143,6 @@ impl RowSelection {
         self.selected.insert_range(0..count);
     }
 
-    /// Applies a click with its modifiers.
     pub fn click(&mut self, row: usize, shift: bool, toggle: bool) {
         if shift {
             let anchor = self.anchor.unwrap_or(row);
@@ -180,10 +163,6 @@ impl RowSelection {
         }
     }
 
-    /// Moves the cursor in a list of `count` rows with `page` rows on screen,
-    /// starting from `fallback` if there is no cursor. With `extend`, the
-    /// selection grows from the anchor; otherwise only the new row is
-    /// selected. Returns the new cursor row.
     pub fn move_cursor(
         &mut self,
         movement: Movement,
@@ -273,7 +252,6 @@ mod tests {
     #[test]
     fn the_keyboard_moves_and_extends_the_selection() {
         let mut selection = RowSelection::default();
-        // With no cursor, the first press lands on the fallback row.
         assert_eq!(
             selection.move_cursor(Movement::Down, false, 100, 10, 40),
             Some(40)

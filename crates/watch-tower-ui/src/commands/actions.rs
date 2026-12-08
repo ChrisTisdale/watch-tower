@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::app::about_dialog;
 use crate::settings;
 use crate::state::{AppState, Changed};
 use gpui_kit::{App, AppContext as _};
@@ -67,20 +68,19 @@ mod action_defs {
             OpenSettings,
             CloseSettings,
             ClearRecentFiles,
+            About,
         ]
     );
 }
 
 pub use action_defs::*;
 
-/// Opens a file from the empty state's recent files.
 #[derive(Clone, PartialEq, Eq, Debug, gpui_kit::Action)]
 #[action(namespace = watch_tower, no_json)]
 pub struct OpenRecentFile {
     pub path: std::path::PathBuf,
 }
 
-/// Removes one file from the empty state's recent files.
 #[derive(Clone, PartialEq, Eq, Debug, gpui_kit::Action)]
 #[action(namespace = watch_tower, no_json)]
 pub struct RemoveRecentFile {
@@ -92,9 +92,6 @@ pub fn quit_action(_: &Quit, cx: &mut App) {
     cx.quit();
 }
 
-/// Sends Open to the active window (or the first one), whose root view asks
-/// for files; this runs when no view in the window's focus path handles it,
-/// such as from a menu while no window is key.
 fn open_file_action(_: &OpenFile, cx: &mut App) {
     debug!("Global OpenFile action received");
     let Some(window_handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
@@ -108,8 +105,19 @@ fn open_file_action(_: &OpenFile, cx: &mut App) {
     }
 }
 
-/// The content font size after a zoom step of `delta` points (0 resets it),
-/// kept within the supported range.
+fn about_action(_: &About, cx: &mut App) {
+    debug!("Global About action received");
+    let Some(window_handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+        warn!("About action triggered but no window is open");
+        return;
+    };
+    if let Err(err) = cx.update_window(window_handle, |_, window, cx| {
+        about_dialog::open(window, cx);
+    }) {
+        warn!(error = %err, "Failed to open the About dialog in the window");
+    }
+}
+
 #[must_use]
 fn zoomed_font_size(current: u8, delta: i8) -> u8 {
     if delta == 0 {
@@ -120,8 +128,6 @@ fn zoomed_font_size(current: u8, delta: i8) -> u8 {
         .clamp(MIN_CONTENT_FONT_SIZE, MAX_CONTENT_FONT_SIZE)
 }
 
-/// Changes the content font size by `delta` points, or resets it for 0, and
-/// saves the setting.
 fn zoom(delta: i8, cx: &mut App) {
     AppState::update(cx, Changed::empty(), |config| {
         let log_view = &mut config.log_view;
@@ -138,7 +144,8 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|_: &ZoomOut, cx| zoom(-1, cx));
     cx.on_action(|_: &ResetZoom, cx| zoom(0, cx));
     cx.on_action(|_: &OpenSettings, cx| settings::open_window(cx));
-    trace!("Action handlers registered: Quit, OpenFile, ZoomIn, ZoomOut, ResetZoom, OpenSettings");
+    cx.on_action(about_action);
+    trace!("Action handlers registered: Quit, OpenFile, ZoomIn, ZoomOut, ResetZoom, OpenSettings, About");
 }
 
 #[cfg(test)]

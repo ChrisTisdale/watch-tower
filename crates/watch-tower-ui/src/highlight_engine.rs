@@ -50,55 +50,35 @@ use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions};
 ///
 /// [Success Criterion 1.4.3]: https://www.w3.org/TR/WCAG22/#contrast-minimum
 pub const MIN_TEXT_CONTRAST: f32 = 4.5;
-
-/// Weight of linear red in relative luminance (ITU-R BT.709 primaries).
 const LUMINANCE_RED: f32 = 0.2126;
-/// Weight of linear green in relative luminance; the eye is most sensitive to
-/// green.
 const LUMINANCE_GREEN: f32 = 0.7152;
-/// Weight of linear blue in relative luminance.
 const LUMINANCE_BLUE: f32 = 0.0722;
-/// Added to both luminances in the contrast ratio to model ambient flare; it
-/// also keeps the ratio finite against pure black.
 const CONTRAST_FLARE: f32 = 0.05;
-
-/// Encoded values at or below this are on the linear segment when decoding.
-/// WCAG 2.0 printed 0.03928 here; WCAG 2.2 uses the sRGB standard's value, and
-/// the two agree for every 8-bit channel value.
 const SRGB_DECODE_THRESHOLD: f32 = 0.040_45;
-/// Linear values at or below this are on the linear segment when encoding.
 const SRGB_ENCODE_THRESHOLD: f32 = 0.003_130_8;
-/// Slope of the linear segment near black.
 const SRGB_LINEAR_SLOPE: f32 = 12.92;
-/// Offset of the power segment.
 const SRGB_OFFSET: f32 = 0.055;
-/// Scale of the power segment, `1 + SRGB_OFFSET`.
 const SRGB_SCALE: f32 = 1.055;
-/// Exponent of the power segment.
 const SRGB_GAMMA: f32 = 2.4;
 
 // Oklab matrices are applied to column vectors; the values are Ottosson's,
 // rounded to f32.
 
-/// Linear sRGB to approximate cone responses (long, medium, short).
 const LINEAR_SRGB_TO_LMS: [[f32; 3]; 3] = [
     [0.412_221_46, 0.536_332_55, 0.051_445_995],
     [0.211_903_5, 0.680_699_5, 0.107_396_96],
     [0.088_302_46, 0.281_718_85, 0.629_978_7],
 ];
-/// Cube-rooted cone responses to Oklab lightness, a and b.
 const LMS_TO_OKLAB: [[f32; 3]; 3] = [
     [0.210_454_26, 0.793_617_8, -0.004_072_047],
     [1.977_998_5, -2.428_592_2, 0.450_593_7],
     [0.025_904_037, 0.782_771_77, -0.808_675_77],
 ];
-/// Oklab lightness, a and b to cube-rooted cone responses.
 const OKLAB_TO_LMS: [[f32; 3]; 3] = [
     [1.0, 0.396_337_78, 0.215_803_76],
     [1.0, -0.105_561_346, -0.063_854_17],
     [1.0, -0.089_484_18, -1.291_485_5],
 ];
-/// Cone responses to linear sRGB.
 const LMS_TO_LINEAR_SRGB: [[f32; 3]; 3] = [
     [4.076_741_7, -3.307_711_6, 0.230_969_93],
     [-1.268_438, 2.609_757_4, -0.341_319_4],
@@ -107,24 +87,15 @@ const LMS_TO_LINEAR_SRGB: [[f32; 3]; 3] = [
 
 // Tuning for this module, not taken from a standard.
 
-/// How far outside 0..=1 a linear channel may fall and still count as in the
-/// sRGB gamut, to absorb float rounding in the Oklab round trip.
 const GAMUT_TOLERANCE: f32 = 0.000_1;
 /// Factor applied to chroma on each step of gamut mapping. This is a simple
 /// chroma reduction at fixed lightness and hue, in the spirit of
 /// <https://www.w3.org/TR/css-color-4/#gamut-mapping>.
 const CHROMA_REDUCTION: f32 = 0.9;
-/// Below this chroma, gamut mapping gives up and returns a gray.
 const MIN_CHROMA: f32 = 0.001;
-/// Backgrounds brighter than this relative luminance count as light, so text
-/// on them is darkened. Black and white text have equal contrast on a
-/// background of luminance `sqrt(1.05 * 0.05) - 0.05`, about 0.179.
 const LIGHT_BACKGROUND_LUMINANCE: f32 = 0.18;
-/// Relative luminance above which a surface counts as light for tinting.
 const LIGHT_SURFACE_LUMINANCE: f32 = 0.4;
-/// OKLCH lightness change per step when searching for a readable color.
 const LIGHTNESS_STEP: f32 = 0.01;
-/// Most lightness steps to try; with `LIGHTNESS_STEP` this spans 0..=1.
 const MAX_LIGHTNESS_STEPS: u8 = 100;
 
 fn mat_mul(matrix: &[[f32; 3]; 3], vector: [f32; 3]) -> [f32; 3] {
@@ -139,7 +110,6 @@ fn relative_luminance(color: Hsla) -> f32 {
     )
 }
 
-/// Whether `background` is light, so a tint over it should be darker.
 #[must_use]
 pub fn is_light(background: Hsla) -> bool {
     relative_luminance(Hsla {
@@ -148,7 +118,6 @@ pub fn is_light(background: Hsla) -> bool {
     }) > LIGHT_SURFACE_LUMINANCE
 }
 
-/// Returns the WCAG contrast ratio between two opaque colors.
 #[must_use]
 pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
     let (la, lb) = (relative_luminance(a), relative_luminance(b));
@@ -156,7 +125,6 @@ pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
     (light + CONTRAST_FLARE) / (dark + CONTRAST_FLARE)
 }
 
-/// Decodes an sRGB channel to linear light.
 fn linear(c: f32) -> f32 {
     if c <= SRGB_DECODE_THRESHOLD {
         c / SRGB_LINEAR_SLOPE
@@ -165,7 +133,6 @@ fn linear(c: f32) -> f32 {
     }
 }
 
-/// Encodes a linear channel to sRGB.
 fn gamma(c: f32) -> f32 {
     if c <= SRGB_ENCODE_THRESHOLD {
         c * SRGB_LINEAR_SLOPE
@@ -174,7 +141,6 @@ fn gamma(c: f32) -> f32 {
     }
 }
 
-/// Converts an opaque color to OKLCH: lightness, chroma and hue in radians.
 #[must_use]
 pub fn to_oklch(color: Hsla) -> (f32, f32, f32) {
     let rgb = color.to_rgb();
@@ -187,7 +153,6 @@ pub fn to_oklch(color: Hsla) -> (f32, f32, f32) {
     (lightness, a.hypot(b), b.atan2(a))
 }
 
-/// Converts OKLCH to sRGB, or `None` if the color is outside the sRGB gamut.
 fn from_oklch(lightness: f32, chroma: f32, hue: f32) -> Option<Rgba> {
     let lab = [lightness, chroma * hue.cos(), chroma * hue.sin()];
     let lms = mat_mul(&OKLAB_TO_LMS, lab).map(|c| c.powi(3));
@@ -201,7 +166,6 @@ fn from_oklch(lightness: f32, chroma: f32, hue: f32) -> Option<Rgba> {
     })
 }
 
-/// The sRGB color with this lightness and hue, keeping as much chroma as fits.
 fn oklch_in_gamut(lightness: f32, chroma: f32, hue: f32) -> Hsla {
     let mut chroma = chroma;
     loop {
@@ -223,11 +187,6 @@ fn oklch_in_gamut(lightness: f32, chroma: f32, hue: f32) -> Hsla {
     }
 }
 
-/// Returns `foreground`, darkened on light backgrounds or lightened on dark
-/// ones just enough to reach `min_ratio` against `background`.
-///
-/// Lightness changes in OKLCH with chroma and hue kept, so an orange warning
-/// stays orange rather than turning olive or brown.
 #[must_use]
 pub fn ensure_contrast(foreground: Hsla, background: Hsla, min_ratio: f32) -> Hsla {
     let background = Hsla {
@@ -262,25 +221,16 @@ pub fn ensure_contrast(foreground: Hsla, background: Hsla, min_ratio: f32) -> Hs
 /// every character of a long line can't slow drawing down.
 const MAX_TOKENS_PER_LINE: usize = 256;
 
-/// How a highlight rule styles a row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowStyle {
-    /// Color of the row's text.
     pub foreground: Option<Hsla>,
-    /// Tint behind the row.
     pub background: Option<Hsla>,
-    /// Solid color of the level stripe at the row's left edge.
     pub stripe: Option<Hsla>,
-    /// Whether the matched text is bold.
     pub bold: bool,
-    /// Byte ranges of the text the rule matched.
     pub tokens: Vec<Range<usize>>,
-    /// Style only the matched text: `foreground` and `background` apply to
-    /// the tokens, and the row gets no tint, stripe or text color.
     pub matched_only: bool,
 }
 
-/// Why a highlight rule's pattern can't be used.
 #[derive(Debug, Snafu)]
 #[snafu(display("invalid highlight rule pattern: {}", short_message(source)))]
 pub struct PatternError {
@@ -288,15 +238,12 @@ pub struct PatternError {
 }
 
 impl PatternError {
-    /// What is wrong with the pattern, in one line, as the regex crate puts it.
     #[must_use]
     pub fn message(&self) -> String {
         short_message(&self.source)
     }
 }
 
-/// The `error: ` line of a regex error, which also shows the pattern with a
-/// caret under the problem; or the whole message when it has no such line.
 fn short_message(err: &regex::Error) -> String {
     let raw = err.to_string();
     raw.lines()
@@ -307,11 +254,6 @@ fn short_message(err: &regex::Error) -> String {
         )
 }
 
-/// Compiles `pattern` as `options` say: plain text is matched literally, and
-/// letter case is ignored unless the options make it significant.
-///
-/// # Errors
-/// Returns [`PatternError`] if `pattern` isn't a valid regular expression.
 pub fn build_regex(options: MatchOptions, pattern: &str) -> Result<Regex, PatternError> {
     let pattern = if options.is_regex {
         std::borrow::Cow::Borrowed(pattern)
@@ -324,23 +266,15 @@ pub fn build_regex(options: MatchOptions, pattern: &str) -> Result<Regex, Patter
         .context(PatternSnafu)
 }
 
-/// A highlight rule ready to apply: its settings, its compiled pattern and
-/// its parsed colors.
 #[derive(Debug, Clone)]
 pub struct CompiledHighlightRule {
     pub config: HighlightRuleConfig,
-    /// `None` when the rule is off or its pattern is empty: it matches nothing.
     regex: Option<Regex>,
     foreground: Option<RuleColor>,
     background: Option<RuleColor>,
 }
 
 impl CompiledHighlightRule {
-    /// Compiles a rule's pattern and parses its colors. A color that can't be
-    /// parsed is left out.
-    ///
-    /// # Errors
-    /// Returns [`PatternError`] if the pattern isn't a valid regular expression.
     pub fn compile(config: HighlightRuleConfig) -> Result<Self, PatternError> {
         trace!(
             rule = %config.name,
@@ -363,7 +297,6 @@ impl CompiledHighlightRule {
         })
     }
 
-    /// Whether the rule matches somewhere in `line`.
     #[must_use]
     pub fn matches(&self, line: &str) -> bool {
         self.regex
@@ -371,8 +304,6 @@ impl CompiledHighlightRule {
             .is_some_and(|regex| regex.is_match(line))
     }
 
-    /// Byte ranges of `line` the rule's pattern matches, without empty
-    /// matches, and at most [`MAX_TOKENS_PER_LINE`] of them.
     #[must_use]
     pub fn match_ranges(&self, line: &str) -> Vec<Range<usize>> {
         self.regex.as_ref().map_or_else(Vec::new, |regex| {
@@ -385,7 +316,6 @@ impl CompiledHighlightRule {
         })
     }
 
-    /// The rule's style in `palette`, without the matched ranges.
     #[must_use]
     pub fn row_style(&self, palette: &HighlightPalette) -> RowStyle {
         let mut style = palette.row_style(self.foreground, self.background, self.config.bold);
@@ -397,9 +327,6 @@ impl CompiledHighlightRule {
     }
 }
 
-/// Compiles `rules`, reusing a rule from `previous` whose settings are
-/// unchanged, so editing one rule recompiles only that rule. Rules with an
-/// invalid pattern are left out.
 #[must_use]
 pub fn recompile_highlight_rules(
     previous: &[CompiledHighlightRule],
@@ -426,8 +353,6 @@ pub fn recompile_highlight_rules(
     compiled
 }
 
-/// The style of the first rule that matches `line`, with the ranges it
-/// matched; the default style when no rule matches.
 #[must_use]
 pub fn resolve_row_style(line: &str, rules: &[CompiledHighlightRule], palette: &HighlightPalette) -> RowStyle {
     rules
@@ -448,7 +373,6 @@ mod tests {
     use crate::theme::level_colors::LevelColors;
     use watch_tower_config::default_highlight_rules;
 
-    /// Catppuccin Latte-like light palette with a pale warning color.
     fn light_palette() -> HighlightPalette {
         HighlightPalette {
             is_light: true,
@@ -512,7 +436,6 @@ mod tests {
         let matched = compiled.row_style(&palette);
         assert!(matched.matched_only);
         assert!(matched.stripe.is_none());
-        // The colors are kept, to be drawn on the matched text only.
         assert_eq!(matched.foreground, row.foreground);
         assert_eq!(matched.background, row.background);
         let style = resolve_row_style("x ERROR y", std::slice::from_ref(&compiled), &palette);
@@ -679,7 +602,6 @@ mod tests {
             chroma_after > chroma_before * 0.6,
             "chroma fell from {chroma_before} to {chroma_after}"
         );
-        // Dark backgrounds lighten instead.
         let dark = hex("#1A1B26");
         let lifted = ensure_contrast(hex("#7D2F0D"), dark, MIN_TEXT_CONTRAST);
         assert!(contrast_ratio(lifted, dark) >= MIN_TEXT_CONTRAST);

@@ -15,7 +15,6 @@ edition = { workspace = true }
 [lints]
 workspace = true
 
-# Only a binary: the code is in the library crates under crates/.
 [dependencies]
 snafu = { workspace = true }
 tracing = { workspace = true }

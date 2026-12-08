@@ -16,20 +16,13 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The colors a highlight rule can name: a fixed hex value, or a theme color
-//! with an opacity, such as `theme:danger/10`, and the palette they resolve
-//! against: the theme's colors and its log level colors.
-
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, RowStyle, ensure_contrast, is_light};
 use crate::theme::level_colors::LevelColors;
 use gpui_kit::component::ThemeColor;
 use gpui_kit::{Hsla, Rgba};
 
-/// Row tints on light backgrounds are this much more opaque than on dark
-/// ones: the same opacity that reads on a dark theme is invisible on a light one.
 pub const LIGHT_TINT_FACTOR: f32 = 1.8;
 
-/// A theme color a highlight rule can name instead of a fixed hex value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeColorToken {
     Danger,
@@ -42,7 +35,6 @@ pub enum ThemeColorToken {
 }
 
 impl ThemeColorToken {
-    /// The theme colors offered in the rule editor, in order.
     pub const CHOICES: [Self; 6] = [
         Self::Danger,
         Self::Warning,
@@ -52,7 +44,6 @@ impl ThemeColorToken {
         Self::Muted,
     ];
 
-    /// The name used in `theme:<name>` rule colors.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -80,24 +71,16 @@ impl ThemeColorToken {
     }
 }
 
-/// A highlight rule color: a fixed hex value, or a theme color with an opacity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleColor {
     Fixed(Hsla),
-    /// A theme color with its opacity in percent, from 0 to 100.
-    Theme {
-        token: ThemeColorToken,
-        percent: u8,
-    },
+    Theme { token: ThemeColorToken, percent: u8 },
 }
 
-/// The opacity, from 0.0 to 1.0, of a theme color's opacity percent.
 fn opacity_of(percent: u8) -> f32 {
     f32::from(percent.min(100)) / 100.0
 }
 
-/// Parses a rule color: `#RRGGBB`, `#RRGGBBAA`, `theme:<name>`, or
-/// `theme:<name>/<opacity percent>`, for example `theme:danger/10`.
 #[must_use]
 pub fn parse_rule_color(raw: &str) -> Option<RuleColor> {
     let raw = raw.trim();
@@ -112,10 +95,8 @@ pub fn parse_rule_color(raw: &str) -> Option<RuleColor> {
     Some(RuleColor::Theme { token, percent })
 }
 
-/// The theme colors highlight rules resolve against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HighlightPalette {
-    /// Whether the background is light, so tints need more opacity.
     pub is_light: bool,
     pub background: Hsla,
     pub foreground: Hsla,
@@ -125,13 +106,10 @@ pub struct HighlightPalette {
     pub success: Hsla,
     pub primary: Hsla,
     pub muted: Hsla,
-    /// Text colors the theme sets for log levels, used instead of the
-    /// matching theme colors for rule text.
     pub levels: LevelColors,
 }
 
 impl HighlightPalette {
-    /// The palette of `theme`, with the log level colors `levels`.
     #[must_use]
     pub fn new(theme: &ThemeColor, levels: LevelColors) -> Self {
         Self {
@@ -148,13 +126,11 @@ impl HighlightPalette {
         }
     }
 
-    /// The palette of `theme`, without level colors.
     #[must_use]
     pub fn from_theme(theme: &ThemeColor) -> Self {
         Self::new(theme, LevelColors::default())
     }
 
-    /// The color `color` stands for in this palette.
     #[must_use]
     pub fn resolve(&self, color: RuleColor) -> Hsla {
         match color {
@@ -177,8 +153,6 @@ impl HighlightPalette {
         }
     }
 
-    /// Resolves a rule's text color: the theme's own level color when it sets
-    /// one for a fully opaque theme color, otherwise the color itself.
     #[must_use]
     pub fn resolve_text(&self, color: RuleColor) -> Hsla {
         match color {
@@ -190,8 +164,6 @@ impl HighlightPalette {
         }
     }
 
-    /// Resolves a row tint. Theme tints are made more opaque on light
-    /// backgrounds, where the opacity tuned for dark themes is invisible.
     #[must_use]
     pub fn resolve_background(&self, color: RuleColor) -> Hsla {
         let resolved = self.resolve(color);
@@ -204,9 +176,6 @@ impl HighlightPalette {
         }
     }
 
-    /// Resolves a rule's colors. The text color is adjusted, if needed, to be
-    /// readable on the row background over the theme background. The stripe
-    /// uses the text color, or the tint at full opacity.
     #[must_use]
     pub fn row_style(&self, foreground: Option<RuleColor>, background: Option<RuleColor>, bold: bool) -> RowStyle {
         let background = background.map(|color| self.resolve_background(color));
@@ -225,7 +194,6 @@ impl HighlightPalette {
     }
 }
 
-/// Parses `#RRGGBB` or `#RRGGBBAA` hex color strings into [`Hsla`].
 #[must_use]
 pub fn parse_hex_hsla(raw: &str) -> Option<Hsla> {
     let hex = raw.trim().strip_prefix('#')?;
@@ -262,7 +230,6 @@ mod tests {
         parse_hex_hsla(raw).unwrap()
     }
 
-    /// Catppuccin Latte-like light palette with a pale warning color.
     fn light_palette() -> HighlightPalette {
         HighlightPalette {
             is_light: true,
@@ -290,7 +257,6 @@ mod tests {
         assert_eq!(plain, Some(hex("#C4203A")));
         assert_ne!(plain, adjusted);
         let style = palette.row_style(Some(danger), Some(tint), false);
-        // Tints and other colors are unaffected.
         assert_eq!(
             style.background,
             palette.row_style(None, Some(tint), false).background
@@ -309,7 +275,6 @@ mod tests {
         assert!((palette.resolve_background(tint).a - 0.18).abs() < 0.001);
         palette.is_light = false;
         assert!((palette.resolve_background(tint).a - 0.1).abs() < 0.001);
-        // Solid colors and fixed hex colors are not scaled.
         palette.is_light = true;
         let solid = RuleColor::Theme {
             token: ThemeColorToken::Danger,

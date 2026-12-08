@@ -16,13 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The highlight rule editor in Settings.
-//!
-//! One compact row per rule holds its name, pattern, match options, a menu,
-//! and a one-line preview drawn as the log draws it. An invalid regular
-//! expression is marked under the pattern. Colors and style are in a section
-//! the row's disclosure opens.
-
 use super::widgets::{PREVIEW_SAMPLES, render_preview};
 use super::{SettingsView, page_header_style};
 use crate::controls::toggle_button;
@@ -44,22 +37,15 @@ use tracing::info;
 use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions, next_highlight_rule_number};
 use watch_tower_localization::translate;
 
-/// Opacities offered for theme-colored row tints, in percent.
 const TINT_OPACITIES: [u8; 6] = [5, 8, 10, 15, 20, 30];
-/// Tint opacity used when a theme color is first picked as a background.
 const DEFAULT_TINT_OPACITY: u8 = 10;
-/// Indent of a rule's preview and details, past the disclosure and switch.
 const DETAIL_INDENT: gpui_kit::Pixels = px(64.0);
-/// Width of a rule's name field.
 const NAME_WIDTH: gpui_kit::Pixels = px(150.0);
 
-/// What a rule color is set to, as the editor offers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorChoice {
     None,
-    /// A theme color, with its opacity in percent.
     Theme(ThemeColorToken, u8),
-    /// A fixed hex color, or text that isn't a valid color.
     Custom,
 }
 
@@ -76,8 +62,6 @@ impl ColorChoice {
     }
 }
 
-/// The stored form of a theme color: `theme:danger`, or `theme:danger/10`
-/// below full opacity.
 #[must_use]
 pub fn theme_color_value(token: ThemeColorToken, percent: u8) -> String {
     if percent >= 100 {
@@ -92,7 +76,6 @@ pub fn theme_color_value(token: ThemeColorToken, percent: u8) -> String {
 /// if it were on, so a rule that is off still shows both.
 struct RulePreview {
     line: String,
-    /// The rule alone, compiled; empty when its pattern is invalid.
     rules: Arc<[CompiledHighlightRule]>,
     error: Option<String>,
 }
@@ -113,8 +96,6 @@ impl RulePreview {
     }
 }
 
-/// A log line to preview `rule` on: the first sample line its compiled form
-/// matches, or, for plain text, a sample line containing it.
 fn preview_line(rule: &HighlightRuleConfig, compiled: Option<&CompiledHighlightRule>) -> String {
     if let Some(line) = compiled.and_then(|compiled| PREVIEW_SAMPLES.iter().find(|line| compiled.matches(line))) {
         return (*line).to_owned();
@@ -128,7 +109,6 @@ fn preview_line(rule: &HighlightRuleConfig, compiled: Option<&CompiledHighlightR
     PREVIEW_SAMPLES[0].to_owned()
 }
 
-/// Moves the rule at `ix` one place up or down. Returns false if it can't move.
 pub const fn move_rule(rules: &mut [HighlightRuleConfig], ix: usize, up: bool) -> bool {
     let other = if up { ix.checked_sub(1) } else { Some(ix + 1) };
     match other {
@@ -140,7 +120,6 @@ pub const fn move_rule(rules: &mut [HighlightRuleConfig], ix: usize, up: bool) -
     }
 }
 
-/// The color shown in the color picker: only fixed hex colors have one.
 fn fixed_color(value: &str) -> Option<Hsla> {
     match parse_rule_color(value)? {
         RuleColor::Fixed(color) => Some(color),
@@ -163,7 +142,6 @@ fn rules(cx: &App) -> Vec<HighlightRuleConfig> {
     AppState::config(cx).highlight_rules.clone()
 }
 
-/// Changes the rule with `rule_id` and saves the rules if anything changed.
 fn update_rule(rule_id: &str, cx: &mut App, change: impl FnOnce(&mut HighlightRuleConfig)) {
     let mut all = rules(cx);
     if let Some(rule) = all.iter_mut().find(|r| r.id == rule_id) {
@@ -271,7 +249,6 @@ impl HighlightRulesEditor {
         });
     }
 
-    /// Deletes a rule and offers to undo it from a notification.
     fn delete_rule(rule_id: &str, window: &mut Window, cx: &mut App) {
         let mut all = rules(cx);
         let Some(ix) = all.iter().position(|r| r.id == rule_id) else {
@@ -440,7 +417,6 @@ impl HighlightRulesEditor {
                 }
             },
         );
-        // Keep the field and picker in step when a swatch changes the color.
         holder.update(cx, |holder, cx| {
             if let Some(color) = fixed_color(&value)
                 && holder.input.read(cx).value().trim() != value
@@ -456,7 +432,6 @@ impl HighlightRulesEditor {
         holder
     }
 
-    /// The button that shows or hides a rule's details.
     fn render_disclosure(ix: usize, expanded: Entity<bool>, is_expanded: bool) -> Button {
         Button::new(("rule-disclosure", ix))
             .xsmall()
@@ -478,7 +453,6 @@ impl HighlightRulesEditor {
             })
     }
 
-    /// The regex and case-sensitivity toggles of a rule's pattern.
     fn render_match_toggles(ix: usize, rule: &HighlightRuleConfig, mono: SharedString, cx: &App) -> Div {
         let id = rule.id.clone();
         h_flex()
@@ -521,7 +495,6 @@ impl HighlightRulesEditor {
             )
     }
 
-    /// The menu that moves or deletes a rule.
     fn render_rule_menu(ix: usize, id: String, total: usize) -> impl IntoElement {
         Button::new(("rule-menu", ix))
             .xsmall()
@@ -735,8 +708,6 @@ impl HighlightRulesEditor {
             .into_any_element()
     }
 
-    /// None, the theme colors as swatches, and Custom; with a theme
-    /// background also its opacity, and with Custom a picker and hex field.
     fn render_color_choices(
         ix: usize,
         rule: &HighlightRuleConfig,
@@ -838,7 +809,6 @@ impl HighlightRulesEditor {
             .into_any_element()
     }
 
-    /// The opacity choices of a theme background color.
     fn render_opacity_choices(ix: usize, id: &str, token: ThemeColorToken, percent: u8, cx: &App) -> Div {
         let mut opacities = h_flex().gap_1().flex_wrap().items_center().child(
             div()
@@ -864,7 +834,6 @@ impl HighlightRulesEditor {
         opacities
     }
 
-    /// The picker and hex field of a custom color, with a note when the value is invalid.
     fn render_custom_color(
         rule: &HighlightRuleConfig,
         foreground: bool,
@@ -991,18 +960,15 @@ mod tests {
         let defaults = default_highlight_rules();
         assert!(RulePreview::of(&defaults[0]).line.contains("ERROR"));
         assert!(RulePreview::of(&defaults[1]).line.contains("WARN"));
-        // Plain text that no sample contains is shown in a sample line.
         assert!(
             RulePreview::of(&rule("checkout", false))
                 .line
                 .contains("checkout")
         );
-        // A regex that matches nothing falls back to the first sample.
         assert_eq!(
             RulePreview::of(&rule("^zzz$", true)).line,
             PREVIEW_SAMPLES[0]
         );
-        // So does an invalid one.
         assert_eq!(
             RulePreview::of(&rule("(ERROR", true)).line,
             PREVIEW_SAMPLES[0]
@@ -1018,7 +984,6 @@ mod tests {
         #[case] is_regex: bool,
         #[case] invalid: bool,
     ) {
-        // `rule` makes rules that are off.
         let preview = RulePreview::of(&rule(pattern, is_regex));
         assert_eq!(preview.error.is_some(), invalid);
         assert_eq!(preview.rules.is_empty(), invalid);

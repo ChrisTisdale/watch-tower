@@ -177,7 +177,6 @@ mod tests {
         assert_eq!(next_highlight_rule_number(&[]), 1);
         let defaults = default_highlight_rules();
         assert_eq!(next_highlight_rule_number(&defaults), 3);
-        // rule-3 and rule-4 were added, then rule-3 was deleted.
         let rules = vec![
             rule_with_id("default-error"),
             rule_with_id("default-warn"),

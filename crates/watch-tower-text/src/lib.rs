@@ -28,9 +28,6 @@ mod line;
 pub use line::{AnsiColor, AnsiMode, AnsiStyle, LineOptions, PreparedLine, is_wide, prepare_line};
 use std::borrow::Cow;
 
-/// Whether `c` is shown as an escape: C0 and C1 control characters other
-/// than tab, DEL, and the bidirectional marks, embeddings, overrides and
-/// isolates, which could hide text or reorder it on screen ("Trojan Source").
 const fn needs_escape(c: char) -> bool {
     matches!(c,
         '\u{0}'..='\u{8}'
@@ -43,8 +40,6 @@ const fn needs_escape(c: char) -> bool {
         | '\u{2066}'..='\u{2069}')
 }
 
-/// Appends `c` as `\u{XXXX}`. Every escaped character is below U+10000, so
-/// four hex digits always suffice.
 fn push_escape(text: &mut String, c: char) {
     let code = u32::from(c);
     text.push_str("\\u{");

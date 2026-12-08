@@ -16,13 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The tab strip, drawn in the window's title bar.
-//!
-//! The dock's own skin keeps everything but the tab bar: this renderer wraps
-//! it and draws the tabs itself, with the macOS window buttons' inset, a
-//! drag region that moves the window, a mark on background tabs that got
-//! new lines, an overflow menu, and fades at a scrolled strip's ends.
-
 use crate::commands::actions::CloseActiveTab;
 use crate::controls::middle_ellipsis;
 use crate::controls::{display_file_name, display_path};
@@ -52,19 +45,11 @@ use watch_tower_localization::isolate;
 use watch_tower_localization::translate;
 use watch_tower_text::escape_controls;
 
-/// The longest tab label, in characters, before its middle is elided.
 const TAB_LABEL_CHARS: usize = 22;
-/// Width of the fades at the ends of a scrolled tab strip.
 const TAB_FADE_WIDTH: Pixels = px(16.0);
-/// How close to the window's top edge a tab bar must be to count as the one
-/// in the title bar, allowing for rounding in layout.
 const TOP_EDGE_TOLERANCE: Pixels = px(1.0);
-/// Scroll offsets within this of an end count as at that end, so rounding
-/// doesn't show a fade over a strip that isn't really scrolled.
 const SCROLL_TOLERANCE: Pixels = px(0.5);
 
-/// The label of each tab: the file name, plus its parent folder when another
-/// tab has the same file name.
 #[must_use]
 pub fn tab_labels(paths: &[PathBuf]) -> Vec<(String, Option<String>)> {
     let names: Vec<String> = paths.iter().map(|p| display_file_name(p)).collect();
@@ -89,8 +74,6 @@ thread_local! {
     static DRAG_PRESSED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Makes an element move the window when dragged and zoom it when
-/// double-clicked, as the title bar it stands in for would.
 #[must_use]
 pub fn window_drag_region(element: Stateful<Div>) -> Stateful<Div> {
     element
@@ -108,7 +91,6 @@ pub fn window_drag_region(element: Stateful<Div>) -> Stateful<Div> {
         })
 }
 
-/// The dock's skin with Watch Tower's tab strip.
 pub struct WatchTowerSkin {
     skin: Rc<DockSkin>,
     tabs: Rc<SessionTabs>,
@@ -180,7 +162,6 @@ impl DockAreaRenderer for WatchTowerSkin {
     }
 }
 
-/// What the tab strip remembers about one tab group between frames.
 #[derive(Default)]
 struct GroupState {
     bounds: Cell<Option<Bounds<Pixels>>>,
@@ -193,23 +174,19 @@ struct SessionTabs {
     groups: Rc<RefCell<HashMap<NodeId, Rc<GroupState>>>>,
 }
 
-/// One tab, as drawn.
 struct TabView {
     ix: usize,
     label: String,
     parent: Option<String>,
     path: SharedString,
     active: bool,
-    /// Lines arrived since the tab was last shown.
     unseen: bool,
 }
 
-/// The dot before the title of a background tab that got new lines.
 fn new_lines_mark(color: Hsla) -> Div {
     div().size(px(6.0)).flex_shrink_0().rounded_full().bg(color)
 }
 
-/// One tab in the overflow list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TabEntry {
     ix: usize,
@@ -218,8 +195,6 @@ struct TabEntry {
     active: bool,
 }
 
-/// Tabs whose name or path contains every word of `query`, ignoring case,
-/// in strip order.
 fn filter_tabs<'a>(entries: &'a [TabEntry], query: &str) -> Vec<&'a TabEntry> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     entries
@@ -231,7 +206,6 @@ fn filter_tabs<'a>(entries: &'a [TabEntry], query: &str) -> Vec<&'a TabEntry> {
         .collect()
 }
 
-/// The filterable list of tabs shown by the strip's overflow button.
 struct TabFinder {
     query: Entity<InputState>,
     open: bool,
@@ -249,7 +223,6 @@ impl TabFinder {
         cx.notify();
     }
 
-    /// Enter in the filter opens the first tab that matches.
     fn open_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.query.read(cx).value().to_string();
         if let Some(ix) = filter_tabs(&self.entries, &query)
@@ -397,8 +370,6 @@ impl SessionTabs {
             .collect()
     }
 
-    /// The close button's slot. Its room is kept on every tab, so titles
-    /// don't shift when it appears on hover.
     fn render_close_slot(tab: &TabView, hover_group: SharedString, group: &TabGroupContext, cx: &App) -> Div {
         let ix = tab.ix;
         let panel = group.panels().get(ix);
@@ -433,7 +404,6 @@ impl SessionTabs {
                             move |_, window, cx| {
                                 cx.stop_propagation();
                                 if app_closes {
-                                    // The group's only tab is the active one.
                                     window.dispatch_action(Box::new(CloseActiveTab), cx);
                                 } else if let Some(id) = panel_id {
                                     group.close(id, window, cx);
@@ -546,8 +516,6 @@ impl SessionTabs {
             .into_any_element()
     }
 
-    /// The list of every tab in the group, for when the strip overflows: a
-    /// popover with a filter field over the tab names and folders.
     fn render_tab_menu(group: &TabGroupContext, tabs: &[TabView], window: &mut Window, cx: &mut App) -> AnyElement {
         let entries: Vec<TabEntry> = tabs
             .iter()
@@ -620,7 +588,6 @@ impl SessionTabs {
     }
 }
 
-/// A fade from the bar's color to clear, over a scrolled strip's end.
 fn fade(color: Hsla, at_start: bool) -> Div {
     let (angle, from, to) = if at_start {
         (90.0, color, color.opacity(0.0))

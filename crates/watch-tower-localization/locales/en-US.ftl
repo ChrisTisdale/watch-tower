@@ -14,12 +14,15 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-# The product name, used in every message that names the application.
 -product-name = Watch Tower
 
 app-title = { -product-name }
 app-name = { -product-name }
 test-count = { $count } results
+about-title = About { -product-name }
+about-description = Real-time file tailing & regex search.
+about-version = Version { $version }
+about-report-bug = Report a Bug
 menu-file = File
 menu-quit-app = Quit { -product-name }
 menu-exit = Exit
@@ -72,7 +75,6 @@ copy-too-large = The selected lines add up to more than { $megabytes } MB. Selec
 copy-failed-title = Couldn't copy
 copy-failed = The selected lines couldn't be read from the file.
 
-# Menus
 menu-settings = Settings...
 menu-edit = Edit
 menu-copy = Copy
@@ -82,17 +84,16 @@ menu-toggle-tailing = Toggle Follow Tail
 menu-go = Go
 menu-jump-top = Jump to Top
 menu-jump-bottom = Jump to Bottom
+menu-help = Help
 menu-zoom-in = Bigger Text
 menu-zoom-out = Smaller Text
 menu-reset-zoom = Actual Size
 
-# Settings window
 settings-title = { -product-name } Settings
 settings-search = Search settings
 done = Done
 settings-auto-save = Changes are saved automatically
 
-# Appearance page
 settings-appearance = Appearance
 settings-theme = Theme
 settings-color-theme = Color theme
@@ -129,13 +130,11 @@ settings-show-whitespace = Show tabs
 settings-show-whitespace-description = Mark tab characters with an arrow
 settings-preview = Preview
 
-# Tailing page
 settings-tailing = Tailing
 settings-defaults = Defaults
 settings-follow-tail = Follow tail when opening a file
 settings-follow-tail-description = New tabs scroll to new lines as the file grows
 
-# Language page
 settings-language-region = Language & region
 settings-language = Language
 settings-locale = Display language
@@ -150,7 +149,6 @@ settings-unknown = unknown
 settings-group-line-numbers = Group digits in line numbers
 settings-group-line-numbers-description = Show 1,234,567 instead of 1234567 in the line number gutter.
 
-# Highlighting page
 settings-highlighting = Highlighting
 settings-highlight-rules = Global row highlight rules
 settings-highlight-description = The first rule that matches a row styles it, in every open tab.
@@ -190,7 +188,6 @@ settings-color-muted = Muted
 default-errors = Errors
 default-warnings = Warnings
 
-# Diagnostics page
 settings-diagnostics = Diagnostics
 settings-logging = Logging
 settings-log-level = Log level
@@ -223,7 +220,6 @@ settings-count = { $count }
 settings-advanced = Advanced
 settings-advanced-description = Only needed when reporting a problem
 
-# Keyboard shortcuts page
 settings-shortcuts = Keyboard shortcuts
 settings-shortcut-display = Shortcut display
 settings-shortcut-display-description = How keys are written on this page
@@ -250,7 +246,6 @@ shortcuts-invalid-config = The configuration file has an unusable value ({ $valu
 shortcuts-fixed = Standard shortcut; it can't be changed
 shortcuts-customized = Changed
 
-# Keyboard shortcut groups
 shortcuts-group-app = App & window
 shortcuts-group-log = Log
 shortcuts-group-rows = Rows
@@ -260,9 +255,9 @@ shortcuts-group-text-size = Text size
 shortcuts-group-system = Standard shortcuts
 shortcuts-group-system-description = These follow the operating system's conventions and can't be changed.
 
-# Keyboard shortcut names
 shortcut-file-open = Open File
 shortcut-app-settings = Open Settings
+shortcut-app-about = About { -product-name }
 shortcut-app-quit = Quit
 shortcut-tabs-close = Close Tab
 shortcut-edit-copy = Copy
@@ -297,7 +292,6 @@ shortcut-view-zoom-in = Larger Text
 shortcut-view-zoom-out = Smaller Text
 shortcut-view-reset-zoom = Default Text Size
 
-# Status bar
 status-lines = { $count ->
     [one] { $count } line
    *[other] { $count } lines
@@ -319,9 +313,8 @@ status-updated-days = updated { $count ->
 
 follow-resume-tooltip = Jump to the newest lines and follow the tail again
 
-## Opening files
-
 menu-open = Open...
 file-dialog-prompt = Select file(s) to tail
 empty-open-file = Open File...
 empty-settings = Settings
+empty-about = About { -product-name }

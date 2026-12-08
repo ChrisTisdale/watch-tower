@@ -31,7 +31,6 @@ use watch_tower_localization::translate;
 
 const ICON_COLUMN_WIDTH: f32 = 20.0;
 
-/// One row of the action list: what it shows and the action it runs.
 struct EmptyStateAction {
     id: &'static str,
     icon: IconName,
@@ -39,7 +38,6 @@ struct EmptyStateAction {
     action: Box<dyn Action>,
 }
 
-/// The screen shown when no file is open.
 #[derive(Debug)]
 pub struct EmptyStateView;
 
@@ -109,9 +107,6 @@ impl EmptyStateView {
             )
     }
 
-    /// Up to five recently opened files, each a row that opens it again. A
-    /// file that is gone is marked "Not found" and gets a button that removes
-    /// it from the list; opening it still works and waits for it to appear.
     fn recent_list(recent: &[RecentFile], muted: gpui_kit::Hsla, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         v_flex()
@@ -152,7 +147,6 @@ impl EmptyStateView {
             )
     }
 
-    /// One recent file: a row that opens it, plus a remove button when it is gone.
     fn recent_row(ix: usize, entry: &RecentFile, muted: gpui_kit::Hsla, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let name = display_file_name(&entry.path);
@@ -253,7 +247,6 @@ impl EmptyStateView {
             })
     }
 
-    /// A full-width button laid out in three shared columns: icon, label, shortcut.
     fn action_row(action: EmptyStateAction, muted: gpui_kit::Hsla, window: &Window) -> impl IntoElement {
         let shortcut = Kbd::binding_for_action(action.action.as_ref(), None, window);
         Button::new(action.id)

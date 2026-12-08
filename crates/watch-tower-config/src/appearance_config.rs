@@ -151,7 +151,6 @@ theme = "Catppuccin Mocha"
         assert!(!parsed.theme.theme_override);
         assert_eq!(parsed.theme.dark_theme, default_dark_theme_name());
         assert_eq!(parsed.theme.light_theme, default_light_theme_name());
-        // Settings of other features in the table are ignored.
         let other: AppearanceConfig = toml::from_str("content_font_size = 14\n[theme]\ntheme_override = true").unwrap();
         assert!(other.theme.theme_override);
     }

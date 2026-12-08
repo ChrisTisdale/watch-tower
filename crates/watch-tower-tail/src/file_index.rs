@@ -32,9 +32,6 @@ const LINES_PER_PAGE: usize = 64;
 const MAX_CACHED_PAGES: usize = 32;
 const FINGERPRINT_BYTES: usize = 4096;
 
-/// What identifies a file apart from its path, so a replaced file is noticed:
-/// its device and inode on Unix. Other platforms have no such identity, so
-/// every file has the same one there.
 #[cfg(unix)]
 type FileIdentity = (u64, u64);
 #[cfg(not(unix))]
@@ -47,9 +44,6 @@ fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
     (metadata.dev(), metadata.ino())
 }
 
-/// Reads one line into `raw` without its line ending, keeping at most `cap`
-/// bytes and skipping the rest of a longer line without buffering it.
-/// Returns `None` at end of file, otherwise whether the line was cut short.
 pub(super) fn read_line_capped<R: BufRead>(
     reader: &mut R,
     raw: &mut Vec<u8>,
@@ -106,11 +100,7 @@ pub struct ScanCursor {
     fingerprint: Vec<u8>,
     last_line_start_offset: u64,
     last_line_terminated: bool,
-    /// Where the first page a scan can change starts: the page of the open
-    /// last line, or of the next line when the last one is complete.
     open_page_offset: u64,
-    /// The index's generation and scan count, to stamp pages read right
-    /// after the scan ([`ScanDelta::changed_pages`]).
     generation: u64,
     scans: u64,
 }
@@ -142,9 +132,7 @@ impl ScanCursor {
 /// The result of a scan, applied to the index with [`PagedFileIndex::apply_scan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanDelta {
-    /// The file was truncated or replaced, so the index restarts from the beginning.
     reset: bool,
-    /// New bytes were indexed.
     has_new_data: bool,
     identity: Option<FileIdentity>,
     first_changed_line: usize,
@@ -155,9 +143,7 @@ pub struct ScanDelta {
     fingerprint: Vec<u8>,
     last_line_start_offset: u64,
     last_line_terminated: bool,
-    /// Where page `page_offsets_len - 1`, the first one this scan changed, starts.
     open_page_offset: u64,
-    /// The index's generation and scan count once this delta is applied.
     generation: u64,
     scans: u64,
 }
@@ -222,7 +208,6 @@ const fn open_line_page(total_lines: usize, last_line_terminated: bool) -> usize
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageRequest {
     path: PathBuf,
-    /// Each page and the byte offset it starts at.
     pages: Vec<(usize, u64)>,
     stamp: PageStamp,
 }
@@ -234,12 +219,9 @@ pub struct PageLoad {
     stamp: PageStamp,
 }
 
-/// What the index looked like when a page request was made, to tell whether
-/// the pages read for it still match the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PageStamp {
     generation: u64,
-    /// How many scans with new data had been applied.
     scans: u64,
     /// Pages before this one can't change without a reset; later ones can
     /// change with any scan.
@@ -291,7 +273,6 @@ impl PageRequest {
 #[derive(Debug)]
 pub struct PagedFileIndex {
     path: PathBuf,
-    /// `page_offsets[p]` is the byte offset of line `p * LINES_PER_PAGE`.
     page_offsets: Vec<u64>,
     total_lines: usize,
     indexed_bytes: u64,
@@ -301,9 +282,7 @@ pub struct PagedFileIndex {
     last_line_terminated: bool,
     cache: HashMap<usize, Vec<DisplayLine>>,
     lru_order: VecDeque<usize>,
-    /// Incremented whenever the index is reset after truncation or replacement.
     generation: u64,
-    /// Scans with new data applied, so a page read before one is noticed.
     scans: u64,
 }
 
@@ -791,8 +770,6 @@ mod tests {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
 
-    /// A path for a test file named `name` in a new temporary folder, which
-    /// is removed (with the file) when the returned guard is dropped.
     fn temp_file(name: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("create temporary folder");
         let path = dir.path().join(format!("{name}.log"));
@@ -855,7 +832,6 @@ mod tests {
         assert!(lines.iter().all(Option::is_none));
         assert_eq!(missing, vec![0, 1]);
 
-        // Pages past the end are not requested.
         let mut file = None;
         let load = index
             .page_request([0, 1, 9])
@@ -888,7 +864,6 @@ mod tests {
         assert!(index.scan_new_bytes().expect("scan"));
         assert_eq!(index.insert_pages(load), 1);
 
-        // After a reset nothing read before it is kept.
         let load = index.page_request([0]).read(&mut file).expect("read pages");
         fs::write(&path, "new\n").expect("truncate");
         assert!(index.scan_new_bytes().expect("scan"));
@@ -1053,8 +1028,6 @@ mod tests {
         assert_eq!(index.read_range(0..4), ["one", "two", "", "three"]);
     }
 
-    /// Appending a file in random chunks and scanning after each gives the
-    /// same index as opening the finished file.
     #[test]
     fn scanning_random_appends_matches_a_fresh_index() {
         // A small xorshift generator keeps the test deterministic without a dependency.

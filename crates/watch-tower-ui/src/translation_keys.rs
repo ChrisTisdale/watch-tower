@@ -28,7 +28,6 @@ use crate::commands::registry::{SHORTCUTS, ShortcutDef};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The workspace root: the nearest ancestor whose `Cargo.toml` declares a workspace.
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -39,8 +38,6 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Every file under `dir` with `extension`, recursively, skipping build output
-/// and hidden folders.
 fn files_with_extension(dir: &Path, extension: &str, files: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -55,7 +52,6 @@ fn files_with_extension(dir: &Path, extension: &str, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// The contents of every Rust source file in the workspace.
 fn rust_sources(root: &Path) -> Vec<String> {
     let mut files = Vec::new();
     files_with_extension(root, "rs", &mut files);
@@ -65,7 +61,6 @@ fn rust_sources(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Each translation catalog (a `.ftl` file in a `locales` folder) by locale ID.
 fn catalogs(root: &Path) -> BTreeMap<String, String> {
     let mut files = Vec::new();
     files_with_extension(root, "ftl", &mut files);
@@ -83,8 +78,6 @@ fn catalogs(root: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The string literals that follow each `call` in `source`, up to
-/// `count` of them, across line breaks.
 fn literal_args<'a>(source: &'a str, call: &str, count: usize) -> Vec<&'a str> {
     source
         .split(call)
@@ -108,7 +101,6 @@ fn literal_args<'a>(source: &'a str, call: &str, count: usize) -> Vec<&'a str> {
         .collect()
 }
 
-/// The message IDs a Fluent catalog defines (terms start with `-` and are skipped).
 fn message_ids(source: &str) -> Vec<&str> {
     source
         .lines()

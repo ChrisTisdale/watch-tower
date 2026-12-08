@@ -16,8 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Putting copied lines on the clipboard, or saying why they weren't.
-
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, ClipboardItem, Window};
@@ -25,8 +23,6 @@ use tracing::{error, info, warn};
 use watch_tower_localization::translate;
 use watch_tower_tail::LineCopyError;
 
-/// Writes `text` to the clipboard, or shows a notification if reading the
-/// lines failed or there were too many to copy.
 pub fn finish_copy(result: Result<String, LineCopyError>, lines: usize, window: &mut Window, cx: &mut App) {
     match result {
         Ok(text) if text.is_empty() => {}

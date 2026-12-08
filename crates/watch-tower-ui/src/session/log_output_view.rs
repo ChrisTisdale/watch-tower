@@ -49,11 +49,8 @@ use tracing::{debug, info, trace, warn};
 use watch_tower_localization::{isolate, translate};
 use watch_tower_tail::{MAX_COPY_BYTES, ReadProblem};
 
-/// Bytes per line assumed to size the gutter while a file is first indexed.
 const ESTIMATED_LINE_BYTES: u64 = 80;
 
-/// The line to scroll to after the file grows: the last one while following
-/// the tail.
 pub const fn follow_target(follow: bool, line_count: usize) -> Option<usize> {
     if follow {
         line_count.checked_sub(1)
@@ -62,7 +59,6 @@ pub const fn follow_target(follow: bool, line_count: usize) -> Option<usize> {
     }
 }
 
-/// Lines added since following stopped, given the line count when it stopped.
 const fn unseen_lines(paused_at: Option<usize>, line_count: usize) -> usize {
     match paused_at {
         Some(paused_at) => line_count.saturating_sub(paused_at),
@@ -70,9 +66,6 @@ const fn unseen_lines(paused_at: Option<usize>, line_count: usize) -> usize {
     }
 }
 
-/// Where the unseen-line count starts after a file change. Until the first
-/// index finishes, every line is part of the file as it was opened, so the
-/// count starts at the end; after that, a truncation restarts it.
 const fn paused_baseline(paused_at: usize, line_count: usize, first_index_done: bool) -> usize {
     if !first_index_done {
         line_count
@@ -83,8 +76,6 @@ const fn paused_baseline(paused_at: usize, line_count: usize, first_index_done: 
     }
 }
 
-/// The largest line number to size the gutter for: while indexing, an
-/// estimate from the file size, so the gutter doesn't widen as lines arrive.
 fn gutter_line_estimate(line_count: usize, indexing: bool, file_len: Option<u64>) -> usize {
     let estimate = if indexing {
         file_len.map_or(0, |len| {
@@ -96,27 +87,17 @@ fn gutter_line_estimate(line_count: usize, indexing: bool, file_len: Option<u64>
     line_count.max(estimate)
 }
 
-/// Whether a list scrolled `scrolled` pixels down, of at most `max_scroll`,
-/// shows its end, give or take `tolerance` (half a row, so rounding and a
-/// nudge smaller than a row don't count as leaving it). A list too short to
-/// scroll always shows its end.
 fn shows_end(scrolled: Pixels, max_scroll: Pixels, tolerance: Pixels) -> bool {
     max_scroll <= px(0.0) || scrolled >= max_scroll - tolerance
 }
 
-/// What a scroll by the user (wheel, trackpad or scroll bar) does to following.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FollowChange {
     Keep,
-    /// The user scrolled away from the end: stop, so writes don't pull the view back.
     Stop,
-    /// The user scrolled back to the end after scrolling away: follow again.
     Resume,
 }
 
-/// Decides [`FollowChange`] after the user scrolled. Only following stopped
-/// by scrolling resumes at the end; following turned off with the toggle or
-/// the keyboard stays off.
 const fn follow_after_user_scroll(following: bool, stopped_by_scroll: bool, at_end: bool) -> FollowChange {
     if following && !at_end {
         FollowChange::Stop
@@ -127,15 +108,12 @@ const fn follow_after_user_scroll(following: bool, stopped_by_scroll: bool, at_e
     }
 }
 
-/// A jump to one end of the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Jump {
     Top,
     Bottom,
 }
 
-/// Whether to follow after a jump, whatever turned following off: jumping to
-/// the end asks to watch new lines, and jumping to the start to stay there.
 const fn follows_after_jump(jump: Jump) -> bool {
     matches!(jump, Jump::Bottom)
 }
@@ -168,7 +146,6 @@ impl ScrollbarHandle for UserScrollbar {
     }
 }
 
-/// A short, readable reason a file can't be read.
 fn friendly_error(problem: Option<ReadProblem>, raw: &str) -> String {
     match problem {
         Some(ReadProblem::PermissionDenied) => translate!("file-error-permission"),
@@ -185,19 +162,12 @@ pub struct LogOutputView {
     h_scroll: HorizontalScroll,
     focus_handle: FocusHandle,
     selection: RowSelection,
-    /// The buffer's content generation the selection refers to.
     content_generation: u64,
     follow_tail: bool,
-    /// The line count when following stopped, to count the lines added since.
     paused_at: Option<usize>,
-    /// Whether the file's first index has finished.
     first_index_done: bool,
-    /// Following was stopped by the user scrolling away from the end, so
-    /// scrolling back there resumes it.
     stopped_by_scroll: bool,
-    /// Set when the user moves the scroll bar; read at the next render.
     scrollbar_moved: Rc<Cell<bool>>,
-    /// Reads the selected lines for a copy; replacing it cancels the last copy.
     copy_task: Option<Task<()>>,
 }
 
@@ -313,8 +283,6 @@ impl LogOutputView {
         }
     }
 
-    /// Scrolls to the last line and follows new lines from there, whatever
-    /// turned following off.
     pub fn jump_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.set_follow_tail(follows_after_jump(Jump::Bottom), cx);
     }
@@ -329,15 +297,12 @@ impl LogOutputView {
         cx.notify();
     }
 
-    /// Scrolls to the first line. Following stops, so the view stays there.
     pub fn jump_to_top(&mut self, cx: &mut Context<Self>) {
         self.set_follow_tail(follows_after_jump(Jump::Top), cx);
         self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
-    /// Copies the selected lines, read whole from the file on the background
-    /// executor. A copy larger than [`MAX_COPY_BYTES`] is refused with a notice.
     pub fn copy_selection(&mut self, window: &Window, cx: &Context<Self>) {
         if self.selection.is_empty() {
             warn!("Copy selection invoked with empty selection; nothing to copy");
@@ -376,7 +341,6 @@ impl LogOutputView {
         cx.notify();
     }
 
-    /// Rows that fit in the view, for Page Up and Page Down.
     fn page_rows(&self, row_height: Pixels) -> usize {
         let height = self
             .scroll_handle
@@ -389,7 +353,6 @@ impl LogOutputView {
         whole_rows(height, row_height).saturating_sub(1).max(1)
     }
 
-    /// The first row on screen, where keyboard movement starts without a cursor.
     fn top_visible_row(&self, row_height: Pixels) -> usize {
         let offset = -self.scroll_handle.0.borrow().base_handle.offset().y;
         whole_rows(offset, row_height)
@@ -414,9 +377,6 @@ impl LogOutputView {
         }
     }
 
-    /// A button at the bottom of the log, shown while not following, that
-    /// counts the lines added since and resumes following. Hidden until the
-    /// file's first index finishes, when there is nothing to count yet.
     fn resume_control(&self, line_count: usize, cx: &Context<Self>) -> Option<impl IntoElement> {
         if self.follow_tail || !self.first_index_done {
             return None;
@@ -445,7 +405,6 @@ impl LogOutputView {
         )
     }
 
-    /// A banner explaining why the file can't be read, with Retry inside it.
     fn error_banner(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let model = self.buffer.read(cx);
         let error = model.last_error()?;
@@ -505,7 +464,6 @@ impl LogOutputView {
         )
     }
 
-    /// A centered message for a file with no lines, or one that can't be read.
     fn empty_message(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let model = self.buffer.read(cx);
         if model.is_indexing() || !model.is_empty() {
@@ -614,7 +572,6 @@ impl Focusable for LogOutputView {
 }
 
 impl LogOutputView {
-    /// The list of file rows, built for the rows on screen as it scrolls.
     fn render_list(
         &self,
         line_count: usize,

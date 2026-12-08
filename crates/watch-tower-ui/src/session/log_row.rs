@@ -16,9 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! One row of the log view: the gutter, the level stripe, the row tint or
-//! selection, and the styled line text, scrolled horizontally.
-
 use crate::highlight_engine::{CompiledHighlightRule, MIN_TEXT_CONTRAST, RowStyle, ensure_contrast, resolve_row_style};
 use crate::rule_color::HighlightPalette;
 use crate::session::line_gutter::{GutterColors, gutter_cell};
@@ -37,18 +34,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use watch_tower_text::{PreparedLine, prepare_line};
 
-/// Left padding of the line text inside its cell.
 const TEXT_PADDING: f32 = 8.0;
-/// Width of the fade at the right edge of a clipped line.
 const CLIP_FADE_WIDTH: f32 = 12.0;
-/// Room past the end of the longest line when scrolled fully right.
 const END_PADDING: f32 = 24.0;
-/// Group name rows use for hover styling.
 pub const ROW_GROUP: &str = "log-row";
 
-/// Horizontal scroll position of a list's line text. The gutter doesn't
-/// scroll, so this is kept apart from the list's vertical scroll handle and
-/// applied to each row's text.
 #[derive(Debug, Clone, Default)]
 pub struct HorizontalScroll {
     offset: Rc<Cell<Pixels>>,
@@ -57,13 +47,11 @@ pub struct HorizontalScroll {
 }
 
 impl HorizontalScroll {
-    /// How far the text is scrolled to the left, as a positive distance.
     #[must_use]
     pub fn offset(&self) -> Pixels {
         self.offset.get()
     }
 
-    /// Width of the area the text is drawn in.
     #[must_use]
     pub fn viewport_width(&self) -> Pixels {
         self.viewport.get().size.width
@@ -73,7 +61,6 @@ impl HorizontalScroll {
         (self.content_width.get() - self.viewport_width()).max(px(0.0))
     }
 
-    /// Sets the width of the widest visible line, and keeps the offset in range.
     pub fn set_content_width(&self, width: Pixels) {
         self.content_width.set(width + px(END_PADDING));
         self.offset.set(self.offset.get().min(self.max_offset()));
@@ -89,7 +76,6 @@ impl HorizontalScroll {
         }
     }
 
-    /// Scrolls by `delta` pixels; returns whether the offset changed.
     #[must_use]
     pub fn scroll_by(&self, delta: Pixels) -> bool {
         let before = self.offset.get();
@@ -98,7 +84,6 @@ impl HorizontalScroll {
         self.offset.get() != before
     }
 
-    /// Scrolls a horizontal wheel or trackpad event, returning whether it moved.
     #[must_use]
     pub fn handle_scroll(&self, event: &ScrollEvent, line_height: Pixels) -> bool {
         let delta = event.delta.pixel_delta(line_height);
@@ -108,7 +93,6 @@ impl HorizontalScroll {
         self.scroll_by(delta.x)
     }
 
-    /// An invisible element that records the text area's bounds as it is laid out.
     #[must_use]
     pub fn measure(&self) -> impl IntoElement {
         let viewport = Rc::clone(&self.viewport);
@@ -151,16 +135,13 @@ pub const fn is_measure_pass(range: &Range<usize>, item_count: usize) -> bool {
     item_count > 1 && range.start == 0 && range.end == 1
 }
 
-/// What every row of a list shares in one frame.
 #[derive(Debug)]
 pub struct RowContext {
     pub metrics: ContentMetrics,
     pub gutter_width: Pixels,
     pub gutter_colors: GutterColors,
-    /// The colors highlight rules resolve against.
     pub palette: HighlightPalette,
     pub ansi_palette: AnsiPalette,
-    /// The compiled highlight rules, in order.
     pub rules: Arc<[CompiledHighlightRule]>,
     pub background: Hsla,
     pub foreground: Hsla,
@@ -170,7 +151,6 @@ pub struct RowContext {
     pub whitespace: Hsla,
     pub scroll_offset: Pixels,
     pub viewport_width: Pixels,
-    /// Whether the list has keyboard focus. Selection is dimmer without it.
     pub focused: bool,
 }
 
@@ -208,8 +188,6 @@ impl RowContext {
         }
     }
 
-    /// Prepares a raw line for drawing and works out how the highlight rules
-    /// style it. Rules match the prepared text, as it is shown.
     #[must_use]
     pub fn prepare(&self, raw: &str) -> (PreparedLine, RowStyle) {
         let line = prepare_line(raw, self.metrics.line_options);
@@ -217,30 +195,22 @@ impl RowContext {
         (line, style)
     }
 
-    /// The width of a prepared line's text.
     #[must_use]
     pub fn text_width(&self, line: &PreparedLine) -> Pixels {
         line.columns * self.metrics.char_advance + px(TEXT_PADDING)
     }
 }
 
-/// One row's own state.
 #[derive(Debug)]
 pub struct RowSpec {
     pub id: ElementId,
     pub line_number: usize,
     pub line: PreparedLine,
-    /// How the highlight rules style the row.
     pub style: RowStyle,
     pub selected: bool,
-    /// The keyboard cursor is on this row.
     pub cursor: bool,
 }
 
-/// The colors of a row's text runs: the text a rule matched, and
-/// whitespace marks. A whole-row rule draws its matched text in its text
-/// color and weight over the row's tint; a matched-text rule also puts its
-/// background behind it. `build_highlights` keeps the colors readable.
 fn run_colors(style: &RowStyle, background: Hsla, whitespace: Hsla) -> RunColors {
     let token_background = style.background.filter(|_| style.matched_only);
     let token = (style.foreground.is_some() || token_background.is_some() || style.bold).then_some(TokenColors {
@@ -255,7 +225,6 @@ fn run_colors(style: &RowStyle, background: Hsla, whitespace: Hsla) -> RunColors
     }
 }
 
-/// The level color stripe at a row's left edge.
 fn level_stripe(color: Hsla) -> Div {
     div()
         .absolute()
@@ -266,7 +235,6 @@ fn level_stripe(color: Hsla) -> Div {
         .bg(color)
 }
 
-/// The layer holding a row's text, scrolled horizontally to start at `left`.
 fn text_layer(text: StyledText, left: Pixels) -> Div {
     div()
         .absolute()
@@ -279,7 +247,6 @@ fn text_layer(text: StyledText, left: Pixels) -> Div {
         .child(text)
 }
 
-/// The fade over the right edge of a row whose text is cut off.
 fn clip_fade(background: Hsla) -> Div {
     div()
         .absolute()
@@ -294,7 +261,6 @@ fn clip_fade(background: Hsla) -> Div {
         ))
 }
 
-/// Draws one row: gutter, stripe, tint or selection, and the styled text.
 #[must_use]
 pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
     let RowSpec {
@@ -379,7 +345,6 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
         )
 }
 
-/// A tooltip showing a whole clipped line, wrapped, in the content font.
 fn line_tooltip(
     text: String,
     font_family: gpui_kit::SharedString,
@@ -400,8 +365,6 @@ fn line_tooltip(
     .build(window, cx)
 }
 
-/// Scrolls a list only along the axis of the gesture, so a vertical swipe
-/// doesn't drift sideways in a wide log.
 pub trait RestrictScrollAxis: Styled + Sized {
     #[must_use]
     fn scroll_one_axis(mut self) -> Self {
@@ -438,7 +401,6 @@ mod tests {
             ..RowStyle::default()
         };
         let token = run_colors(&row, white, white).token.unwrap();
-        // A whole-row rule's tint is on the row, not behind the matched text.
         assert_eq!(
             (token.color, token.background, token.bold),
             (Some(red), None, true)
@@ -480,7 +442,6 @@ mod tests {
         assert!(scroll.scroll_by(px(1000.0)));
         assert_eq!(scroll.offset(), px(0.0));
         assert!(!scroll.scroll_by(px(10.0)));
-        // Narrower content pulls the offset back.
         assert!(scroll.scroll_by(px(-200.0)));
         scroll.set_content_width(px(50.0));
         assert_eq!(scroll.offset(), px(0.0));
@@ -495,12 +456,10 @@ mod tests {
         ));
         scroll.set_content_width(px(300.0));
         assert!(scroll.scroll_by(px(-150.0)));
-        // Empty rows measure narrower, but don't narrow the content.
         scroll.grow_content_width(px(20.0));
         assert_eq!(scroll.offset(), px(150.0));
         assert!(scroll.scroll_by(px(-1000.0)));
         assert_eq!(scroll.offset(), px(224.0));
-        // A wider row still widens it.
         scroll.grow_content_width(px(400.0));
         assert!(scroll.scroll_by(px(-1000.0)));
         assert_eq!(scroll.offset(), px(324.0));

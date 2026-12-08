@@ -16,8 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The status bar at the bottom of the window: facts about the active file.
-
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::session::file_session_panel::FileSessionPanel;
 use crate::style::{STATUS_BAR_HEIGHT, VERY_NARROW_WINDOW_WIDTH};
@@ -26,7 +24,6 @@ use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, Wi
 use std::time::{Duration, SystemTime};
 use watch_tower_localization::translate;
 
-/// A file size in the largest unit that keeps it at least 1.
 #[must_use]
 pub fn size_label(bytes: u64) -> String {
     const KB: u64 = 1024;
@@ -41,7 +38,6 @@ pub fn size_label(bytes: u64) -> String {
     }
 }
 
-/// How long ago the file changed, in words.
 #[must_use]
 pub fn age_label(age: Duration) -> String {
     let seconds = age.as_secs();
@@ -58,7 +54,6 @@ pub fn age_label(age: Duration) -> String {
     }
 }
 
-/// The "updated … ago" text for a modification time, if it is known.
 #[must_use]
 pub fn updated_label(modified: Option<SystemTime>) -> Option<String> {
     let modified = modified?;
@@ -69,7 +64,6 @@ pub fn updated_label(modified: Option<SystemTime>) -> Option<String> {
     ))
 }
 
-/// A 1 × 12 px rule between status items.
 fn separator(cx: &App) -> AnyElement {
     div()
         .w(px(1.0))
@@ -87,9 +81,6 @@ fn item(text: String) -> AnyElement {
         .into_any_element()
 }
 
-/// The status bar for `session`: its line count (or "Indexing…" while the
-/// file is first read), its size and when it last changed. With no file
-/// open it shows the version.
 pub fn render_status_bar(session: Option<&FileSessionPanel>, window: &Window, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let muted = ensure_contrast(theme.muted_foreground, theme.background, MIN_TEXT_CONTRAST);

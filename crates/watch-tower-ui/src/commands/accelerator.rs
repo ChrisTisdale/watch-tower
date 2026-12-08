@@ -16,20 +16,11 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Keyboard shortcut accelerators, such as `Mod+Shift+F`.
-//!
-//! This is the portable text form stored in the configuration file, and its
-//! translation to GPUI keystrokes and to the label shown on each platform.
-
 use gpui_kit::Keystroke;
 use std::fmt::{self, Display};
 use std::str::FromStr;
 use watch_tower_config::ShortcutDisplay;
 
-/// The desktop platform whose conventions apply to shortcuts.
-///
-/// Every function that depends on the platform takes one of these rather than
-/// asking the host, so the rules for all three can be tested on any of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShortcutOs {
     Mac,
@@ -38,10 +29,8 @@ pub enum ShortcutOs {
 }
 
 impl ShortcutOs {
-    /// All platforms, for tests and for checking defaults.
     pub const ALL: [Self; 3] = [Self::Mac, Self::Windows, Self::Linux];
 
-    /// The platform this build runs on. BSDs follow the Linux conventions.
     #[must_use]
     pub const fn current() -> Self {
         if cfg!(target_os = "macos") {
@@ -54,21 +43,16 @@ impl ShortcutOs {
     }
 }
 
-/// A modifier key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Modifier {
-    /// `Mod`: Cmd on macOS and Ctrl elsewhere, so one default reads naturally
-    /// on every platform. Only in [`AccelModifiers`].
     Primary = 1,
     Ctrl = 2,
     Alt = 4,
     Shift = 8,
-    /// Cmd on macOS, the Windows key on Windows, Super on Linux.
     Super = 16,
 }
 
 impl Modifier {
-    /// The modifier's bit in a [`ModifierSet`].
     const fn bit(self) -> u8 {
         match self {
             Self::Primary => 1,
@@ -80,12 +64,10 @@ impl Modifier {
     }
 }
 
-/// A set of modifier keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ModifierSet(u8);
 
 impl ModifierSet {
-    /// No modifiers.
     pub const NONE: Self = Self(0);
 
     #[must_use]
@@ -98,19 +80,14 @@ impl ModifierSet {
         Self(self.0 | modifier.bit())
     }
 
-    /// The set with `modifier` added when `held`.
     #[must_use]
     pub const fn with_if(self, modifier: Modifier, held: bool) -> Self {
         if held { self.with(modifier) } else { self }
     }
 }
 
-/// The modifier keys of an accelerator, as written in the configuration file,
-/// where `Mod` may stand for Cmd or Ctrl.
 pub type AccelModifiers = ModifierSet;
 
-/// The modifiers an accelerator stands for on one platform, after `Mod` is
-/// resolved. Two accelerators clash on a platform when these and the key match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ResolvedModifiers(ModifierSet);
 
@@ -130,20 +107,17 @@ impl ResolvedModifiers {
         self.0.has(Modifier::Shift)
     }
 
-    /// Cmd on macOS, the Windows key on Windows, Super on Linux.
     #[must_use]
     pub const fn platform(self) -> bool {
         self.0.has(Modifier::Super)
     }
 
-    /// Whether any modifier other than Shift is held.
     #[must_use]
     pub const fn has_command_modifier(self) -> bool {
         self.ctrl() || self.alt() || self.platform()
     }
 }
 
-/// Named keys: the name in the configuration file, then GPUI's name.
 const NAMED_KEYS: &[(&str, &str)] = &[
     ("Up", "up"),
     ("Down", "down"),
@@ -163,10 +137,8 @@ const NAMED_KEYS: &[(&str, &str)] = &[
     ("Plus", "+"),
 ];
 
-/// Punctuation keys, written as themselves in both forms.
 const PUNCTUATION: &str = ",./;'[]\\`=-";
 
-/// A key that can't be written in an accelerator, or a malformed accelerator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidAccelerator(pub String);
 
@@ -178,16 +150,12 @@ impl Display for InvalidAccelerator {
 
 impl std::error::Error for InvalidAccelerator {}
 
-/// One keystroke with modifiers, such as `Mod+Shift+F`. Chords of several
-/// keystrokes are not supported.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Accelerator {
     pub modifiers: AccelModifiers,
-    /// GPUI's lower-case key name, such as `f`, `pageup`, `f5` or `,`.
     key: String,
 }
 
-/// The GPUI name for a key written as `name` in an accelerator.
 fn gpui_key_from_name(name: &str) -> Option<String> {
     if let Some((_, gpui)) = NAMED_KEYS
         .iter()
@@ -207,7 +175,6 @@ fn gpui_key_from_name(name: &str) -> Option<String> {
     (1..=24).contains(&number).then(|| format!("f{number}"))
 }
 
-/// The configuration-file name of a GPUI key name.
 fn name_from_gpui_key(key: &str) -> String {
     if let Some((stored, _)) = NAMED_KEYS.iter().find(|(_, gpui)| *gpui == key) {
         return (*stored).to_owned();
@@ -221,34 +188,26 @@ fn name_from_gpui_key(key: &str) -> String {
 }
 
 impl Accelerator {
-    /// An accelerator for `key` (a configuration-file key name) with `modifiers`.
-    ///
-    /// # Errors
-    /// Returns [`InvalidAccelerator`] if `key` isn't a key an accelerator can use.
     pub fn new(modifiers: AccelModifiers, key: &str) -> Result<Self, InvalidAccelerator> {
         let key = gpui_key_from_name(key).ok_or_else(|| InvalidAccelerator(key.to_owned()))?;
         Ok(Self { modifiers, key })
     }
 
-    /// GPUI's name for the key.
     #[must_use]
     pub fn key(&self) -> &str {
         &self.key
     }
 
-    /// Whether the key is a function key, F1 to F24.
     #[must_use]
     pub fn is_function_key(&self) -> bool {
         self.key.len() > 1 && self.key.starts_with('f') && self.key[1..].chars().all(|c| c.is_ascii_digit())
     }
 
-    /// Whether the key types a character when pressed without modifiers.
     #[must_use]
     pub fn is_printable(&self) -> bool {
         self.key == "space" || self.key == "+" || self.key.chars().count() == 1
     }
 
-    /// The modifiers this accelerator stands for on `os`.
     #[must_use]
     pub const fn resolved_modifiers(&self, os: ShortcutOs) -> ResolvedModifiers {
         let m = self.modifiers;
@@ -269,19 +228,16 @@ impl Accelerator {
         )
     }
 
-    /// The keys pressed on `os`: two accelerators clash there when these match.
     #[must_use]
     pub fn resolved(&self, os: ShortcutOs) -> (ResolvedModifiers, &str) {
         (self.resolved_modifiers(os), &self.key)
     }
 
-    /// Whether this and `other` are the same keys on `os`.
     #[must_use]
     pub fn same_keys(&self, other: &Self, os: ShortcutOs) -> bool {
         self.resolved(os) == other.resolved(os)
     }
 
-    /// The GPUI keystroke string on `os`, such as `cmd-shift-f`.
     #[must_use]
     pub fn to_gpui(&self, os: ShortcutOs) -> String {
         let m = self.resolved_modifiers(os);
@@ -326,8 +282,6 @@ impl Accelerator {
         Self::new(modifiers, &name).ok()
     }
 
-    /// The label shown to the user on `os`: `⇧⌘F` on macOS (or
-    /// `Shift+Cmd+F` when `style` asks for text), `Ctrl+Shift+F` elsewhere.
     #[must_use]
     pub fn display(&self, os: ShortcutOs, style: ShortcutDisplay) -> String {
         let m = self.resolved_modifiers(os);
@@ -396,7 +350,6 @@ impl Accelerator {
         glyph.to_owned()
     }
 
-    /// A key written as a word on macOS: arrows and Return by name.
     fn mac_key_word(&self) -> String {
         match self.key.as_str() {
             "up" => "Up".to_owned(),
@@ -451,7 +404,6 @@ impl FromStr for Accelerator {
 }
 
 impl Display for Accelerator {
-    /// The canonical configuration-file form, such as `Mod+Shift+F`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let m = self.modifiers;
         for (modifier, name) in [

@@ -31,7 +31,6 @@ use unic_langid::LanguageIdentifier;
 
 const ENGLISH: &str = include_str!("../locales/en-US.ftl");
 
-/// Catalogs by locale ID and Fluent source: the embedded ones, or test data.
 type Catalogs<'a> = &'a [(&'a str, &'a str)];
 
 /// A locale offered in Settings: its ID and the name to show for it.
@@ -43,8 +42,6 @@ pub struct LocaleChoice {
     pub label: String,
 }
 
-/// The name of locale `id` in its own language, or `id` itself when ICU has
-/// no name for it.
 fn native_name(id: &str) -> String {
     let Ok(language) = id.parse::<icu::locale::LanguageIdentifier>() else {
         return id.to_owned();
@@ -57,8 +54,6 @@ fn native_name(id: &str) -> String {
     .map_or_else(|_| id.to_owned(), |name| name.as_borrowed().to_string())
 }
 
-/// The display languages `catalogs` offer: built-in English and every
-/// catalog that loads, by its canonical ID.
 fn available_locales_in(catalogs: Catalogs<'_>) -> Vec<LocaleChoice> {
     let mut ids = vec!["en-US".to_owned()];
     for &(id, source) in catalogs {
@@ -92,7 +87,6 @@ pub fn available_locales() -> Vec<LocaleChoice> {
 struct Localization {
     english: FluentBundle<FluentResource>,
     selected: Option<FluentBundle<FluentResource>>,
-    /// The catalog in use: the selected one, or built-in English.
     language: String,
 }
 
@@ -109,8 +103,6 @@ impl Localization {
         }
     }
 
-    /// The catalog for `locale` from `catalogs`, by full ID and then by
-    /// language alone, with English as the fallback.
     fn from_catalogs(locale: &str, catalogs: Catalogs<'_>) -> Self {
         let normalized = normalize_locale(locale);
         let selected = normalized
@@ -146,9 +138,6 @@ impl Localization {
         }
     }
 
-    /// A bundle for a built-in catalog. A catalog that doesn't load (the
-    /// tests check that each one does) gives an empty bundle, so message
-    /// keys are shown rather than the application stopping.
     fn bundle(locale: &str, source: &str) -> FluentBundle<FluentResource> {
         Self::try_bundle(locale, source.to_owned()).unwrap_or_else(|| {
             tracing::error!(locale, "Built-in translations failed to load");
@@ -189,8 +178,6 @@ impl Localization {
     }
 }
 
-/// Runs `log` the first time a problem with message `id` is found, so a
-/// message drawn every frame logs once.
 fn warn_once(id: &str, log: impl FnOnce()) {
     static WARNED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
     if WARNED
@@ -209,7 +196,6 @@ fn effective_locale<'a>(configured: Option<&'a str>, system: Option<&'a str>) ->
         .unwrap_or("en-US")
 }
 
-/// Turns a POSIX or BCP 47 locale such as `de_DE.UTF-8` into `de-DE`.
 fn normalize_locale(locale: &str) -> String {
     locale
         .split(['.', '@'])
@@ -218,7 +204,6 @@ fn normalize_locale(locale: &str) -> String {
         .replace('_', "-")
 }
 
-/// How numbers are formatted: the number locale and whether line numbers are grouped.
 struct NumberSettings {
     locale: icu::locale::Locale,
     group_line_numbers: bool,
@@ -235,8 +220,6 @@ impl NumberSettings {
     }
 }
 
-/// A formatter for `locale`, or for the default locale if there is no data
-/// for it. `None` only if ICU's compiled data is missing.
 fn decimal_formatter(locale: &icu::locale::Locale) -> Option<DecimalFormatter> {
     let options = DecimalFormatterOptions::from(GroupingStrategy::Auto);
     DecimalFormatter::try_new(DecimalFormatterPreferences::from(locale), options)
@@ -273,7 +256,6 @@ pub enum NumberFormat<'a> {
     Locale(&'a str),
 }
 
-/// The locale that formats numbers, given the display language and system locale.
 fn number_locale<'a>(format: NumberFormat<'a>, language: &'a str, system: Option<&'a str>) -> &'a str {
     match format {
         NumberFormat::MatchLanguage => language,
@@ -435,7 +417,6 @@ mod tests {
 
     #[test]
     fn discovers_only_loadable_catalogs_with_native_names() {
-        // Test catalogs only: the application ships English alone.
         let catalogs: Catalogs<'_> = &[
             ("de", "menu-file = Datei"),
             ("fr", "broken = {"),

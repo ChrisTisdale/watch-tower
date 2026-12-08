@@ -37,7 +37,6 @@
 /// name of the desktop entry and themed icon under `resources/linux/`.
 pub const APP_ID: &str = "io.github.christisdale.WatchTower";
 
-/// Sets the application icon for platforms that take it from the running process.
 #[cfg(target_os = "macos")]
 pub use macos::set_dock_icon as install;
 
