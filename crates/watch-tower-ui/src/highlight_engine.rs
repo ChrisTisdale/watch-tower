@@ -479,6 +479,16 @@ mod tests {
         }
     }
 
+    fn enabled_default_rules() -> Vec<HighlightRuleConfig> {
+        default_highlight_rules()
+            .into_iter()
+            .map(|rule| HighlightRuleConfig {
+                enabled: true,
+                ..rule
+            })
+            .collect()
+    }
+
     const LITERAL: MatchOptions = MatchOptions {
         is_regex: false,
         case_sensitive: true,
@@ -491,7 +501,7 @@ mod tests {
     #[test]
     fn a_rule_can_style_only_its_matched_text() {
         let palette = light_palette();
-        let mut rule = default_highlight_rules().remove(0);
+        let mut rule = enabled_default_rules().remove(0);
         let row = CompiledHighlightRule::compile(rule.clone())
             .unwrap()
             .row_style(&palette);
@@ -527,9 +537,18 @@ mod tests {
     }
 
     #[test]
-    fn resolves_default_error_and_warn_rules() {
+    fn default_rules_ship_off() {
         let palette = light_palette();
         let compiled = recompile_highlight_rules(&[], &default_highlight_rules());
+        assert_eq!(compiled.len(), 2);
+        let style = resolve_row_style("2026-12-01 ERROR failed to open", &compiled, &palette);
+        assert_eq!(style, RowStyle::default());
+    }
+
+    #[test]
+    fn resolves_default_error_and_warn_rules() {
+        let palette = light_palette();
+        let compiled = recompile_highlight_rules(&[], &enabled_default_rules());
         let err_style = resolve_row_style("2026-12-01 ERROR failed to open", &compiled, &palette);
         assert!(!err_style.bold);
         assert!(err_style.foreground.is_some());
@@ -603,8 +622,8 @@ mod tests {
 
     #[test]
     fn unchanged_rules_are_reused() {
-        let first = recompile_highlight_rules(&[], &default_highlight_rules());
-        let mut edited = default_highlight_rules();
+        let first = recompile_highlight_rules(&[], &enabled_default_rules());
+        let mut edited = enabled_default_rules();
         edited[1].pattern = "NOTICE".to_owned();
         let second = recompile_highlight_rules(&first, &edited);
         assert_eq!(second.len(), 2);

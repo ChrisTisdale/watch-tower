@@ -326,6 +326,7 @@ mod tests {
                         id: "typed".to_owned(),
                         name: "Typed".to_owned(),
                         pattern: pattern.to_owned(),
+                        enabled: true,
                         ..rules[0].clone()
                     });
                 });
