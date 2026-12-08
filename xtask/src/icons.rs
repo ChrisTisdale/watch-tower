@@ -114,8 +114,8 @@ pub fn run() -> Result<()> {
     let dir = workspace_root()?.join("resources/icons");
     let path = dir.join("watch-tower.svg");
     let svg = fs::read(&path).with_context(|_| ReadSvgSnafu { path: &path })?;
-    let tree =
-        usvg::Tree::from_data(&svg, &usvg::Options::default()).with_context(|_| ParseSvgSnafu { path: &path })?;
+    let tree = usvg::Tree::from_data(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
+        .with_context(|_| ParseSvgSnafu { path: &path })?;
 
     write(
         &dir.join("watch-tower.png"),

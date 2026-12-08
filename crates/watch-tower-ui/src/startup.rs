@@ -71,7 +71,7 @@ fn on_run(config: AppConfig, files: Vec<PathBuf>, cx: &mut App) {
     };
 
     debug!("Opening primary application window");
-    if let Err(err) = gpui_kit::open_window(options, cx, |window, cx| {
+    let opening = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let mut watch_tower = WatchTower::new(window, cx);
             let mut files = files;
@@ -81,13 +81,18 @@ fn on_run(config: AppConfig, files: Vec<PathBuf>, cx: &mut App) {
             }
             watch_tower
         })
-    }) {
-        error!(error = %err, "Failed to open primary application window");
-        // Without a window there is nothing to show the error in, and on
-        // macOS quitting doesn't return to `main`, so report it and exit.
-        eprintln!("Watch Tower couldn't open its window: {err:#}");
-        std::process::exit(1);
-    }
+    });
+    // The window opens asynchronously; wait for it so a failure is reported.
+    cx.spawn(async move |_| {
+        if let Err(err) = opening.await {
+            error!(error = %err, "Failed to open primary application window");
+            // Without a window there is nothing to show the error in, and on
+            // macOS quitting doesn't return to `main`, so report it and exit.
+            eprintln!("Watch Tower couldn't open its window: {err:#}");
+            std::process::exit(1);
+        }
+    })
+    .detach();
 }
 
 /// Starts the application and opens `files` in tabs. Returns when the

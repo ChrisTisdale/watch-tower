@@ -20,7 +20,7 @@ bitflags = { version = "2.13.2", features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive", "unicode", "wrap_help"] }
 clap_complete = { version = "4.6.12" }
 fluent = { version = "0.17.0" }
-gpui-kit = { version = "0.12.0" }
+gpui-kit = { version = "0.13.0" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 icu = { version = "2.4.0", features = ["unstable"] }
 memchr = { version = "2.8.4" }

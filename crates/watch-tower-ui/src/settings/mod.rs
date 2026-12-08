@@ -62,6 +62,12 @@ struct SettingsWindowHandle(AnyWindowHandle);
 
 impl gpui_kit::Global for SettingsWindowHandle {}
 
+/// Set while the Settings window is opening, which happens asynchronously,
+/// so a second request meanwhile doesn't open another window.
+struct SettingsWindowOpening;
+
+impl gpui_kit::Global for SettingsWindowOpening {}
+
 /// The Settings window's root: the settings, and a footer with Done.
 struct SettingsWindow {
     view: Entity<SettingsView>,
@@ -127,6 +133,10 @@ impl SettingsView {
             debug!("Settings window already open; activating it");
             return;
         }
+        if cx.has_global::<SettingsWindowOpening>() {
+            debug!("Settings window is still opening");
+            return;
+        }
         info!("Opening the Settings window");
         ShortcutRecorder::stop(cx);
         let options = WindowOptions {
@@ -144,16 +154,25 @@ impl SettingsView {
             icon: watch_tower_platform::window_icon(),
             ..Default::default()
         };
-        match gpui_kit::open_window(options, cx, |window, cx| {
+        let opening = gpui_kit::open_window(options, cx, |window, cx| {
             let view = Self::build(window, cx);
             let search_focus = gpui_kit::Focusable::focus_handle(view.read(cx).search.read(cx), cx);
             // Focus the search field, so no other control shows a focus ring on open.
             window.defer(cx, move |window, cx| window.focus(&search_focus, cx));
             cx.new(|_| SettingsWindow { view })
-        }) {
-            Ok((handle, _)) => cx.set_global(SettingsWindowHandle(handle)),
-            Err(err) => warn!(error = %err, "Failed to open the Settings window"),
-        }
+        });
+        cx.set_global(SettingsWindowOpening);
+        cx.spawn(async move |cx| {
+            let result = opening.await;
+            cx.update(|cx| {
+                cx.remove_global::<SettingsWindowOpening>();
+                match result {
+                    Ok((handle, _)) => cx.set_global(SettingsWindowHandle(handle)),
+                    Err(err) => warn!(error = %err, "Failed to open the Settings window"),
+                }
+            });
+        })
+        .detach();
     }
 
     fn build(window: &mut Window, cx: &mut App) -> Entity<Self> {
