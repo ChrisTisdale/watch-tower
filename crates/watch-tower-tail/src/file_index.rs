@@ -33,11 +33,13 @@ const MAX_CACHED_PAGES: usize = 32;
 const FINGERPRINT_BYTES: usize = 4096;
 
 /// What identifies a file apart from its path, so a replaced file is noticed:
-/// its device and inode on Unix. Other platforms have no such identity.
+/// its device and inode on Unix. Other platforms have no such identity, so
+/// every file has the same one there.
 #[cfg(unix)]
 type FileIdentity = (u64, u64);
 #[cfg(not(unix))]
-type FileIdentity = ();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity;
 
 #[cfg(unix)]
 fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
@@ -88,7 +90,9 @@ pub(super) fn read_line_capped<R: BufRead>(
 }
 
 #[cfg(not(unix))]
-const fn file_identity(_metadata: &std::fs::Metadata) -> FileIdentity {}
+const fn file_identity(_metadata: &std::fs::Metadata) -> FileIdentity {
+    FileIdentity
+}
 
 /// Where an index's last scan ended: everything a scan needs, so it can run
 /// on a background thread while the index stays on the UI thread.
@@ -304,8 +308,8 @@ pub struct PagedFileIndex {
 }
 
 impl PagedFileIndex {
-    /// Creates an empty index for `path`; [`Self::scan_new_bytes`] or
-    /// [`Self::scan`] fills it.
+    /// Creates an empty index for `path`; [`Self::scan`] and
+    /// [`Self::apply_scan`] fill it.
     #[must_use]
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {

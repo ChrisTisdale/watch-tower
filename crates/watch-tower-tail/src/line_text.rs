@@ -34,7 +34,7 @@ pub(crate) fn trim_line_ending(raw: &[u8]) -> &[u8] {
 }
 
 /// A line as the viewer shows it: its bytes decoded lossily as UTF-8, cut
-/// at [`MAX_DISPLAY_LINE_BYTES`]. The UI marks a `truncated` line.
+/// at 16 KiB. The UI marks a `truncated` line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DisplayLine {
     /// The decoded text, cut at the limit.
