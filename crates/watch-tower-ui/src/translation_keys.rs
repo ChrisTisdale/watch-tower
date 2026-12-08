@@ -19,9 +19,12 @@
 //! Checks that the translation keys used in the sources and the message IDs
 //! in the catalogs match.
 //!
-//! It reads the Rust sources and the Fluent catalogs of the whole workspace
-//! from disk, so it keeps working as code moves between crates.
+//! The check lives in the UI because only the UI sees every key, including
+//! shortcut names that are built at runtime from the shortcut registry. It
+//! reads the Rust sources and the Fluent catalogs of the whole workspace from
+//! disk, so it keeps working as code moves between crates.
 
+use crate::commands::registry::{SHORTCUTS, ShortcutDef};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -141,9 +144,10 @@ fn translation_keys_match_the_catalogs() {
             .split("#[cfg(test)]\nmod tests")
             .next()
             .unwrap_or_default();
-        let used = ["translate!(", "translate("]
+        let used = ["translate!(", "translate(", "english_text("]
             .into_iter()
             .flat_map(|call| literal_args(source, call, 1))
+            .chain(literal_args(source, "SettingDef::new(", 2))
             // Skip text that only looks like a call, as in this test.
             .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
         for id in used {
@@ -153,9 +157,19 @@ fn translation_keys_match_the_catalogs() {
             }
         }
     }
+    // Shortcut names are keyed by the shortcut's ID at runtime.
+    let shortcut_keys: Vec<String> = SHORTCUTS.iter().map(ShortcutDef::label_key).collect();
+    for id in &shortcut_keys {
+        assert!(
+            english_ids.contains(&id.as_str()),
+            "missing translation: {id}"
+        );
+    }
+    // Every English message is used, so unused ones get removed.
     let unused: Vec<&str> = english_ids
         .iter()
         .copied()
+        .filter(|id| !shortcut_keys.iter().any(|key| key == id))
         .filter(|id| {
             !sources
                 .iter()

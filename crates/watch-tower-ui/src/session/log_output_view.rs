@@ -1,0 +1,836 @@
+/*
+ * watch-tower
+ * Copyright (C) 2026 Chris Tisdale
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+use crate::commands::actions::{
+    CopySelection, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp,
+    JumpToBottom, JumpToTop, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow,
+    SelectPreviousPage, SelectPreviousRow, ToggleTailFollow,
+};
+use crate::commands::registry::LOG_VIEW_CONTEXT;
+use crate::controls::{display_file_name, focus_outline};
+use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
+use crate::session::clipboard::finish_copy;
+use crate::session::file_buffer::FileBufferModel;
+use crate::session::line_gutter::gutter_width;
+use crate::session::line_render::shown_text;
+use crate::session::log_row::{
+    HorizontalScroll, RestrictScrollAxis as _, RowContext, RowSpec, is_measure_pass, render_row,
+};
+use crate::session::row_selection::{Movement, RowSelection};
+use crate::state::AppState;
+use crate::style::{ContentMetrics, whole_rows};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::{
+    App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, ScrollStrategy, Size,
+    Styled as _, Task, UniformList, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+};
+use std::cell::Cell;
+use std::ops::Range;
+use std::rc::Rc;
+use tracing::{debug, info, trace, warn};
+use watch_tower_localization::{isolate, translate};
+use watch_tower_tail::{MAX_COPY_BYTES, ReadProblem};
+
+/// Bytes per line assumed to size the gutter while a file is first indexed.
+const ESTIMATED_LINE_BYTES: u64 = 80;
+
+/// The line to scroll to after the file grows: the last one while following
+/// the tail.
+pub const fn follow_target(follow: bool, line_count: usize) -> Option<usize> {
+    if follow {
+        line_count.checked_sub(1)
+    } else {
+        None
+    }
+}
+
+/// Lines added since following stopped, given the line count when it stopped.
+const fn unseen_lines(paused_at: Option<usize>, line_count: usize) -> usize {
+    match paused_at {
+        Some(paused_at) => line_count.saturating_sub(paused_at),
+        None => 0,
+    }
+}
+
+/// Where the unseen-line count starts after a file change. Until the first
+/// index finishes, every line is part of the file as it was opened, so the
+/// count starts at the end; after that, a truncation restarts it.
+const fn paused_baseline(paused_at: usize, line_count: usize, first_index_done: bool) -> usize {
+    if !first_index_done {
+        line_count
+    } else if paused_at < line_count {
+        paused_at
+    } else {
+        line_count
+    }
+}
+
+/// The largest line number to size the gutter for: while indexing, an
+/// estimate from the file size, so the gutter doesn't widen as lines arrive.
+fn gutter_line_estimate(line_count: usize, indexing: bool, file_len: Option<u64>) -> usize {
+    let estimate = if indexing {
+        file_len.map_or(0, |len| {
+            usize::try_from(len / ESTIMATED_LINE_BYTES).unwrap_or(usize::MAX)
+        })
+    } else {
+        0
+    };
+    line_count.max(estimate)
+}
+
+/// Whether a list scrolled `scrolled` pixels down, of at most `max_scroll`,
+/// shows its end, give or take `tolerance` (half a row, so rounding and a
+/// nudge smaller than a row don't count as leaving it). A list too short to
+/// scroll always shows its end.
+fn shows_end(scrolled: Pixels, max_scroll: Pixels, tolerance: Pixels) -> bool {
+    max_scroll <= px(0.0) || scrolled >= max_scroll - tolerance
+}
+
+/// What a scroll by the user (wheel, trackpad or scroll bar) does to following.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FollowChange {
+    Keep,
+    /// The user scrolled away from the end: stop, so writes don't pull the view back.
+    Stop,
+    /// The user scrolled back to the end after scrolling away: follow again.
+    Resume,
+}
+
+/// Decides [`FollowChange`] after the user scrolled. Only following stopped
+/// by scrolling resumes at the end; following turned off with the toggle or
+/// the keyboard stays off.
+const fn follow_after_user_scroll(following: bool, stopped_by_scroll: bool, at_end: bool) -> FollowChange {
+    if following && !at_end {
+        FollowChange::Stop
+    } else if !following && stopped_by_scroll && at_end {
+        FollowChange::Resume
+    } else {
+        FollowChange::Keep
+    }
+}
+
+/// A jump to one end of the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Jump {
+    Top,
+    Bottom,
+}
+
+/// Whether to follow after a jump, whatever turned following off: jumping to
+/// the end asks to watch new lines, and jumping to the start to stay there.
+const fn follows_after_jump(jump: Jump) -> bool {
+    matches!(jump, Jump::Bottom)
+}
+
+/// The log's vertical scroll bar handle. It records when the user drags the
+/// thumb or clicks the track, which programmatic scrolls (applied by the list
+/// itself) never do.
+#[derive(Debug, Clone)]
+struct UserScrollbar {
+    list: UniformListScrollHandle,
+    moved: Rc<Cell<bool>>,
+}
+
+impl ScrollbarHandle for UserScrollbar {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.list.viewport_bounds()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        ScrollbarHandle::offset(&self.list)
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.moved.set(true);
+        ScrollbarHandle::set_offset(&self.list, offset);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        self.list.content_size()
+    }
+}
+
+/// A short, readable reason a file can't be read.
+fn friendly_error(problem: Option<ReadProblem>, raw: &str) -> String {
+    match problem {
+        Some(ReadProblem::PermissionDenied) => translate!("file-error-permission"),
+        Some(ReadProblem::NotFound) => translate!("file-error-not-found"),
+        Some(ReadProblem::NotRegularFile) => translate!("file-not-regular"),
+        Some(ReadProblem::Other) | None => raw.to_string(),
+    }
+}
+
+#[derive(Debug)]
+pub struct LogOutputView {
+    buffer: Entity<FileBufferModel>,
+    scroll_handle: UniformListScrollHandle,
+    h_scroll: HorizontalScroll,
+    focus_handle: FocusHandle,
+    selection: RowSelection,
+    /// The buffer's content generation the selection refers to.
+    content_generation: u64,
+    follow_tail: bool,
+    /// The line count when following stopped, to count the lines added since.
+    paused_at: Option<usize>,
+    /// Whether the file's first index has finished.
+    first_index_done: bool,
+    /// Following was stopped by the user scrolling away from the end, so
+    /// scrolling back there resumes it.
+    stopped_by_scroll: bool,
+    /// Set when the user moves the scroll bar; read at the next render.
+    scrollbar_moved: Rc<Cell<bool>>,
+    /// Reads the selected lines for a copy; replacing it cancels the last copy.
+    copy_task: Option<Task<()>>,
+}
+
+impl LogOutputView {
+    pub fn new(buffer: Entity<FileBufferModel>, cx: &mut Context<Self>) -> Self {
+        let follow_tail = AppState::log_view(cx).follow_tail;
+        debug!(follow_tail, "Creating LogOutputView");
+        let scroll_handle = UniformListScrollHandle::new();
+        let count = buffer.read(cx).len();
+        // A log is read from the end: start there whether or not it follows.
+        if let Some(target) = count.checked_sub(1) {
+            scroll_handle.scroll_to_item(target, ScrollStrategy::Bottom);
+        }
+
+        let first_index_done = !buffer.read(cx).is_indexing();
+        let content_generation = buffer.read(cx).content_generation();
+        cx.observe(&buffer, |this, buf, cx| {
+            let len = buf.read(cx).len();
+            // A truncated or replaced file has different lines under the same
+            // numbers, so a selection would point at other content.
+            let generation = buf.read(cx).content_generation();
+            if generation != this.content_generation {
+                debug!(generation, "File content replaced; clearing the selection");
+                this.content_generation = generation;
+                this.selection.clear();
+            }
+            let first_index_done = this.first_index_done;
+            this.paused_at = this
+                .paused_at
+                .map(|paused_at| paused_baseline(paused_at, len, first_index_done));
+            let just_indexed = !first_index_done && !buf.read(cx).is_indexing();
+            this.first_index_done |= !buf.read(cx).is_indexing();
+            let target = follow_target(this.follow_tail || just_indexed, len);
+            if let Some(target) = target {
+                trace!(line = target, "Auto-scrolling to bottom on buffer update");
+                this.scroll_handle
+                    .scroll_to_item(target, ScrollStrategy::Bottom);
+            }
+            cx.notify();
+        })
+        .detach();
+
+        Self {
+            buffer,
+            scroll_handle,
+            h_scroll: HorizontalScroll::default(),
+            focus_handle: cx.focus_handle(),
+            selection: RowSelection::default(),
+            content_generation,
+            follow_tail,
+            paused_at: (!follow_tail).then_some(count),
+            first_index_done,
+            stopped_by_scroll: false,
+            scrollbar_moved: Rc::default(),
+            copy_task: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_following(&self) -> bool {
+        self.follow_tail
+    }
+
+    pub fn set_follow_tail(&mut self, follow: bool, cx: &mut Context<Self>) {
+        info!(follow_tail = follow, "Toggled follow tail in LogOutputView");
+        self.stopped_by_scroll = false;
+        if follow == self.follow_tail {
+            if follow {
+                self.scroll_to_end(cx);
+            }
+            return;
+        }
+        self.follow_tail = follow;
+        if follow {
+            self.paused_at = None;
+            self.scroll_to_end(cx);
+        } else {
+            self.paused_at = Some(self.buffer.read(cx).len());
+            cx.notify();
+        }
+    }
+
+    /// Stops or resumes following after the user scrolled, by the list's
+    /// position now. Returns whether following changed; the caller notifies.
+    /// Programmatic scrolls don't come here, so they never change it.
+    fn apply_user_scroll(&mut self, row_height: Pixels, cx: &App) -> bool {
+        let (scrolled, max_scroll) = {
+            let state = self.scroll_handle.0.borrow();
+            (
+                -state.base_handle.offset().y,
+                state.base_handle.max_offset().y,
+            )
+        };
+        let at_end = shows_end(scrolled, max_scroll, row_height / 2.0);
+        match follow_after_user_scroll(self.follow_tail, self.stopped_by_scroll, at_end) {
+            FollowChange::Keep => false,
+            FollowChange::Stop => {
+                debug!("Scrolled away from the end; no longer following");
+                self.follow_tail = false;
+                self.stopped_by_scroll = true;
+                self.paused_at = Some(self.buffer.read(cx).len());
+                // A scroll to the end queued by a write must not undo the user's.
+                self.scroll_handle.0.borrow_mut().deferred_scroll_to_item = None;
+                true
+            }
+            FollowChange::Resume => {
+                debug!("Scrolled back to the end; following again");
+                self.follow_tail = true;
+                self.stopped_by_scroll = false;
+                self.paused_at = None;
+                true
+            }
+        }
+    }
+
+    /// Scrolls to the last line and follows new lines from there, whatever
+    /// turned following off.
+    pub fn jump_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.set_follow_tail(follows_after_jump(Jump::Bottom), cx);
+    }
+
+    fn scroll_to_end(&self, cx: &mut Context<Self>) {
+        let count = self.buffer.read(cx).len();
+        trace!(line_count = count, "Scrolling to the end of LogOutputView");
+        if count > 0 {
+            self.scroll_handle
+                .scroll_to_item(count - 1, ScrollStrategy::Bottom);
+        }
+        cx.notify();
+    }
+
+    /// Scrolls to the first line. Following stops, so the view stays there.
+    pub fn jump_to_top(&mut self, cx: &mut Context<Self>) {
+        self.set_follow_tail(follows_after_jump(Jump::Top), cx);
+        self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// Copies the selected lines, read whole from the file on the background
+    /// executor. A copy larger than [`MAX_COPY_BYTES`] is refused with a notice.
+    pub fn copy_selection(&mut self, window: &Window, cx: &Context<Self>) {
+        if self.selection.is_empty() {
+            warn!("Copy selection invoked with empty selection; nothing to copy");
+            return;
+        }
+        let plan = self
+            .buffer
+            .read(cx)
+            .line_copy(self.selection.rows().ranges().iter().cloned());
+        let lines = plan.line_count();
+        let generation = self.content_generation;
+        debug!(lines, "Reading selected log rows to copy");
+        self.copy_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { plan.read(MAX_COPY_BYTES) })
+                .await;
+            let updated = this.update_in(cx, |this, window, cx| {
+                this.copy_task = None;
+                // The file was replaced while reading: the lines may not be the selected ones.
+                if this.content_generation != generation {
+                    debug!("File content replaced during copy; dropping it");
+                    return;
+                }
+                finish_copy(result.map(|spans| spans.join("\n")), lines, window, cx);
+            });
+            if let Err(err) = updated {
+                debug!(error = ?err, "Log view closed before the copy finished");
+            }
+        }));
+    }
+
+    fn handle_row_click(&mut self, row_ix: usize, shift: bool, cmd_or_ctrl: bool, cx: &mut Context<Self>) {
+        trace!(row_ix, shift, cmd_or_ctrl, "LogOutputView row clicked");
+        self.selection.click(row_ix, shift, cmd_or_ctrl);
+        cx.notify();
+    }
+
+    /// Rows that fit in the view, for Page Up and Page Down.
+    fn page_rows(&self, row_height: Pixels) -> usize {
+        let height = self
+            .scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .bounds()
+            .size
+            .height;
+        whole_rows(height, row_height).saturating_sub(1).max(1)
+    }
+
+    /// The first row on screen, where keyboard movement starts without a cursor.
+    fn top_visible_row(&self, row_height: Pixels) -> usize {
+        let offset = -self.scroll_handle.0.borrow().base_handle.offset().y;
+        whole_rows(offset, row_height)
+    }
+
+    fn move_cursor(&mut self, movement: Movement, extend: bool, window: &Window, cx: &mut Context<Self>) {
+        let row_height = ContentMetrics::current(window, cx).row_height;
+        let count = self.buffer.read(cx).len();
+        let page = self.page_rows(row_height);
+        let fallback = self.top_visible_row(row_height);
+        if let Some(row) = self
+            .selection
+            .move_cursor(movement, extend, count, page, fallback)
+        {
+            // Moving through the log means reading it, so stop following.
+            if self.follow_tail && !matches!(movement, Movement::Last) {
+                self.set_follow_tail(false, cx);
+            }
+            self.scroll_handle
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    /// A button at the bottom of the log, shown while not following, that
+    /// counts the lines added since and resumes following. Hidden until the
+    /// file's first index finishes, when there is nothing to count yet.
+    fn resume_control(&self, line_count: usize, cx: &Context<Self>) -> Option<impl IntoElement> {
+        if self.follow_tail || !self.first_index_done {
+            return None;
+        }
+        let unseen = unseen_lines(self.paused_at, line_count);
+        Some(
+            h_flex()
+                .absolute()
+                .bottom_4()
+                .left_0()
+                .right_0()
+                .justify_center()
+                .child(
+                    Button::new("resume-follow")
+                        .small()
+                        .primary()
+                        .rounded_full()
+                        .px_3()
+                        .py_1()
+                        .shadow_md()
+                        .icon(IconName::ArrowDown)
+                        .label(translate!("follow-resume", { "count" => unseen }))
+                        .tooltip_with_action(translate!("follow-resume-tooltip"), &ToggleTailFollow, None)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_follow_tail(true, cx))),
+                ),
+        )
+    }
+
+    /// A banner explaining why the file can't be read, with Retry inside it.
+    fn error_banner(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let model = self.buffer.read(cx);
+        let error = model.last_error()?;
+        let name = isolate(&display_file_name(model.path()));
+        let reason = friendly_error(model.last_problem(), error);
+        let theme = cx.theme();
+        let buffer = self.buffer.clone();
+        let muted = ensure_contrast(theme.muted_foreground, theme.background, MIN_TEXT_CONTRAST);
+        Some(
+            h_flex()
+                .id("file-read-error")
+                .m_2()
+                .px_3()
+                .py_2()
+                .gap_3()
+                .items_center()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.danger.opacity(0.4))
+                .bg(theme.background.blend(theme.danger.opacity(0.08)))
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .small()
+                        .text_color(theme.danger),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ensure_contrast(
+                                    theme.danger,
+                                    theme.background,
+                                    MIN_TEXT_CONTRAST,
+                                ))
+                                .child(translate!("file-read-error", { "name" => name, "error" => reason })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(translate!("file-read-error-retry-hint")),
+                        ),
+                )
+                .child(
+                    Button::new("retry-file-read")
+                        .small()
+                        .outline()
+                        .label(translate!("file-read-retry"))
+                        .on_click(move |_, _, cx| {
+                            buffer.update(cx, FileBufferModel::refresh_from_disk);
+                        }),
+                ),
+        )
+    }
+
+    /// A centered message for a file with no lines, or one that can't be read.
+    fn empty_message(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let model = self.buffer.read(cx);
+        if model.is_indexing() || !model.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let muted = ensure_contrast(theme.muted_foreground, theme.background, MIN_TEXT_CONTRAST);
+        let name = isolate(&display_file_name(model.path()));
+        let (title, detail) = if model.last_error().is_some() {
+            (
+                translate!("file-unreadable-title", { "name" => name }),
+                translate!("file-unreadable-detail"),
+            )
+        } else {
+            (
+                translate!("file-empty-title", { "name" => name }),
+                translate!("file-empty-detail"),
+            )
+        };
+        Some(
+            v_flex()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(
+                    Icon::new(IconName::FileText)
+                        .size(px(32.0))
+                        .text_color(muted),
+                )
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title),
+                )
+                .child(div().text_sm().text_color(muted).child(detail)),
+        )
+    }
+
+    fn container(&self, cx: &Context<Self>) -> impl ParentElement + IntoElement {
+        div()
+            .id("log-output-container")
+            .key_context(LOG_VIEW_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(cx.theme().background)
+            .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
+                this.copy_selection(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
+                let count = this.buffer.read(cx).len();
+                this.selection.select_all(count);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTailFollow, _, cx| {
+                this.set_follow_tail(!this.follow_tail, cx);
+            }))
+            .on_action(cx.listener(|this, _: &JumpToBottom, _, cx| {
+                this.jump_to_bottom(cx);
+            }))
+            .on_action(cx.listener(|this, _: &JumpToTop, _, cx| this.jump_to_top(cx)))
+            .on_action(cx.listener(|this, _: &SelectPreviousRow, window, cx| {
+                this.move_cursor(Movement::Up, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectNextRow, window, cx| {
+                this.move_cursor(Movement::Down, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPreviousPage, window, cx| {
+                this.move_cursor(Movement::PageUp, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectNextPage, window, cx| {
+                this.move_cursor(Movement::PageDown, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectFirstRow, window, cx| {
+                this.move_cursor(Movement::First, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectLastRow, window, cx| {
+                this.move_cursor(Movement::Last, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectionUp, window, cx| {
+                this.move_cursor(Movement::Up, true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectionDown, window, cx| {
+                this.move_cursor(Movement::Down, true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectionPageUp, window, cx| {
+                this.move_cursor(Movement::PageUp, true, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &ExtendSelectionPageDown, window, cx| {
+                    this.move_cursor(Movement::PageDown, true, window, cx);
+                }),
+            )
+            .children(self.error_banner(cx))
+    }
+}
+
+impl Focusable for LogOutputView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl LogOutputView {
+    /// The list of file rows, built for the rows on screen as it scrolls.
+    fn render_list(
+        &self,
+        line_count: usize,
+        metrics: ContentMetrics,
+        gutter: Pixels,
+        focused: bool,
+        cx: &Context<Self>,
+    ) -> UniformList {
+        let h_scroll = self.h_scroll.clone();
+        uniform_list(
+            "log-rows",
+            line_count,
+            cx.processor(move |view, visible_range: Range<usize>, _window, cx| {
+                // Read each frame, so a change to the rules or the theme
+                // restyles the rows at the next redraw.
+                let row_cx = RowContext::new(
+                    cx.theme(),
+                    AppState::highlight_palette(cx),
+                    AppState::highlight_rules(cx),
+                    metrics.clone(),
+                    gutter,
+                    &h_scroll,
+                    focused,
+                );
+                let measured_range = visible_range.clone();
+                // Rows whose page is still being read draw empty until it arrives.
+                let lines = view
+                    .buffer
+                    .update(cx, |buf, cx| buf.display_lines(visible_range.clone(), cx));
+
+                let all_loaded = lines.iter().all(Option::is_some);
+                let mut widest = px(0.0);
+                let rows = visible_range
+                    .zip(lines)
+                    .map(|(ix, raw)| {
+                        let shown = raw.as_ref().map(|raw| shown_text(&raw.text, raw.truncated));
+                        let (line, style) = row_cx.prepare(shown.as_deref().unwrap_or_default());
+                        widest = widest.max(row_cx.text_width(&line));
+                        let spec = RowSpec {
+                            id: ("log-row", ix).into(),
+                            line_number: ix + 1,
+                            line,
+                            style,
+                            selected: view.selection.contains(ix),
+                            cursor: view.selection.cursor == Some(ix),
+                        };
+                        render_row(spec, &row_cx).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                window.focus(&this.focus_handle, cx);
+                                this.handle_row_click(
+                                    ix,
+                                    ev.modifiers.shift,
+                                    ev.modifiers.platform || ev.modifiers.control,
+                                    cx,
+                                );
+                            }),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if is_measure_pass(&measured_range, line_count) {
+                    // Only one row: its width says nothing about the others.
+                } else if all_loaded {
+                    view.h_scroll.set_content_width(widest);
+                } else {
+                    view.h_scroll.grow_content_width(widest);
+                }
+                rows
+            }),
+        )
+        .track_scroll(&self.scroll_handle)
+        .scroll_one_axis()
+        .size_full()
+    }
+}
+
+impl Render for LogOutputView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let line_count = self.buffer.read(cx).len();
+        let metrics = ContentMetrics::current(window, cx);
+        let row_height = metrics.row_height;
+        let (indexing, file_len) = {
+            let model = self.buffer.read(cx);
+            (model.is_indexing(), model.file_len())
+        };
+        let gutter = gutter_width(
+            gutter_line_estimate(line_count, indexing, file_len),
+            metrics.digit_advance,
+        );
+        // The scroll bar was dragged or its track clicked since the last frame.
+        if self.scrollbar_moved.replace(false) && self.apply_user_scroll(row_height, cx) {
+            // The toolbar observes this view; tell it after this frame.
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
+        let focused = self.focus_handle.contains_focused(window, cx);
+        let list = self.render_list(line_count, metrics, gutter, focused, cx);
+
+        self.container(cx).child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .relative()
+                .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                    if this.h_scroll.handle_scroll(event, row_height) {
+                        cx.notify();
+                    }
+                    // The list has already moved by a vertical wheel or
+                    // trackpad scroll (it handles the event first).
+                    let delta = event.delta.pixel_delta(row_height);
+                    if delta.y.abs() > delta.x.abs() && this.apply_user_scroll(row_height, cx) {
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .left(gutter)
+                        .child(self.h_scroll.measure()),
+                )
+                .child(list)
+                .child(Scrollbar::vertical(&UserScrollbar {
+                    list: self.scroll_handle.clone(),
+                    moved: Rc::clone(&self.scrollbar_moved),
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .left(gutter)
+                        .h(px(12.0))
+                        .child(Scrollbar::horizontal(&self.h_scroll)),
+                )
+                .children(self.empty_message(cx))
+                .children(self.resume_control(line_count, cx))
+                .children(focus_outline(focused, cx)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn following_targets_the_last_line_on_open_and_after_appends() {
+        assert_eq!(follow_target(true, 0), None);
+        assert_eq!(follow_target(true, 1), Some(0));
+        assert_eq!(follow_target(true, 100), Some(99));
+        assert_eq!(follow_target(true, 103), Some(102));
+        assert_eq!(follow_target(false, 103), None);
+    }
+
+    #[rstest::rstest]
+    #[case::at_the_end(px(500.0), px(500.0), true)]
+    #[case::within_half_a_row(px(493.0), px(500.0), true)]
+    #[case::a_row_up(px(484.0), px(500.0), false)]
+    #[case::at_the_top(px(0.0), px(500.0), false)]
+    #[case::too_short_to_scroll(px(0.0), px(0.0), true)]
+    fn the_end_is_shown_within_half_a_row(
+        #[case] scrolled: Pixels,
+        #[case] max_scroll: Pixels,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(shows_end(scrolled, max_scroll, px(8.0)), expected);
+    }
+
+    #[rstest::rstest]
+    #[case::scrolling_up_stops_following(true, false, false, FollowChange::Stop)]
+    #[case::scrolling_at_the_end_keeps_following(true, false, true, FollowChange::Keep)]
+    #[case::back_at_the_end_resumes(false, true, true, FollowChange::Resume)]
+    #[case::still_away_stays_stopped(false, true, false, FollowChange::Keep)]
+    #[case::turned_off_by_hand_stays_off(false, false, true, FollowChange::Keep)]
+    fn user_scrolls_stop_and_resume_following(
+        #[case] following: bool,
+        #[case] stopped_by_scroll: bool,
+        #[case] at_end: bool,
+        #[case] expected: FollowChange,
+    ) {
+        assert_eq!(
+            follow_after_user_scroll(following, stopped_by_scroll, at_end),
+            expected
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::bottom_follows(Jump::Bottom, true)]
+    #[case::top_stops_following(Jump::Top, false)]
+    fn jumps_set_following(#[case] jump: Jump, #[case] expected: bool) {
+        assert_eq!(follows_after_jump(jump), expected);
+    }
+
+    #[test]
+    fn counts_lines_added_since_following_stopped() {
+        assert_eq!(unseen_lines(None, 50), 0);
+        assert_eq!(unseen_lines(Some(40), 40), 0);
+        assert_eq!(unseen_lines(Some(40), 77), 37);
+        assert_eq!(unseen_lines(Some(40), 10), 0);
+    }
+
+    #[test]
+    fn unseen_lines_start_after_the_first_index() {
+        assert_eq!(paused_baseline(0, 1_240, false), 1_240);
+        assert_eq!(paused_baseline(1_240, 1_277, true), 1_240);
+        assert_eq!(paused_baseline(1_240, 10, true), 10);
+    }
+
+    #[test]
+    fn the_gutter_is_sized_from_the_file_while_indexing() {
+        assert_eq!(gutter_line_estimate(40, true, Some(400_000_000)), 5_000_000);
+        assert_eq!(gutter_line_estimate(40, false, Some(400_000_000)), 40);
+        assert_eq!(gutter_line_estimate(4_000_000, true, Some(800)), 4_000_000);
+        assert_eq!(gutter_line_estimate(0, true, None), 0);
+    }
+}

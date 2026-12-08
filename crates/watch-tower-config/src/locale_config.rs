@@ -32,6 +32,9 @@ pub struct LocaleConfig {
     /// or a locale such as `de-CH`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number_format: Option<String>,
+    /// Whether line numbers use digit grouping, such as `1,234`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub group_line_numbers: bool,
 }
 
 impl LocaleConfig {
@@ -71,8 +74,9 @@ mod tests {
         let system: LocaleConfig = toml::from_str("number_format = \"system\"").unwrap();
         assert_eq!(system.number_format(), NumberFormat::System);
 
-        let config: LocaleConfig = toml::from_str("number_format = \"de-CH\"").unwrap();
+        let config: LocaleConfig = toml::from_str("number_format = \"de-CH\"\ngroup_line_numbers = true").unwrap();
         assert_eq!(config.number_format(), NumberFormat::Locale("de-CH"));
+        assert!(config.group_line_numbers);
         assert_eq!(
             toml::from_str::<LocaleConfig>(&toml::to_string(&config).unwrap()).unwrap(),
             config

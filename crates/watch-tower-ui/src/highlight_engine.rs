@@ -16,9 +16,15 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Colors for drawn text: WCAG contrast and adjusting text to stay readable.
+//! Highlighting: applying highlight rules to log lines, and the color math
+//! that keeps drawn text readable.
 //!
-//! The math comes from three published sources:
+//! [`recompile_highlight_rules`] turns the configured rules into
+//! [`CompiledHighlightRule`]s, and [`resolve_row_style`] finds the first rule
+//! that matches a line and returns its [`RowStyle`]. Rule colors are resolved
+//! in [`crate::rule_color`].
+//!
+//! The color math comes from three published sources:
 //!
 //! - Contrast: WCAG 2.2 [contrast ratio] and [relative luminance].
 //! - sRGB encoding: the IEC 61966-2-1 transfer function, as written in
@@ -31,7 +37,13 @@
 //! [sample conversion code]: https://www.w3.org/TR/css-color-4/#color-conversion-code
 //! [Oklab]: https://bottosson.github.io/posts/oklab/
 
+use crate::rule_color::{HighlightPalette, RuleColor, parse_rule_color};
 use gpui_kit::{Hsla, Rgba};
+use regex::{Regex, RegexBuilder};
+use snafu::{ResultExt as _, Snafu};
+use std::ops::Range;
+use tracing::{debug, trace, warn};
+use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions};
 
 /// Minimum contrast ratio for highlighted text, the WCAG AA level for normal
 /// text ([Success Criterion 1.4.3]).
@@ -108,6 +120,8 @@ const MIN_CHROMA: f32 = 0.001;
 /// on them is darkened. Black and white text have equal contrast on a
 /// background of luminance `sqrt(1.05 * 0.05) - 0.05`, about 0.179.
 const LIGHT_BACKGROUND_LUMINANCE: f32 = 0.18;
+/// Relative luminance above which a surface counts as light for tinting.
+const LIGHT_SURFACE_LUMINANCE: f32 = 0.4;
 /// OKLCH lightness change per step when searching for a readable color.
 const LIGHTNESS_STEP: f32 = 0.01;
 /// Most lightness steps to try; with `LIGHTNESS_STEP` this spans 0..=1.
@@ -123,6 +137,15 @@ fn relative_luminance(color: Hsla) -> f32 {
         linear(rgb.b),
         LUMINANCE_RED.mul_add(linear(rgb.r), LUMINANCE_GREEN * linear(rgb.g)),
     )
+}
+
+/// Whether `background` is light, so a tint over it should be darker.
+#[must_use]
+pub fn is_light(background: Hsla) -> bool {
+    relative_luminance(Hsla {
+        a: 1.0,
+        ..background
+    }) > LIGHT_SURFACE_LUMINANCE
 }
 
 /// Returns the WCAG contrast ratio between two opaque colors.
@@ -235,10 +258,395 @@ pub fn ensure_contrast(foreground: Hsla, background: Hsla, min_ratio: f32) -> Hs
     candidate
 }
 
+/// The most matches of one rule styled in a line, so a pattern that matches
+/// every character of a long line can't slow drawing down.
+const MAX_TOKENS_PER_LINE: usize = 256;
+
+/// How a highlight rule styles a row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RowStyle {
+    /// Color of the row's text.
+    pub foreground: Option<Hsla>,
+    /// Tint behind the row.
+    pub background: Option<Hsla>,
+    /// Solid color of the level stripe at the row's left edge.
+    pub stripe: Option<Hsla>,
+    /// Whether the matched text is bold.
+    pub bold: bool,
+    /// Byte ranges of the text the rule matched.
+    pub tokens: Vec<Range<usize>>,
+    /// Style only the matched text: `foreground` and `background` apply to
+    /// the tokens, and the row gets no tint, stripe or text color.
+    pub matched_only: bool,
+}
+
+/// Why a highlight rule's pattern can't be used.
+#[derive(Debug, Snafu)]
+#[snafu(display("invalid highlight rule pattern: {}", short_message(source)))]
+pub struct PatternError {
+    source: regex::Error,
+}
+
+impl PatternError {
+    /// What is wrong with the pattern, in one line, as the regex crate puts it.
+    #[must_use]
+    pub fn message(&self) -> String {
+        short_message(&self.source)
+    }
+}
+
+/// The `error: ` line of a regex error, which also shows the pattern with a
+/// caret under the problem; or the whole message when it has no such line.
+fn short_message(err: &regex::Error) -> String {
+    let raw = err.to_string();
+    raw.lines()
+        .find_map(|line| line.trim().strip_prefix("error: "))
+        .map_or_else(
+            || raw.lines().last().unwrap_or_default().trim().to_owned(),
+            str::to_owned,
+        )
+}
+
+/// Compiles `pattern` as `options` say: plain text is matched literally, and
+/// letter case is ignored unless the options make it significant.
+///
+/// # Errors
+/// Returns [`PatternError`] if `pattern` isn't a valid regular expression.
+pub fn build_regex(options: MatchOptions, pattern: &str) -> Result<Regex, PatternError> {
+    let pattern = if options.is_regex {
+        std::borrow::Cow::Borrowed(pattern)
+    } else {
+        std::borrow::Cow::Owned(regex::escape(pattern))
+    };
+    RegexBuilder::new(&pattern)
+        .case_insensitive(!options.case_sensitive)
+        .build()
+        .context(PatternSnafu)
+}
+
+/// A highlight rule ready to apply: its settings, its compiled pattern and
+/// its parsed colors.
+#[derive(Debug, Clone)]
+pub struct CompiledHighlightRule {
+    pub config: HighlightRuleConfig,
+    /// `None` when the rule is off or its pattern is empty: it matches nothing.
+    regex: Option<Regex>,
+    foreground: Option<RuleColor>,
+    background: Option<RuleColor>,
+}
+
+impl CompiledHighlightRule {
+    /// Compiles a rule's pattern and parses its colors. A color that can't be
+    /// parsed is left out.
+    ///
+    /// # Errors
+    /// Returns [`PatternError`] if the pattern isn't a valid regular expression.
+    pub fn compile(config: HighlightRuleConfig) -> Result<Self, PatternError> {
+        trace!(
+            rule = %config.name,
+            pattern = %config.pattern,
+            is_regex = config.match_options.is_regex,
+            "Compiling highlight rule"
+        );
+        let regex = if config.enabled && !config.pattern.is_empty() {
+            Some(build_regex(config.match_options, &config.pattern)?)
+        } else {
+            None
+        };
+        let foreground = config.foreground.as_deref().and_then(parse_rule_color);
+        let background = config.background.as_deref().and_then(parse_rule_color);
+        Ok(Self {
+            config,
+            regex,
+            foreground,
+            background,
+        })
+    }
+
+    /// Whether the rule matches somewhere in `line`.
+    #[must_use]
+    pub fn matches(&self, line: &str) -> bool {
+        self.regex
+            .as_ref()
+            .is_some_and(|regex| regex.is_match(line))
+    }
+
+    /// Byte ranges of `line` the rule's pattern matches, without empty
+    /// matches, and at most [`MAX_TOKENS_PER_LINE`] of them.
+    #[must_use]
+    pub fn match_ranges(&self, line: &str) -> Vec<Range<usize>> {
+        self.regex.as_ref().map_or_else(Vec::new, |regex| {
+            regex
+                .find_iter(line)
+                .filter(|found| !found.is_empty())
+                .take(MAX_TOKENS_PER_LINE)
+                .map(|found| found.range())
+                .collect()
+        })
+    }
+
+    /// The rule's style in `palette`, without the matched ranges.
+    #[must_use]
+    pub fn row_style(&self, palette: &HighlightPalette) -> RowStyle {
+        let mut style = palette.row_style(self.foreground, self.background, self.config.bold);
+        if self.config.scope == HighlightScope::Match {
+            style.matched_only = true;
+            style.stripe = None;
+        }
+        style
+    }
+}
+
+/// Compiles `rules`, reusing a rule from `previous` whose settings are
+/// unchanged, so editing one rule recompiles only that rule. Rules with an
+/// invalid pattern are left out.
+#[must_use]
+pub fn recompile_highlight_rules(
+    previous: &[CompiledHighlightRule],
+    rules: &[HighlightRuleConfig],
+) -> Vec<CompiledHighlightRule> {
+    let mut compiled_count = 0_usize;
+    let compiled: Vec<CompiledHighlightRule> = rules
+        .iter()
+        .filter_map(|rule| {
+            if let Some(unchanged) = previous.iter().find(|compiled| compiled.config == *rule) {
+                return Some(unchanged.clone());
+            }
+            compiled_count += 1;
+            CompiledHighlightRule::compile(rule.clone())
+                .inspect_err(|err| warn!(rule = %rule.name, error = %err, "Ignoring a highlight rule"))
+                .ok()
+        })
+        .collect();
+    debug!(
+        total = compiled.len(),
+        compiled = compiled_count,
+        "Highlight rules compiled"
+    );
+    compiled
+}
+
+/// The style of the first rule that matches `line`, with the ranges it
+/// matched; the default style when no rule matches.
+#[must_use]
+pub fn resolve_row_style(line: &str, rules: &[CompiledHighlightRule], palette: &HighlightPalette) -> RowStyle {
+    rules
+        .iter()
+        .find(|rule| rule.matches(line))
+        .map_or_else(RowStyle::default, |rule| RowStyle {
+            tokens: rule.match_ranges(line),
+            ..rule.row_style(palette)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    use crate::rule_color::ThemeColorToken;
+    use crate::theme::level_colors::LevelColors;
+    use watch_tower_config::default_highlight_rules;
+
+    /// Catppuccin Latte-like light palette with a pale warning color.
+    fn light_palette() -> HighlightPalette {
+        HighlightPalette {
+            is_light: true,
+            background: hex("#E5E9EF"),
+            foreground: hex("#4C4F69"),
+            danger: hex("#F38BA8"),
+            warning: hex("#F9E2AF"),
+            info: hex("#89B4FA"),
+            success: hex("#A6E3A1"),
+            primary: hex("#7287FD"),
+            muted: hex("#9A9DB2"),
+            levels: LevelColors::default(),
+        }
+    }
+
+    fn rule(pattern: &str, match_options: MatchOptions) -> HighlightRuleConfig {
+        HighlightRuleConfig {
+            id: "rule-1".to_owned(),
+            name: "Rule".to_owned(),
+            name_key: None,
+            pattern: pattern.to_owned(),
+            match_options,
+            enabled: true,
+            foreground: Some("#FF0000".to_owned()),
+            background: None,
+            bold: false,
+            scope: HighlightScope::Row,
+        }
+    }
+
+    fn enabled_default_rules() -> Vec<HighlightRuleConfig> {
+        default_highlight_rules()
+            .into_iter()
+            .map(|rule| HighlightRuleConfig {
+                enabled: true,
+                ..rule
+            })
+            .collect()
+    }
+
+    const LITERAL: MatchOptions = MatchOptions {
+        is_regex: false,
+        case_sensitive: true,
+    };
+    const REGEX: MatchOptions = MatchOptions {
+        is_regex: true,
+        case_sensitive: false,
+    };
+
+    #[test]
+    fn a_rule_can_style_only_its_matched_text() {
+        let palette = light_palette();
+        let mut rule = enabled_default_rules().remove(0);
+        let row = CompiledHighlightRule::compile(rule.clone())
+            .unwrap()
+            .row_style(&palette);
+        assert!(!row.matched_only);
+        assert!(row.stripe.is_some());
+        rule.scope = HighlightScope::Match;
+        let compiled = CompiledHighlightRule::compile(rule).unwrap();
+        let matched = compiled.row_style(&palette);
+        assert!(matched.matched_only);
+        assert!(matched.stripe.is_none());
+        // The colors are kept, to be drawn on the matched text only.
+        assert_eq!(matched.foreground, row.foreground);
+        assert_eq!(matched.background, row.background);
+        let style = resolve_row_style("x ERROR y", std::slice::from_ref(&compiled), &palette);
+        assert_eq!(style.tokens, vec![2..7]);
+        assert!(style.matched_only);
+    }
+
+    #[test]
+    fn highlighted_text_meets_minimum_contrast_on_light_themes() {
+        let palette = light_palette();
+        for rule in default_highlight_rules() {
+            let compiled = CompiledHighlightRule::compile(rule).unwrap();
+            let style = compiled.row_style(&palette);
+            let row_bg = palette.background.blend(style.background.unwrap());
+            let ratio = contrast_ratio(style.foreground.unwrap(), row_bg);
+            assert!(
+                ratio >= MIN_TEXT_CONTRAST,
+                "{} has contrast {ratio}",
+                compiled.config.name
+            );
+        }
+    }
+
+    #[test]
+    fn default_rules_ship_off() {
+        let palette = light_palette();
+        let compiled = recompile_highlight_rules(&[], &default_highlight_rules());
+        assert_eq!(compiled.len(), 2);
+        let style = resolve_row_style("2026-12-01 ERROR failed to open", &compiled, &palette);
+        assert_eq!(style, RowStyle::default());
+    }
+
+    #[test]
+    fn resolves_default_error_and_warn_rules() {
+        let palette = light_palette();
+        let compiled = recompile_highlight_rules(&[], &enabled_default_rules());
+        let err_style = resolve_row_style("2026-12-01 ERROR failed to open", &compiled, &palette);
+        assert!(!err_style.bold);
+        assert!(err_style.foreground.is_some());
+        assert!(err_style.stripe.is_some());
+        assert_eq!(err_style.tokens, vec![11..16]);
+
+        let warn_style = resolve_row_style("2026-12-01 warn: slow response", &compiled, &palette);
+        assert!(!warn_style.bold);
+        assert!(warn_style.foreground.is_some());
+
+        let info_style = resolve_row_style("2026-12-01 INFO healthy", &compiled, &palette);
+        assert_eq!(info_style, RowStyle::default());
+    }
+
+    #[test]
+    fn the_first_matching_rule_wins() {
+        let palette = light_palette();
+        let mut second = rule("failed", REGEX);
+        second.id = "rule-2".to_owned();
+        second.bold = true;
+        let rules = recompile_highlight_rules(&[], &[rule("ERROR", LITERAL), second]);
+        assert!(!resolve_row_style("ERROR failed", &rules, &palette).bold);
+        assert!(resolve_row_style("it failed", &rules, &palette).bold);
+    }
+
+    #[test]
+    fn literal_rule_treats_regex_metacharacters_as_text() {
+        let compiled = CompiledHighlightRule::compile(rule("[ERROR]", LITERAL)).expect("compile literal");
+        assert!(compiled.matches("line with [ERROR] tag"));
+        assert!(!compiled.matches("line with E only"));
+        assert!(!compiled.matches("line with [error] tag"), "case matters");
+    }
+
+    #[rstest]
+    #[case::disabled(false, "ERROR")]
+    #[case::empty(true, "")]
+    fn rules_that_are_off_or_empty_match_nothing(#[case] enabled: bool, #[case] pattern: &str) {
+        let compiled = CompiledHighlightRule::compile(HighlightRuleConfig {
+            enabled,
+            ..rule(pattern, LITERAL)
+        })
+        .unwrap();
+        assert!(!compiled.matches("ERROR"));
+        assert_eq!(compiled.match_ranges("ERROR"), Vec::<Range<usize>>::new());
+    }
+
+    #[test]
+    fn empty_matches_are_skipped_and_matches_are_capped() {
+        let compiled = CompiledHighlightRule::compile(rule("x*", REGEX)).unwrap();
+        assert_eq!(compiled.match_ranges("ab xx c"), vec![3..5]);
+        let compiled = CompiledHighlightRule::compile(rule(".", REGEX)).unwrap();
+        assert_eq!(
+            compiled.match_ranges(&"a".repeat(1000)).len(),
+            MAX_TOKENS_PER_LINE
+        );
+    }
+
+    #[test]
+    fn invalid_patterns_are_reported_and_left_out() {
+        let err = CompiledHighlightRule::compile(rule("level=(ERROR", REGEX)).unwrap_err();
+        assert!(
+            err.message().contains("unclosed group"),
+            "{}",
+            err.message()
+        );
+        assert!(!err.message().contains('\n'));
+        let rules = recompile_highlight_rules(&[], &[rule("level=(ERROR", REGEX), rule("(ERROR", LITERAL)]);
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].matches("x (ERROR y"));
+    }
+
+    #[test]
+    fn unchanged_rules_are_reused() {
+        let first = recompile_highlight_rules(&[], &enabled_default_rules());
+        let mut edited = enabled_default_rules();
+        edited[1].pattern = "NOTICE".to_owned();
+        let second = recompile_highlight_rules(&first, &edited);
+        assert_eq!(second.len(), 2);
+        assert_eq!(second[0].config, first[0].config);
+        assert!(second[1].matches("a NOTICE"));
+        assert!(!second[1].matches("a WARN"));
+    }
+
+    #[test]
+    fn rule_colors_are_parsed_once() {
+        let mut config = rule("ERROR", LITERAL);
+        config.foreground = Some("theme:danger".to_owned());
+        config.background = Some("not a color".to_owned());
+        let compiled = CompiledHighlightRule::compile(config).unwrap();
+        assert_eq!(
+            compiled.foreground,
+            Some(RuleColor::Theme {
+                token: ThemeColorToken::Danger,
+                percent: 100
+            })
+        );
+        assert_eq!(compiled.background, None);
+    }
 
     fn hex(raw: &str) -> Hsla {
         let value = u32::from_str_radix(raw.trim_start_matches('#'), 16).unwrap();

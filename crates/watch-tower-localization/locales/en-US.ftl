@@ -40,3 +40,285 @@ empty-title = Open a log to start tailing
 empty-description = Open a log or text file to follow live updates and search it.
 empty-recent = Recent files
 empty-drop-hint = or drop one or more files anywhere in this window
+follow-tail = Follow tail
+follow-tail-tooltip = Follow tail: scroll the log to new lines as they arrive
+follow-resume = { $count ->
+    [0] Resume following
+    [one] { $count } new line · Resume
+   *[other] { $count } new lines · Resume
+}
+monitoring-pause = Pause
+monitoring-resume = Resume
+monitoring-pause-tooltip = Pause: stop reading new lines from the file
+monitoring-resume-tooltip = Resume: read the lines added while paused, and keep reading new ones
+jump-bottom = Bottom
+jump-bottom-tooltip = Jump to the bottom and follow new lines
+file-read-error = Can't read { $name }: { $error }
+file-read-error-retry-hint = { -product-name } will read it again when it changes.
+file-read-retry = Retry
+file-not-regular = not a regular file
+file-error-permission = permission denied
+file-error-not-found = file not found. It will open when it's created
+file-empty-title = { $name } is empty
+file-empty-detail = New lines will appear here as they are written.
+file-unreadable-title = Nothing to show from { $name }
+file-unreadable-detail = Its lines will appear here once it can be read.
+truncated = ... [truncated]
+copy-too-large-title = Selection too large to copy
+copy-too-large = The selected lines add up to more than { $megabytes } MB. Select fewer lines and copy again.
+copy-failed-title = Couldn't copy
+copy-failed = The selected lines couldn't be read from the file.
+
+# Menus
+menu-settings = Settings...
+menu-edit = Edit
+menu-copy = Copy
+menu-select-all = Select All
+menu-view = View
+menu-toggle-tailing = Toggle Follow Tail
+menu-go = Go
+menu-jump-top = Jump to Top
+menu-jump-bottom = Jump to Bottom
+menu-zoom-in = Bigger Text
+menu-zoom-out = Smaller Text
+menu-reset-zoom = Actual Size
+
+# Settings window
+settings-title = { -product-name } Settings
+settings-search = Search settings
+done = Done
+settings-auto-save = Changes are saved automatically
+
+# Appearance page
+settings-appearance = Appearance
+settings-theme = Theme
+settings-color-theme = Color theme
+settings-color-theme-description = Used for both Light and Dark mode
+settings-theme-override = Override system appearance
+settings-theme-override-description = Use one theme regardless of the system appearance.
+settings-light-theme = Light appearance theme
+settings-light-theme-description = Used when macOS is in Light mode
+settings-dark-theme = Dark appearance theme
+settings-dark-theme-description = Used when macOS is in Dark mode
+theme-dark = Dark
+theme-light = Light
+theme-option = { $name } ({ $mode })
+settings-log-text = Log text
+settings-content-font = Font
+settings-content-font-description = Any installed font family; leave empty for { $fallback }
+settings-content-font-missing = “{ $font }” isn’t installed, so { $fallback } is used
+settings-content-font-size = Text size
+settings-content-font-size-description = Also in the View menu: Bigger Text and Smaller Text
+settings-font-size-value = { $size } px
+settings-row-density = Line spacing
+settings-row-density-description = Height of each log line
+settings-row-density-compact = Compact
+settings-row-density-normal = Normal
+settings-row-density-relaxed = Relaxed
+settings-tab-width = Tab width
+settings-tab-width-description = Columns between tab stops
+settings-tab-width-value = { $count } columns
+settings-ansi = ANSI colors
+settings-ansi-description = Color codes that programs write into logs
+settings-ansi-render = Show colors
+settings-ansi-strip = Remove codes
+settings-show-whitespace = Show tabs
+settings-show-whitespace-description = Mark tab characters with an arrow
+settings-preview = Preview
+
+# Tailing page
+settings-tailing = Tailing
+settings-defaults = Defaults
+settings-follow-tail = Follow tail when opening a file
+settings-follow-tail-description = New tabs scroll to new lines as the file grows
+
+# Language page
+settings-language-region = Language & region
+settings-language = Language
+settings-locale = Display language
+settings-locale-description = The language of menus, settings and messages. Now showing { $language }.
+settings-locale-system = System default
+settings-numbers = Numbers
+settings-number-format = Number format
+settings-number-format-description = Used for line and match counts. Example: { $example }
+settings-number-format-language = Match display language
+settings-number-format-system = System region ({ $region })
+settings-unknown = unknown
+settings-group-line-numbers = Group digits in line numbers
+settings-group-line-numbers-description = Show 1,234,567 instead of 1234567 in the line number gutter.
+
+# Highlighting page
+settings-highlighting = Highlighting
+settings-highlight-rules = Global row highlight rules
+settings-highlight-description = The first rule that matches a row styles it, in every open tab.
+settings-add-rule = Add rule
+settings-new-rule-name = Rule { $number }
+settings-new-rule-pattern = PATTERN
+settings-rule-name = Rule name
+settings-rule-pattern = Pattern
+settings-rule-foreground = Text color
+settings-rule-background = Background color
+settings-rule-color-invalid = Use #RRGGBB or #RRGGBBAA.
+settings-rule-pattern-invalid = Invalid pattern: { $message }
+settings-toggle-regex = Toggle regex
+settings-toggle-case = Toggle case sensitivity
+settings-toggle-bold = Toggle bold
+toggle-regex-label = .*
+toggle-bold-label = B
+settings-move-up = Move Up
+settings-move-down = Move Down
+delete = Delete
+settings-rule-details = Colors and style
+settings-rule-more = More actions
+settings-rule-deleted = Deleted “{ $name }”
+settings-rule-undo = Undo
+settings-rule-color-none = None
+settings-rule-color-custom = Custom…
+settings-rule-opacity = Opacity
+settings-rule-style = Style
+settings-rule-style-row = Whole row
+settings-rule-style-match = Matched text only
+settings-color-danger = Danger
+settings-color-warning = Warning
+settings-color-info = Info
+settings-color-success = Success
+settings-color-primary = Primary
+settings-color-muted = Muted
+default-errors = Errors
+default-warnings = Warnings
+
+# Diagnostics page
+settings-diagnostics = Diagnostics
+settings-logging = Logging
+settings-log-level = Log level
+settings-log-level-description = Minimum severity recorded by the application logger
+settings-log-format = Log format
+settings-log-format-description = Format used for diagnostic entries
+settings-log-rotation = Log rotation
+settings-log-rotation-description = How often the log file is rotated
+settings-log-retention = Retained log files
+settings-log-retention-description = Maximum number of rotated log files
+settings-log-spans = Span events
+settings-log-spans-description = Extra detail about internal operations, for troubleshooting
+settings-logging-failed = Couldn’t apply the logging settings: { $error }
+settings-log-level-off = Off
+settings-log-level-trace = Trace
+settings-log-level-debug = Debug
+settings-log-level-info = Info
+settings-log-level-warn = Warning
+settings-log-level-error = Error
+settings-log-format-compact = Compact
+settings-log-format-pretty = Pretty
+settings-log-format-json = JSON
+settings-log-rotation-hourly = Hourly
+settings-log-rotation-daily = Daily
+settings-log-spans-new = New
+settings-log-spans-enter = Enter
+settings-log-spans-exit = Exit
+settings-log-spans-close = Close
+settings-count = { $count }
+settings-advanced = Advanced
+settings-advanced-description = Only needed when reporting a problem
+
+# Keyboard shortcuts page
+settings-shortcuts = Keyboard shortcuts
+settings-shortcut-display = Shortcut display
+settings-shortcut-display-description = How keys are written on this page
+settings-shortcut-display-symbols = Symbols (⇧⌘F)
+settings-shortcut-display-text = Text (Shift+Cmd+F)
+shortcuts-intro = Click a shortcut and press the new keys. Changes apply immediately.
+shortcuts-reset-all = Reset all to defaults
+shortcuts-reset-all-done = Keyboard shortcuts were reset to their defaults.
+shortcuts-reset = Reset to default
+shortcuts-add = Add another shortcut
+shortcuts-remove = Remove { $keys }
+shortcuts-none = None
+shortcuts-recording = Press keys…
+shortcuts-recording-hint = Press the new keys, or Esc to cancel.
+shortcuts-blocked-needs-modifier = Add Ctrl, Alt or { $primary }, so the key can still be typed in text fields.
+shortcuts-blocked-system = { $keys } is reserved by the operating system.
+shortcuts-blocked-fixed = { $keys } is used by { $name }, which can't be changed.
+shortcuts-conflict = { $keys } is already used by { $name }.
+shortcuts-use-here = Use here
+shortcuts-warn-text-fields = Doesn't work while typing in a text field.
+shortcuts-warn-types-character = In text fields, Option with this key types a special character instead.
+shortcuts-warn-system = Your desktop may use { $keys }, so it might not reach { -product-name }.
+shortcuts-invalid-config = The configuration file has an unusable value ({ $values }), so the default is used.
+shortcuts-fixed = Standard shortcut; it can't be changed
+shortcuts-customized = Changed
+
+# Keyboard shortcut groups
+shortcuts-group-app = App & window
+shortcuts-group-log = Log
+shortcuts-group-rows = Rows
+shortcuts-group-rows-description = Moving through the rows of the log.
+shortcuts-group-tabs = Tabs
+shortcuts-group-text-size = Text size
+shortcuts-group-system = Standard shortcuts
+shortcuts-group-system-description = These follow the operating system's conventions and can't be changed.
+
+# Keyboard shortcut names
+shortcut-file-open = Open File
+shortcut-app-settings = Open Settings
+shortcut-app-quit = Quit
+shortcut-tabs-close = Close Tab
+shortcut-edit-copy = Copy
+shortcut-edit-select-all = Select All
+shortcut-settings-close = Close Settings
+shortcut-follow-toggle = Toggle Follow Tail
+shortcut-follow-toggle-in-log = Toggle Follow Tail in the Log
+shortcut-log-jump-top = Jump to Top
+shortcut-log-jump-bottom = Jump to Bottom
+shortcut-rows-previous = Previous Row
+shortcut-rows-next = Next Row
+shortcut-rows-page-up = Page Up
+shortcut-rows-page-down = Page Down
+shortcut-rows-first = First Row
+shortcut-rows-last = Last Row
+shortcut-rows-extend-up = Extend Selection Up
+shortcut-rows-extend-down = Extend Selection Down
+shortcut-rows-extend-page-up = Extend Selection a Page Up
+shortcut-rows-extend-page-down = Extend Selection a Page Down
+shortcut-tabs-next = Next Tab
+shortcut-tabs-previous = Previous Tab
+shortcut-tabs-go-to-1 = Go to Tab 1
+shortcut-tabs-go-to-2 = Go to Tab 2
+shortcut-tabs-go-to-3 = Go to Tab 3
+shortcut-tabs-go-to-4 = Go to Tab 4
+shortcut-tabs-go-to-5 = Go to Tab 5
+shortcut-tabs-go-to-6 = Go to Tab 6
+shortcut-tabs-go-to-7 = Go to Tab 7
+shortcut-tabs-go-to-8 = Go to Tab 8
+shortcut-tabs-go-to-last = Go to Last Tab
+shortcut-view-zoom-in = Larger Text
+shortcut-view-zoom-out = Smaller Text
+shortcut-view-reset-zoom = Default Text Size
+
+# Status bar
+status-lines = { $count ->
+    [one] { $count } line
+   *[other] { $count } lines
+}
+status-indexing = Indexing…
+status-indexing-size = Indexing { $size }…
+status-size-bytes = { $size } B
+status-size-kb = { $size } KB
+status-size-mb = { $size } MB
+status-size-gb = { $size } GB
+status-updated-now = updated just now
+status-updated-seconds = updated { $count } s ago
+status-updated-minutes = updated { $count } min ago
+status-updated-hours = updated { $count } h ago
+status-updated-days = updated { $count ->
+        [one] { $count } day
+       *[other] { $count } days
+    } ago
+
+follow-resume-tooltip = Jump to the newest lines and follow the tail again
+
+## Opening files
+
+menu-open = Open...
+file-dialog-prompt = Select file(s) to tail
+empty-open-file = Open File...
+empty-settings = Settings

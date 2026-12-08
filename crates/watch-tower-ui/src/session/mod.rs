@@ -16,7 +16,16 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! A file session: its panel and the tab strip.
+//! A file session: the file buffer that follows the file, its panel and the
+//! log view, how rows, the gutter and the selection are drawn, and the tab
+//! strip.
 
+mod clipboard;
+mod file_buffer;
 pub mod file_session_panel;
+pub mod line_gutter;
+mod line_render;
+mod log_output_view;
+pub mod log_row;
+mod row_selection;
 pub mod tab_bar;

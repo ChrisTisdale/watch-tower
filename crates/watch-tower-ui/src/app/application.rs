@@ -17,9 +17,10 @@
  */
 
 use crate::app::empty_state::EmptyStateView;
+use crate::app::status_bar::{render_status_bar, updated_label};
 use crate::commands::actions::{
     ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6, ActivateTab7,
-    ActivateTab8, CloseActiveTab, NextTab, OpenRecentFile, PreviousTab,
+    ActivateTab8, CloseActiveTab, NextTab, OpenFile, OpenRecentFile, PreviousTab,
 };
 use crate::controls::{display_file_name, display_path};
 use crate::session::file_session_panel::FileSessionPanel;
@@ -37,14 +38,14 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, Selectable as _, Sizable as _, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Stateful, Styled as _, Subscription, Task,
-    Window, div,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Stateful, Styled as _,
+    Subscription, Task, WeakEntity, Window, div,
 };
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, error, info, trace, warn};
 use watch_tower_localization::{isolate, translate};
 
 /// How long the window must stay still after a move or resize before its
@@ -75,6 +76,10 @@ pub struct WatchTower {
     pending_geometry: Option<PendingGeometry>,
     /// Saves the window geometry shortly after the window stops moving.
     save_bounds_task: Option<Task<()>>,
+    /// The status bar's "updated … ago" text when it was last drawn.
+    status_age: Option<String>,
+    /// Redraws the status bar when its age text changes.
+    _status_ticker: Task<()>,
     _appearance_subscription: Subscription,
     _bounds_subscription: Subscription,
     _release_subscription: Subscription,
@@ -218,11 +223,34 @@ impl WatchTower {
             session_state: SessionState::load(),
             pending_geometry: None,
             save_bounds_task: None,
+            status_age: None,
+            _status_ticker: Self::start_status_ticker(cx),
             _appearance_subscription: appearance_subscription,
             _bounds_subscription: bounds_subscription,
             _release_subscription: release_subscription,
             _quit_subscription: quit_subscription,
         }
+    }
+
+    /// Checks once a second whether the status bar's age text changed.
+    fn start_status_ticker(cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let alive = this.update(cx, |this, cx| {
+                    let age = this
+                        .active_session()
+                        .and_then(|session| updated_label(session.read(cx).file_facts(cx).1));
+                    if age != this.status_age {
+                        this.status_age = age;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
     }
 
     /// Saves the window's size and position half a second after it last changed.
@@ -490,7 +518,7 @@ impl WatchTower {
     }
 
     /// The open tabs, or the empty state when no file is open.
-    fn render_content(&self, cx: &Context<Self>) -> AnyElement {
+    fn render_content(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         if !self.open_sessions.is_empty() {
             return self.dock_area.clone().into_any_element();
         }
@@ -511,7 +539,7 @@ impl WatchTower {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(EmptyStateView::render(&self.recent_files(), cx)),
+                    .child(EmptyStateView::render(&self.recent_files(), window, cx)),
             )
             .into_any_element()
     }
@@ -538,6 +566,9 @@ impl Render for WatchTower {
                     }
                 }
             }))
+            .on_action(cx.listener(|_this, _: &OpenFile, window, cx| {
+                open_file_dialog(cx.weak_entity(), window.window_handle(), cx);
+            }))
             .on_action(cx.listener(|this, _: &CloseActiveTab, window, cx| {
                 this.close_active_tab(window, cx);
             }))
@@ -550,19 +581,13 @@ impl Render for WatchTower {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.render_content(cx)),
+                    .child(self.render_content(window, cx)),
             )
-            .child(
-                h_flex()
-                    .h(STATUS_BAR_HEIGHT)
-                    .flex_shrink_0()
-                    .px_4()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(translate!("status-version", { "version" => env!("CARGO_PKG_VERSION") })),
-            )
+            .child(render_status_bar(
+                self.active_session().map(|session| session.read(cx)),
+                window,
+                cx,
+            ))
     }
 }
 
@@ -576,6 +601,38 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
             (std::fs::canonicalize(a), std::fs::canonicalize(b)),
             (Ok(a), Ok(b)) if a == b
         )
+}
+
+/// Asks for files to open, then opens them in natural order in `watch_tower`.
+fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindowHandle, cx: &App) {
+    info!("Asking for files to open");
+    let receiver = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: Some(translate!("file-dialog-prompt").into()),
+    });
+
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(mut paths))) = receiver.await else {
+            debug!("The file dialog was cancelled or returned no paths");
+            return;
+        };
+        paths.sort_by(|a, b| crate::natural_sort::natural_path_cmp(a, b));
+        info!(count = paths.len(), "Files chosen in the file dialog");
+        if let Err(err) = cx.update_window(window_handle, |_, window, cx| {
+            if let Err(err) = watch_tower.update(cx, |app, cx| {
+                for path in paths {
+                    app.open_file(path, window, cx);
+                }
+            }) {
+                error!(?err, "Couldn't open the chosen files");
+            }
+        }) {
+            error!(?err, "Couldn't reach the window to open the chosen files");
+        }
+    })
+    .detach();
 }
 
 #[cfg(test)]

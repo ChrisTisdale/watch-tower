@@ -20,8 +20,8 @@
 //!
 //! The dock's own skin keeps everything but the tab bar: this renderer wraps
 //! it and draws the tabs itself, with the macOS window buttons' inset, a
-//! drag region that moves the window, an overflow menu, and fades at a
-//! scrolled strip's ends.
+//! drag region that moves the window, a mark on background tabs that got
+//! new lines, an overflow menu, and fades at a scrolled strip's ends.
 
 use crate::commands::actions::CloseActiveTab;
 use crate::controls::middle_ellipsis;
@@ -193,12 +193,20 @@ struct SessionTabs {
     groups: Rc<RefCell<HashMap<NodeId, Rc<GroupState>>>>,
 }
 
+/// One tab, as drawn.
 struct TabView {
     ix: usize,
     label: String,
     parent: Option<String>,
     path: SharedString,
     active: bool,
+    /// Lines arrived since the tab was last shown.
+    unseen: bool,
+}
+
+/// The dot before the title of a background tab that got new lines.
+fn new_lines_mark(color: Hsla) -> Div {
+    div().size(px(6.0)).flex_shrink_0().rounded_full().bg(color)
 }
 
 /// One tab in the overflow list.
@@ -349,7 +357,7 @@ impl SessionTabs {
         Rc::clone(self.groups.borrow_mut().entry(node).or_default())
     }
 
-    fn tabs(group: &TabGroupContext, cx: &App) -> Vec<TabView> {
+    fn tabs(group: &TabGroupContext, cx: &mut App) -> Vec<TabView> {
         let active_ix = group.active_ix();
         let sessions: Vec<Option<Entity<FileSessionPanel>>> = group
             .panels()
@@ -370,15 +378,20 @@ impl SessionTabs {
             .enumerate()
             .map(|(ix, (session, (label, parent)))| {
                 let active = ix == active_ix;
-                let path = session.map_or_else(SharedString::default, |session| {
-                    display_path(session.read(cx).path()).into()
-                });
+                let (unseen, path) = session.map_or_else(
+                    || (false, SharedString::default()),
+                    |session| {
+                        let unseen = session.update(cx, |panel, cx| panel.track_unseen_lines(active, cx));
+                        (unseen, display_path(session.read(cx).path()).into())
+                    },
+                );
                 TabView {
                     ix,
                     label,
                     parent,
                     path,
                     active,
+                    unseen,
                 }
             })
             .collect()
@@ -475,6 +488,9 @@ impl SessionTabs {
             .when(tab.active, |tab_el| tab_el.bg(theme.tab_active))
             .when(!tab.active, |tab_el| {
                 tab_el.hover(|style| style.bg(theme.tab_active.opacity(0.5)))
+            })
+            .when(tab.unseen, |tab_el| {
+                tab_el.child(new_lines_mark(theme.primary))
             })
             .child(
                 div()

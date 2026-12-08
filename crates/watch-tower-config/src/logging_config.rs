@@ -29,14 +29,14 @@ use std::fmt::Display;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_log::{LogTracer, log};
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::{Layer, Registry};
+use tracing_subscriber::{Layer, Registry, reload};
 
 /// The accepted span event values, for error messages.
 const SPANS: &str = "none or new or enter or exit or close or all";
@@ -271,6 +271,10 @@ config_enum! {
 
 type LoggingLayer = Box<dyn Layer<Registry> + Send + Sync>;
 type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
+type ReloadHandle = reload::Handle<LoggingLayer, Registry>;
+
+/// The handle that swaps the installed logger's layer for new settings.
+static LOGGER: OnceLock<Mutex<ReloadHandle>> = OnceLock::new();
 
 #[derive(Clone)]
 struct DynamicWriter(SharedWriter);
@@ -338,8 +342,9 @@ impl LoggingConfig {
     /// `app_directories`.
     ///
     /// If the log file can't be opened (or `app_directories` is `None`), the
-    /// logger is still installed with a writer that discards everything, and
-    /// the error is returned.
+    /// logger is still installed with a writer that discards everything, so
+    /// [`Self::reconfigure`] can apply later settings, and the error is
+    /// returned.
     ///
     /// # Errors
     /// Returns [`LoggingError`] if the global logger can't be installed, or the
@@ -356,12 +361,34 @@ impl LoggingConfig {
             }
         };
         let layer = self.build_layer(DynamicWriter(Arc::new(Mutex::new(writer))));
+        let (layer, handle) = reload::Layer::new(layer);
         subscriber::set_global_default(Registry::default().with(layer)).context(SetGlobalDefaultSnafu)?;
+        LOGGER
+            .set(Mutex::new(handle))
+            .map_err(|_| LoggingError::AlreadyInitialized)?;
         LogTracer::builder()
             .with_max_level(log::LevelFilter::Trace)
             .init()
             .context(SetLoggerSnafu)?;
         writer_error.map_or(Ok(()), Err)
+    }
+
+    /// Applies these settings to the running logger, without saving them.
+    /// On failure the previous logger stays active.
+    ///
+    /// # Errors
+    /// Returns [`LoggingError`] if logging isn't set up yet, the log file
+    /// can't be opened, or the logger can't be swapped.
+    pub fn reconfigure(&self, app_directories: &AppDirectories) -> Result<(), LoggingError> {
+        let logger = LOGGER.get().ok_or(LoggingError::NotInitialized)?;
+        let logger = logger.lock().map_err(|_| LoggingError::ReloadFailed)?;
+        let writer = Arc::new(Mutex::new(self.build_writer(app_directories)?));
+        let layer = self.build_layer(DynamicWriter(writer));
+        logger
+            .reload(layer)
+            .map_err(|_| LoggingError::ReloadFailed)?;
+        drop(logger);
+        Ok(())
     }
 
     fn build_writer(&self, app_directories: &AppDirectories) -> Result<Box<dyn Write + Send>, LoggingError> {
