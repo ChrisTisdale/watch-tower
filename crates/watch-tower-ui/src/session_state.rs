@@ -104,6 +104,13 @@ impl WindowGeometry {
     }
 }
 
+/// A recent file and whether it is still on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentFile {
+    pub path: PathBuf,
+    pub exists: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
     /// Most recent first.
@@ -184,13 +191,25 @@ impl SessionState {
         self.recent_files.truncate(MAX_RECENT_FILES);
     }
 
-    /// Recent files that still exist.
+    /// Clears the recent files.
+    pub fn clear_recent_files(&mut self) {
+        self.recent_files.clear();
+    }
+
+    /// Removes `path` from the recent files.
+    pub fn remove_recent(&mut self, path: &Path) {
+        self.recent_files.retain(|p| p != path);
+    }
+
+    /// Every recent file, newest first, marked with whether it still exists.
     #[must_use]
-    pub fn existing_recent_files(&self) -> Vec<PathBuf> {
+    pub fn recent_entries(&self) -> Vec<RecentFile> {
         self.recent_files
             .iter()
-            .filter(|p| p.is_file())
-            .cloned()
+            .map(|p| RecentFile {
+                path: p.clone(),
+                exists: p.is_file(),
+            })
             .collect()
     }
 }
@@ -216,6 +235,44 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn clear_recent_files_empties_the_list() {
+        let mut state = SessionState::default();
+        state.add_recent(Path::new("/logs/a.log"));
+        state.add_recent(Path::new("/logs/b.log"));
+        state.clear_recent_files();
+        assert_eq!(state.recent_files, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn recent_entries_keep_missing_files_and_mark_them() {
+        let dir = std::env::temp_dir().join(format!("wt-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let present = dir.join("present.log");
+        std::fs::write(&present, "x").unwrap();
+        let missing = dir.join("missing.log");
+        let mut state = SessionState::default();
+        state.add_recent(&missing);
+        state.add_recent(&present);
+        let entries = state.recent_entries();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            entries,
+            [
+                RecentFile {
+                    path: present,
+                    exists: true
+                },
+                RecentFile {
+                    path: missing.clone(),
+                    exists: false
+                },
+            ]
+        );
+        state.remove_recent(&missing);
+        assert_eq!(state.recent_files.len(), 1);
     }
 
     const fn geometry(x: f32, width: f32, maximized: bool) -> WindowGeometry {

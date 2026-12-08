@@ -20,12 +20,12 @@ use crate::app::empty_state::EmptyStateView;
 use crate::app::status_bar::{render_status_bar, updated_label};
 use crate::commands::actions::{
     ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6, ActivateTab7,
-    ActivateTab8, CloseActiveTab, NextTab, OpenFile, OpenRecentFile, PreviousTab,
+    ActivateTab8, ClearRecentFiles, CloseActiveTab, NextTab, OpenFile, OpenRecentFile, PreviousTab, RemoveRecentFile,
 };
 use crate::controls::{display_file_name, display_path};
 use crate::session::file_session_panel::FileSessionPanel;
 use crate::session::tab_bar::{WatchTowerSkin, window_drag_region};
-use crate::session_state::{SessionState, WindowGeometry};
+use crate::session_state::{RecentFile, SessionState, WindowGeometry};
 use crate::state::AppState;
 use crate::style::{CONFIG_NOTIFICATION_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, default_window_bounds};
 use crate::theme;
@@ -284,10 +284,11 @@ impl WatchTower {
         self.session_state.save();
     }
 
-    /// The recently opened files that still exist, newest first.
+    /// The recently opened files, newest first, marked with whether each
+    /// still exists.
     #[must_use]
-    pub fn recent_files(&self) -> Vec<PathBuf> {
-        self.session_state.existing_recent_files()
+    pub fn recent_files(&self) -> Vec<RecentFile> {
+        self.session_state.recent_entries()
     }
 
     /// Tells the user that the settings file couldn't be read, at the bottom
@@ -356,6 +357,11 @@ impl WatchTower {
                 cx,
             );
         });
+    }
+
+    pub fn clear_recent_files(&mut self) {
+        self.session_state.clear_recent_files();
+        self.session_state.save();
     }
 
     pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -574,6 +580,15 @@ impl Render for WatchTower {
             }))
             .on_action(cx.listener(|this, action: &OpenRecentFile, window, cx| {
                 this.open_file(action.path.clone(), window, cx);
+            }))
+            .on_action(cx.listener(|this, action: &RemoveRecentFile, _, cx| {
+                this.session_state.remove_recent(&action.path);
+                this.session_state.save();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ClearRecentFiles, _, cx| {
+                this.clear_recent_files();
+                cx.notify();
             }));
         Self::on_tab_actions(root, cx)
             .child(

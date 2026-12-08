@@ -66,6 +66,7 @@ mod action_defs {
             OpenFile,
             OpenSettings,
             CloseSettings,
+            ClearRecentFiles,
         ]
     );
 }
@@ -76,6 +77,13 @@ pub use action_defs::*;
 #[derive(Clone, PartialEq, Eq, Debug, gpui_kit::Action)]
 #[action(namespace = watch_tower, no_json)]
 pub struct OpenRecentFile {
+    pub path: std::path::PathBuf,
+}
+
+/// Removes one file from the empty state's recent files.
+#[derive(Clone, PartialEq, Eq, Debug, gpui_kit::Action)]
+#[action(namespace = watch_tower, no_json)]
+pub struct RemoveRecentFile {
     pub path: std::path::PathBuf,
 }
 
