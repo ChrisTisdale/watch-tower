@@ -25,9 +25,7 @@ pub const MIN_CONTENT_FONT_SIZE: u8 = 11;
 pub const DEFAULT_CONTENT_FONT_SIZE: u8 = 13;
 /// Largest font size of file content, in pixels.
 pub const MAX_CONTENT_FONT_SIZE: u8 = 20;
-/// Default number of columns between tab stops.
 const DEFAULT_TAB_WIDTH: u8 = 4;
-/// Largest number of columns between tab stops.
 const MAX_TAB_WIDTH: u8 = 16;
 
 /// How tall log rows are relative to the content font size.

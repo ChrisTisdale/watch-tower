@@ -16,8 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Errors from loading, saving and parsing the configuration.
-
 use crate::ResolveError;
 use snafu::Snafu;
 use std::fmt::Display;

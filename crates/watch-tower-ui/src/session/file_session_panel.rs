@@ -36,8 +36,6 @@ use std::time::{Duration, SystemTime};
 use tracing::{info, trace};
 use watch_tower_localization::translate;
 
-/// One open file, shown in a tab: a toolbar, and the log view that follows
-/// the file as it grows.
 #[derive(Debug)]
 pub struct FileSessionPanel {
     path: PathBuf,
@@ -45,14 +43,9 @@ pub struct FileSessionPanel {
     focus_handle: FocusHandle,
     buffer: Entity<FileBufferModel>,
     log_view: Entity<LogOutputView>,
-    /// The line count when the user last saw this tab, so its tab can mark
-    /// lines that arrived while it was in the background. Set once the first
-    /// index finishes.
     seen_lines: Option<usize>,
 }
 
-/// Whether `lines` has lines the user hasn't seen, given the count they last
-/// saw in `seen`. A displayed tab, or a file that shrank, is seen in full.
 fn has_unseen_lines(seen: &mut Option<usize>, lines: usize, displayed: bool) -> bool {
     let last_seen = *seen.get_or_insert(lines);
     if displayed || lines < last_seen {
@@ -68,9 +61,7 @@ impl FileSessionPanel {
         let title: SharedString = display_file_name(&path).into();
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let log_view = cx.new(|cx| LogOutputView::new(buffer.clone(), cx));
-        // Re-render the toolbar when the follow state changes.
         cx.observe(&log_view, |_, _, cx| cx.notify()).detach();
-        // Re-render the progress bar when indexing ends.
         cx.observe(&buffer, |_, _, cx| cx.notify()).detach();
         Self {
             path,
@@ -87,27 +78,22 @@ impl FileSessionPanel {
         &self.path
     }
 
-    /// The number of lines indexed so far.
     #[must_use]
     pub fn line_count(&self, cx: &App) -> usize {
         self.buffer.read(cx).len()
     }
 
-    /// True while the file is first being indexed.
     #[must_use]
     pub fn is_indexing(&self, cx: &App) -> bool {
         self.buffer.read(cx).is_indexing()
     }
 
-    /// The file's size and modification time, as of the last scan.
     #[must_use]
     pub fn file_facts(&self, cx: &App) -> (Option<u64>, Option<SystemTime>) {
         let buffer = self.buffer.read(cx);
         (buffer.file_len(), buffer.modified())
     }
 
-    /// Records what the user has seen, and says whether lines arrived since
-    /// they last looked at this tab. `displayed` is whether the tab is shown.
     pub fn track_unseen_lines(&mut self, displayed: bool, cx: &App) -> bool {
         if self.is_indexing(cx) {
             return false;
@@ -127,14 +113,11 @@ impl FileSessionPanel {
         });
     }
 
-    /// Whether the file is being read for new lines (not paused).
     #[must_use]
     fn is_monitoring(&self, cx: &App) -> bool {
         self.buffer.read(cx).is_tailing()
     }
 
-    /// Pauses reading new lines from the file, or resumes it. While paused,
-    /// the line count and the log stay as they are.
     fn toggle_pause(&self, cx: &mut Context<Self>) {
         self.buffer.update(cx, |buffer, cx| {
             let monitoring = buffer.is_tailing();
@@ -146,9 +129,6 @@ impl FileSessionPanel {
         self.log_view.update(cx, LogOutputView::jump_to_bottom);
     }
 
-    /// The toolbar above the log: a short form of the file's path, and the
-    /// follow, pause and jump controls. Below [`NARROW_WINDOW_WIDTH`] the
-    /// buttons drop their labels and the path shows only the file name.
     fn render_toolbar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let following = self.is_following(cx);
@@ -226,7 +206,6 @@ impl FileSessionPanel {
             )
     }
 
-    /// A 2 px bar that slides under the toolbar while the file is indexed.
     fn render_progress(cx: &Context<Self>) -> impl IntoElement {
         let primary = cx.theme().primary;
         div()

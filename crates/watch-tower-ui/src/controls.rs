@@ -16,17 +16,12 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! How names and paths are shown in the interface, and small control styles
-//! shared by the toolbars.
-
 use crate::style::TOOLBAR_CONTROL_HEIGHT;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{App, Styled as _, prelude::*};
 use watch_tower_text::escape_controls;
 
-/// A toolbar toggle: ghost when off, and a subtle primary tint with a
-/// primary border and text when on, never a solid fill.
 #[must_use]
 pub fn toggle_button(button: Button, on: bool, cx: &App) -> Button {
     let primary = cx.theme().primary;
@@ -46,7 +41,6 @@ pub fn toggle_button(button: Button, on: bool, cx: &App) -> Button {
         })
 }
 
-/// A plain toolbar button at the shared control height.
 #[must_use]
 pub fn toolbar_button(button: Button) -> Button {
     button
@@ -56,8 +50,6 @@ pub fn toolbar_button(button: Button) -> Button {
         .rounded_md()
 }
 
-/// A 1 px ring-coloured outline over a focused list, so it's clear what the
-/// keyboard drives. It draws over the content and takes no mouse events.
 #[must_use]
 pub fn focus_outline(focused: bool, cx: &App) -> Option<gpui_kit::Div> {
     focused.then(|| {
@@ -71,9 +63,6 @@ pub fn focus_outline(focused: bool, cx: &App) -> Option<gpui_kit::Div> {
     })
 }
 
-/// Shortens `text` to at most `max_chars` characters by replacing its middle
-/// with an ellipsis, so both the start and the end (often a number or an
-/// extension) stay readable.
 #[must_use]
 pub fn middle_ellipsis(text: &str, max_chars: usize) -> String {
     let count = text.chars().count();
@@ -105,9 +94,6 @@ pub fn display_file_name(path: &std::path::Path) -> String {
     )
 }
 
-/// A short form of `path` for the toolbar: the file and its two parent
-/// folders, with `…/` in front when folders were left out. Escaped like
-/// [`display_path`].
 #[must_use]
 pub fn short_path(path: &std::path::Path) -> String {
     let parts: Vec<String> = path

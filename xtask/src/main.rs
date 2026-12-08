@@ -32,12 +32,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Task {
-    /// Render the application icons from resources/icons/watch-tower.svg,
-    /// with no external tools.
     Icons,
 }
 
-/// Why a task failed.
 #[derive(Debug, Snafu)]
 enum XtaskError {
     #[snafu(display("Failed to render the icons"))]

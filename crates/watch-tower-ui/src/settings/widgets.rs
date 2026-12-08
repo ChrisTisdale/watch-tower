@@ -16,8 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The controls Settings rows are built from, and the log preview.
-
 use super::choice::Choice;
 use crate::highlight_engine::CompiledHighlightRule;
 use crate::session::line_gutter::gutter_width;
@@ -34,20 +32,12 @@ use gpui_kit::{Anchor, AnyElement, App, IntoElement, Window, div};
 use std::sync::Arc;
 use watch_tower_config::LogViewConfig;
 
-/// Styles the popup of a settings dropdown: as wide as its control, and
-/// scrollable when the choices do not fit.
 pub(super) fn choice_menu(menu: PopupMenu) -> PopupMenu {
     menu.min_w(CONTROL_WIDTH)
         .max_w(CONTROL_WIDTH)
         .scrollable(true)
 }
 
-/// A choice in a settings dropdown, with a check mark on the `current` one.
-///
-/// The mark is an icon rather than [`PopupMenuItem::checked`]: a scrollable
-/// menu scrolls its checked item to the top a few frames after it opens, so
-/// the list visibly jumps. The control's own label already names the current
-/// choice for assistive technology.
 pub(super) fn choice_item(label: impl Into<gpui_kit::SharedString>, current: bool) -> PopupMenuItem {
     let item = PopupMenuItem::new(label);
     if current {
@@ -57,20 +47,14 @@ pub(super) fn choice_item(label: impl Into<gpui_kit::SharedString>, current: boo
     }
 }
 
-/// Sample log lines for the log text preview.
 pub(super) const PREVIEW_BEFORE: &str = "2026-12-04T09:00:30Z INFO  [api] GET /health 200 2ms";
 pub(super) const PREVIEW_SAMPLE: &str = "2026-12-04T09:00:31Z ERROR [api] request failed status=500";
 pub(super) const PREVIEW_AFTER: &str = "2026-12-04T09:00:32Z DEBUG [db] pool size=8 idle=6";
 pub(super) const PREVIEW_WARNING: &str = "2026-12-04T09:00:32Z WARN  [db] slow query took 1.2s";
-/// A line with a tab and ANSI color codes, so tab width, show tabs and the
-/// ANSI setting all visibly change the preview.
 pub(super) const PREVIEW_FORMATTED: &str =
     "2026-12-04T09:00:33Z INFO  [job]\tstatus=\u{1b}[32mok\u{1b}[0m\tduration=\u{1b}[1;33m42ms\u{1b}[0m";
-/// Sample lines a highlight rule's preview picks from, most telling first.
 pub(super) const PREVIEW_SAMPLES: [&str; 4] = [PREVIEW_SAMPLE, PREVIEW_WARNING, PREVIEW_BEFORE, PREVIEW_AFTER];
 
-/// A setting's title and description, by localization key, so its row and
-/// its search terms show the same text.
 #[derive(Clone, Copy)]
 pub(super) struct SettingDef {
     title_key: &'static str,
@@ -93,8 +77,6 @@ impl SettingDef {
         watch_tower_localization::translate(self.description_key, None)
     }
 
-    /// The search terms of the row: `context` (such as the page and group
-    /// titles), then the row's title and description.
     pub(super) fn terms(self, context: &[String]) -> Vec<String> {
         let mut terms = context.to_vec();
         terms.extend([self.title(), self.description()]);
@@ -102,7 +84,6 @@ impl SettingDef {
     }
 }
 
-/// A setting row: title and description on the left, the control on the right.
 pub(super) fn setting_row(cx: &App, title: String, description: String, control: impl IntoElement) -> AnyElement {
     h_flex()
         .w_full()
@@ -125,7 +106,6 @@ pub(super) fn setting_row(cx: &App, title: String, description: String, control:
         .into_any_element()
 }
 
-/// A setting row with a switch that calls `toggle` with the new state.
 pub(super) fn switch_row(
     cx: &App,
     id: &'static str,
@@ -143,7 +123,6 @@ pub(super) fn switch_row(
     )
 }
 
-/// A dropdown of \`options\` (value and label) that calls \`select\` with the chosen value.
 pub(super) fn dropdown(
     id: &'static str,
     current: Option<String>,
@@ -175,7 +154,6 @@ pub(super) fn dropdown(
         })
 }
 
-/// A setting row with a dropdown of `options` that calls `apply` with the chosen one.
 pub(super) fn choice_row<T>(
     cx: &App,
     id: &'static str,
@@ -212,7 +190,6 @@ where
     )
 }
 
-/// A setting row with a dropdown that changes a log view setting.
 pub(super) fn render_log_view_choice<T>(
     cx: &App,
     id: &'static str,
@@ -239,8 +216,6 @@ where
     )
 }
 
-/// Log rows drawn exactly as the log view draws them, in the content font and
-/// row height, each styled by `rules`.
 pub(super) fn render_preview(
     lines: &[&str],
     rules: Arc<[CompiledHighlightRule]>,

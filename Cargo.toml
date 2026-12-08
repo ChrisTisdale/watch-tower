@@ -37,14 +37,11 @@ tracing-log = { version = "0.2.0" }
 tracing-subscriber = { version = "0.3.23", features = ["json"] }
 unic-langid = { version = "0.9.6" }
 
-# macOS only: the Dock icon.
 objc2 = { version = "0.6.5" }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData"] }
-# Unix only: opening files without blocking.
 libc = { version = "0.2.191" }
 
-# Workspace crates.
 watch-tower-cli = { path = "crates/watch-tower-cli" }
 watch-tower-config = { path = "crates/watch-tower-config" }
 watch-tower-localization = { path = "crates/watch-tower-localization" }
@@ -53,11 +50,9 @@ watch-tower-tail = { path = "crates/watch-tower-tail" }
 watch-tower-text = { path = "crates/watch-tower-text" }
 watch-tower-ui = { path = "crates/watch-tower-ui" }
 
-# Build scripts.
 watch-tower-build = { path = "crates/watch-tower-build" }
 embed-resource = { version = "3.0.12" }
 
-# Tests.
 rstest = { version = "0.29.1" }
 tempfile = { version = "3.27.0" }
 

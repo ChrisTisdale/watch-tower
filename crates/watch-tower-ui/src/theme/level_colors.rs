@@ -33,7 +33,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use tracing::{debug, warn};
 
-/// Explicit text colors for log levels; `None` where the theme sets none.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LevelColors {
     pub error: Option<Hsla>,
@@ -56,7 +55,6 @@ struct ThemeEntry {
 }
 
 impl LevelColors {
-    /// The level color that stands in for a theme color, if the theme has one.
     #[must_use]
     pub const fn for_token(&self, token: ThemeColorToken) -> Option<Hsla> {
         match token {
@@ -68,8 +66,6 @@ impl LevelColors {
         }
     }
 
-    /// Reads the level colors of the theme called `name` from one theme
-    /// file's JSON. `None` if the file has no such theme.
     #[must_use]
     pub fn from_json(json: &str, name: &str) -> Option<Self> {
         let file: ThemeFile = serde_json::from_str(json).ok()?;
@@ -89,7 +85,6 @@ impl LevelColors {
         })
     }
 
-    /// Finds the theme called `name` among the bundled themes.
     #[must_use]
     pub fn bundled(name: &str) -> Self {
         crate::resources::THEMES
@@ -98,7 +93,6 @@ impl LevelColors {
             .unwrap_or_default()
     }
 
-    /// Finds the theme called `name` among the JSON files in `dir`.
     #[must_use]
     pub fn load(dir: &Path, name: &str) -> Option<Self> {
         let Ok(entries) = std::fs::read_dir(dir) else {

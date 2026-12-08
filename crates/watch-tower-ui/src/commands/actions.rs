@@ -75,14 +75,12 @@ mod action_defs {
 
 pub use action_defs::*;
 
-/// Opens a file from the empty state's recent files.
 #[derive(Clone, PartialEq, Eq, Debug, gpui_kit::Action)]
 #[action(namespace = watch_tower, no_json)]
 pub struct OpenRecentFile {
     pub path: std::path::PathBuf,
 }
 
-/// Removes one file from the empty state's recent files.
 #[derive(Clone, PartialEq, Eq, Debug, gpui_kit::Action)]
 #[action(namespace = watch_tower, no_json)]
 pub struct RemoveRecentFile {
@@ -94,9 +92,6 @@ pub fn quit_action(_: &Quit, cx: &mut App) {
     cx.quit();
 }
 
-/// Sends Open to the active window (or the first one), whose root view asks
-/// for files; this runs when no view in the window's focus path handles it,
-/// such as from a menu while no window is key.
 fn open_file_action(_: &OpenFile, cx: &mut App) {
     debug!("Global OpenFile action received");
     let Some(window_handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
@@ -123,8 +118,6 @@ fn about_action(_: &About, cx: &mut App) {
     }
 }
 
-/// The content font size after a zoom step of `delta` points (0 resets it),
-/// kept within the supported range.
 #[must_use]
 fn zoomed_font_size(current: u8, delta: i8) -> u8 {
     if delta == 0 {
@@ -135,8 +128,6 @@ fn zoomed_font_size(current: u8, delta: i8) -> u8 {
         .clamp(MIN_CONTENT_FONT_SIZE, MAX_CONTENT_FONT_SIZE)
 }
 
-/// Changes the content font size by `delta` points, or resets it for 0, and
-/// saves the setting.
 fn zoom(delta: i8, cx: &mut App) {
     AppState::update(cx, Changed::empty(), |config| {
         let log_view = &mut config.log_view;

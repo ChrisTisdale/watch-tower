@@ -16,17 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Keeps windows such as Settings to a single instance.
-
 use gpui_kit::{AnyWindowHandle, App};
 
-/// Brings `handle`'s window to the front if it is still open, and reports
-/// whether it was.
-///
-/// An action from the window's own menu or shortcut runs while gpui has that
-/// window checked out for the update, so updating it at that moment fails
-/// even though it is open. It is then still listed in [`App::windows`], and
-/// is brought forward once the current update has finished instead.
 pub fn bring_to_front(handle: Option<AnyWindowHandle>, cx: &mut App) -> bool {
     let Some(handle) = handle.filter(|handle| cx.windows().contains(handle)) else {
         return false;

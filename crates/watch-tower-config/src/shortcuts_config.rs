@@ -47,7 +47,6 @@ pub enum ShortcutDisplay {
 pub struct ShortcutsConfig {
     /// How the Keyboard shortcuts page and the menus write keys on macOS.
     pub display: ShortcutDisplay,
-    /// The changed shortcuts, by id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     keys: BTreeMap<String, Vec<String>>,
 }

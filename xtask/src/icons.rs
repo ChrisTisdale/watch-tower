@@ -16,65 +16,38 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Renders `resources/icons/watch-tower.svg` into the checked-in
-//! `watch-tower.png` (256 px), `watch-tower.ico` and `watch-tower.icns`.
-
 use resvg::{tiny_skia, usvg};
 use snafu::{OptionExt, ResultExt, Snafu};
 use std::fs;
 use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};
 
-/// Why the icons couldn't be rendered.
 #[derive(Debug, Snafu)]
 pub enum IconError {
-    /// The workspace root couldn't be found from the xtask crate's folder.
     #[snafu(display("The xtask crate's folder has no parent"))]
     WorkspaceRoot,
-    /// The SVG couldn't be read.
     #[snafu(display("Failed to read {}", path.display()))]
     ReadSvg {
-        /// The SVG file.
         path: PathBuf,
-        /// The underlying I/O error.
         source: std::io::Error,
     },
-    /// The SVG couldn't be parsed.
     #[snafu(display("Failed to parse {}", path.display()))]
-    ParseSvg {
-        /// The SVG file.
-        path: PathBuf,
-        /// The parser's error.
-        source: usvg::Error,
-    },
-    /// An image of this size couldn't be allocated.
+    ParseSvg { path: PathBuf, source: usvg::Error },
     #[snafu(display("Failed to create a {size} px image"))]
-    CreateImage {
-        /// The width and height.
-        size: u16,
-    },
-    /// A rendered image couldn't be encoded as PNG.
+    CreateImage { size: u16 },
     #[snafu(display("Failed to encode a {size} px image as PNG"))]
     EncodePng {
-        /// The width and height.
         size: u32,
-        /// The encoder's error.
         source: png::EncodingError,
     },
-    /// A size or offset doesn't fit the field the file format gives it.
     #[snafu(display("The {field} is too large for its file format"))]
     TooLarge {
-        /// What was being written.
         field: &'static str,
-        /// The conversion error.
         source: TryFromIntError,
     },
-    /// An icon file couldn't be written.
     #[snafu(display("Failed to write {}", path.display()))]
     WriteIcon {
-        /// The icon file.
         path: PathBuf,
-        /// The underlying I/O error.
         source: std::io::Error,
     },
 }
@@ -106,10 +79,6 @@ enum IcnsData {
     Argb,
 }
 
-/// Renders the icons into `resources/icons`.
-///
-/// # Errors
-/// Fails when the SVG can't be read or parsed, or an icon can't be written.
 pub fn run() -> Result<()> {
     let dir = workspace_root()?.join("resources/icons");
     let path = dir.join("watch-tower.svg");
@@ -188,7 +157,6 @@ fn ico(tree: &usvg::Tree) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// A macOS icon: a big-endian `icns` header, then one element per image.
 fn icns(tree: &usvg::Tree) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     for (kind, size, data) in ICNS_ELEMENTS {
@@ -208,8 +176,6 @@ fn icns(tree: &usvg::Tree) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// `ARGB` followed by the unpremultiplied alpha, red, green and blue planes,
-/// each compressed with [`icns_rle`].
 fn argb(pixmap: &tiny_skia::Pixmap) -> Result<Vec<u8>> {
     let pixels: Vec<_> = pixmap
         .pixels()
@@ -230,9 +196,6 @@ fn argb(pixmap: &tiny_skia::Pixmap) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// The run-length encoding of ICNS image planes, a `PackBits` variant: a
-/// control byte below 0x80 is followed by that many plus one literal bytes,
-/// and a control byte `n` from 0x80 repeats the next byte `n - 0x80 + 3` times.
 fn icns_rle(data: &[u8], out: &mut Vec<u8>) -> Result<()> {
     const MIN_RUN: usize = 3;
     const MAX_RUN: usize = 130;

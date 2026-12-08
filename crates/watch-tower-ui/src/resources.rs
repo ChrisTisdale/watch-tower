@@ -16,7 +16,4 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The bundled themes, compiled in. `build.rs` lists the files in `themes/`,
-//! so adding one needs no code.
-
 include!(concat!(env!("OUT_DIR"), "/resources.rs"));

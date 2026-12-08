@@ -16,12 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Natural ordering of names, so `service-2` sorts before `service-10`.
-
 use std::cmp::Ordering;
 use std::path::Path;
 
-/// One run of a name: digits compare by value, anything else by text.
 #[derive(Debug, PartialEq, Eq)]
 enum Chunk<'a> {
     Number(&'a str),
@@ -65,8 +62,6 @@ fn compare_numbers(a: &str, b: &str) -> Ordering {
         .then_with(|| a.len().cmp(&b.len()))
 }
 
-/// Compares two names the way people sort them: numbers by value, text
-/// without regard to case (case only breaks ties).
 #[must_use]
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (left, right) = (chunks(a), chunks(b));
@@ -84,7 +79,6 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     left.len().cmp(&right.len()).then_with(|| a.cmp(b))
 }
 
-/// Compares two paths naturally, folder by folder.
 #[must_use]
 pub fn natural_path_cmp(a: &Path, b: &Path) -> Ordering {
     natural_cmp(&a.to_string_lossy(), &b.to_string_lossy())

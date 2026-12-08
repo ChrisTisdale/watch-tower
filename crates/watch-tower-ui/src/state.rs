@@ -49,26 +49,16 @@ bitflags! {
     }
 }
 
-/// How long after the last settings change the configuration is saved.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 
-/// The configuration and what is derived from it, shared as a GPUI global.
-/// Settings change through [`Self::update`] (or [`Self::set_logging`]), which
-/// also saves and redraws.
 #[derive(Debug)]
 pub struct AppState {
     config: AppConfig,
-    /// The configured highlight rules, compiled. Shared with the views, which
-    /// take a cheap clone each frame.
     highlight_rules: Arc<[CompiledHighlightRule]>,
     system_is_dark: Option<bool>,
-    /// Log level text colors of the applied theme.
     level_colors: LevelColors,
-    /// A change hasn't been written to the configuration file yet.
     save_pending: bool,
-    /// The debounced save; replacing it cancels the earlier one.
     save_task: Option<Task<()>>,
-    /// Where the configuration is saved; the user's directories when `None`.
     save_dirs: Option<AppDirectories>,
 }
 
@@ -94,7 +84,6 @@ impl AppState {
         }
     }
 
-    /// The state for `config`, saved in `dirs` instead of the user's directories.
     #[cfg(test)]
     fn saving_in(config: AppConfig, dirs: AppDirectories) -> Self {
         Self {
@@ -103,62 +92,49 @@ impl AppState {
         }
     }
 
-    /// The current settings.
     #[must_use]
     pub fn config(cx: &App) -> &Config {
         cx.global::<Self>().config.config()
     }
 
-    /// The log view settings.
     #[must_use]
     pub fn log_view(cx: &App) -> &LogViewConfig {
         &cx.global::<Self>().config.config().log_view
     }
 
-    /// The compiled highlight rules, in order. Rules with an invalid pattern
-    /// are left out.
     #[must_use]
     pub fn highlight_rules(cx: &App) -> Arc<[CompiledHighlightRule]> {
         Arc::clone(&cx.global::<Self>().highlight_rules)
     }
 
-    /// Log level text colors of the applied theme.
     #[must_use]
     pub fn level_colors(cx: &App) -> LevelColors {
         cx.global::<Self>().level_colors
     }
 
-    /// The colors highlight rules resolve against: the current theme's, with
-    /// its log level colors.
     #[must_use]
     pub fn highlight_palette(cx: &App) -> HighlightPalette {
         HighlightPalette::new(cx.theme(), Self::level_colors(cx))
     }
 
-    /// Whether the system appearance was dark when the theme was last applied.
     #[must_use]
     pub fn system_is_dark(cx: &App) -> Option<bool> {
         cx.global::<Self>().system_is_dark
     }
 
-    /// Why the configuration file couldn't be used at startup, if it couldn't.
     #[must_use]
     pub fn load_problem(cx: &App) -> Option<ConfigLoadProblem> {
         cx.global::<Self>().config.load_problem().cloned()
     }
 
-    /// Records the system appearance the theme is chosen for.
     pub fn set_system_is_dark(is_dark: bool, cx: &mut App) {
         cx.global_mut::<Self>().system_is_dark = Some(is_dark);
     }
 
-    /// Records the log level colors of the applied theme.
     pub fn set_level_colors(level_colors: LevelColors, cx: &mut App) {
         cx.global_mut::<Self>().level_colors = level_colors;
     }
 
-    /// Changes the settings with `update`, applies what `changed` names,
-    /// schedules a save and redraws every window.
     pub fn update(cx: &mut App, changed: Changed, update: impl FnOnce(&mut Config)) {
         let state = cx.global_mut::<Self>();
         update(state.config.config_mut());
@@ -197,11 +173,6 @@ impl AppState {
         cx.refresh_windows();
     }
 
-    /// Applies and saves the logging settings. If they can't be applied, the
-    /// previous settings stay in effect.
-    ///
-    /// # Errors
-    /// Returns [`LoggingError`] if the logger can't be reconfigured.
     pub fn set_logging(logging: LoggingConfig, cx: &mut App) -> Result<(), LoggingError> {
         let state = cx.global_mut::<Self>();
         let previous = std::mem::replace(&mut state.config.config_mut().logging, logging);
@@ -216,9 +187,6 @@ impl AppState {
         result
     }
 
-    /// Saves the configuration [`SAVE_DEBOUNCE`] after the last change, so a
-    /// burst of changes, such as repeated zoom steps, writes the file once.
-    /// [`Self::flush_save`] writes a pending change at once, on quit.
     fn schedule_save(cx: &mut App) {
         trace!("Scheduling a configuration save");
         let task = cx.spawn(async move |cx| {
@@ -231,7 +199,6 @@ impl AppState {
         state.save_task = Some(task);
     }
 
-    /// Writes the configuration now if a change hasn't been saved yet.
     pub fn flush_save(cx: &mut App) {
         let state = cx.global_mut::<Self>();
         if !std::mem::take(&mut state.save_pending) {
@@ -249,7 +216,6 @@ impl AppState {
         }
     }
 
-    /// Saves a pending configuration change when the application quits.
     pub fn flush_on_quit(cx: &App) {
         cx.on_app_quit(|cx| {
             Self::flush_save(cx);

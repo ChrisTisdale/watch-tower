@@ -38,7 +38,6 @@ impl Display for ConfigFileVersion {
     }
 }
 
-/// The accepted spellings of the version.
 const VERSIONS: &str = "1 or v1 or V1";
 
 impl TryFrom<i64> for ConfigFileVersion {

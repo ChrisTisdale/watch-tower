@@ -16,8 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The Appearance page: themes and how log text is drawn.
-
 use super::choice::{FontSize, TabWidth};
 use super::widgets::{
     PREVIEW_AFTER, PREVIEW_BEFORE, PREVIEW_FORMATTED, PREVIEW_SAMPLE, PREVIEW_WARNING, SettingDef, choice_item,
@@ -54,7 +52,6 @@ const ROW_DENSITY: SettingDef = SettingDef::new("settings-row-density", "setting
 const TAB_WIDTH: SettingDef = SettingDef::new("settings-tab-width", "settings-tab-width-description");
 const ANSI: SettingDef = SettingDef::new("settings-ansi", "settings-ansi-description");
 
-/// The font field's input, kept across renders of the Settings page.
 struct FontInputHolder {
     input: Entity<InputState>,
     _subscription: gpui_kit::Subscription,
@@ -89,7 +86,6 @@ impl SettingsView {
                     THEME_OVERRIDE.terms(&[translate!("settings-appearance"), translate!("settings-theme")]),
                 )),
             );
-        // Only the theme selectors that apply are shown.
         themes = if theme_override {
             themes.item(theme_item(
                 ThemeSelection::Global,
@@ -190,7 +186,6 @@ impl SettingsView {
         )
     }
 
-    /// The tab width choice, offering the current width when it isn't a standard one.
     fn tab_width_item() -> SettingItem {
         SettingItem::render(|_, _, cx| {
             let current = AppState::log_view(cx).tab_width;
@@ -210,7 +205,6 @@ impl SettingsView {
         })
     }
 
-    /// The switch that marks tabs in log text.
     fn show_whitespace_item() -> SettingItem {
         SettingItem::render(|_, _, cx| {
             switch_row(
@@ -227,7 +221,6 @@ impl SettingsView {
         })
     }
 
-    /// A preview of sample log lines with the current settings.
     fn preview_item() -> SettingItem {
         SettingItem::render(|_, window, cx| {
             let lines = [
@@ -320,8 +313,6 @@ impl SettingsView {
             .item(Self::preview_item().keywords(terms(translate!("settings-preview"), String::new())))
     }
 
-    /// A text field for any installed font family. An empty field uses the
-    /// theme's monospace font, and so does a name that isn't installed.
     fn render_content_font_item(window: &mut Window, cx: &mut App) -> AnyElement {
         let configured = AppState::log_view(cx)
             .font_family

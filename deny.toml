@@ -1,5 +1,4 @@
 # cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
-# Run locally with `cargo deny check`.
 
 [graph]
 all-features = true

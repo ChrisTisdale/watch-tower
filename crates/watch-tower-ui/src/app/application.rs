@@ -53,33 +53,22 @@ use watch_tower_localization::{isolate, translate};
 /// geometry is saved, so a drag writes the session file once, not every frame.
 const SAVE_BOUNDS_DEBOUNCE: Duration = Duration::from_millis(500);
 
-/// Window geometry waiting to be saved: the window's frame, and the bounds
-/// to keep if it is maximized and no un-maximized bounds were saved before.
 #[derive(Debug, Clone, Copy)]
 struct PendingGeometry {
     geometry: WindowGeometry,
     fallback: WindowGeometry,
 }
 
-/// The root view of the main window: the tabs (or the empty state) and the
-/// status bar.
 pub struct WatchTower {
     dock_area: Entity<DockArea>,
     _dock_skin: Option<Rc<DockSkin>>,
     focus_handle: FocusHandle,
     open_sessions: Vec<Entity<FileSessionPanel>>,
-    /// The tab the user is looking at: the displayed tab of the focused tab
-    /// group, as read from the dock's layout.
     active_panel: Option<PanelId>,
-    /// Recent files and window geometry, kept between runs.
     session_state: SessionState,
-    /// Geometry observed but not saved yet.
     pending_geometry: Option<PendingGeometry>,
-    /// Saves the window geometry shortly after the window stops moving.
     save_bounds_task: Option<Task<()>>,
-    /// The status bar's "updated … ago" text when it was last drawn.
     status_age: Option<String>,
-    /// Redraws the status bar when its age text changes.
     _status_ticker: Task<()>,
     _appearance_subscription: Subscription,
     _bounds_subscription: Subscription,
@@ -97,7 +86,6 @@ impl std::fmt::Debug for WatchTower {
     }
 }
 
-/// The tab each tab group displays, given every group's tabs and its active index.
 fn displayed_panels(groups: &[(Vec<PanelId>, usize)]) -> Vec<PanelId> {
     groups
         .iter()
@@ -105,8 +93,6 @@ fn displayed_panels(groups: &[(Vec<PanelId>, usize)]) -> Vec<PanelId> {
         .collect()
 }
 
-/// Picks the active tab: the displayed tab that has focus, else the one that
-/// was active before if it is still displayed, else the first displayed tab.
 fn choose_active_panel(
     groups: &[(Vec<PanelId>, usize)],
     focused: Option<PanelId>,
@@ -119,18 +105,14 @@ fn choose_active_panel(
         .or_else(|| displayed.first().copied())
 }
 
-/// Where a tab-switching shortcut goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabTarget {
     Next,
     Previous,
-    /// A tab by its 0-based position.
     Index(usize),
     Last,
 }
 
-/// The index `target` selects in a group of `count` tabs showing `current`.
-/// Next and previous wrap around; an index past the end selects nothing.
 #[must_use]
 pub const fn target_tab(target: TabTarget, current: usize, count: usize) -> Option<usize> {
     if count == 0 {
@@ -145,7 +127,6 @@ pub const fn target_tab(target: TabTarget, current: usize, count: usize) -> Opti
     }
 }
 
-/// Every tab group in a layout tree, as its tabs and its active index.
 fn tab_groups(tree: &PaneTree) -> Vec<(Vec<PanelId>, usize)> {
     let mut groups = Vec::new();
     tree.root().walk(&mut |node| {
@@ -157,8 +138,6 @@ fn tab_groups(tree: &PaneTree) -> Vec<(Vec<PanelId>, usize)> {
 }
 
 impl WatchTower {
-    /// # Panics
-    /// Never: the dock area's constructor runs before `cx.new` returns.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         info!("Initializing WatchTower root application view");
         theme::apply_for_appearance(ThemeMode::from(window.appearance()).is_dark(), cx);
@@ -233,7 +212,6 @@ impl WatchTower {
         }
     }
 
-    /// Checks once a second whether the status bar's age text changed.
     fn start_status_ticker(cx: &Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
@@ -254,10 +232,6 @@ impl WatchTower {
         })
     }
 
-    /// Saves the window's size and position half a second after it last changed.
-    /// While maximized it keeps the un-maximized bounds and records only that it
-    /// is maximized, so the next launch can maximize from them and un-maximize
-    /// back to them.
     fn schedule_bounds_save(&mut self, window: &Window, cx: &Context<Self>) {
         let geometry = WindowGeometry {
             maximized: window.is_maximized(),
@@ -285,15 +259,11 @@ impl WatchTower {
         self.session_state.save();
     }
 
-    /// The recently opened files, newest first, marked with whether each
-    /// still exists.
     #[must_use]
     pub fn recent_files(&self) -> Vec<RecentFile> {
         self.session_state.recent_entries()
     }
 
-    /// Tells the user that the settings file couldn't be read, at the bottom
-    /// right above the status bar.
     fn notify_config_problem(window: &Window, cx: &mut Context<Self>) {
         let Some(problem) = AppState::load_problem(cx) else {
             return;
@@ -423,8 +393,6 @@ impl WatchTower {
         cx.notify();
     }
 
-    /// Re-reads which tab is displayed from the dock's layout, and updates the
-    /// window title when it changes.
     fn refresh_active_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let groups = self
             .dock_area
@@ -529,7 +497,6 @@ impl WatchTower {
             )
     }
 
-    /// The open tabs, or the empty state when no file is open.
     fn render_content(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         if !self.open_sessions.is_empty() {
             return self.dock_area.clone().into_any_element();
@@ -625,7 +592,6 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
         )
 }
 
-/// Asks for files to open, then opens them in natural order in `watch_tower`.
 fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindowHandle, cx: &App) {
     info!("Asking for files to open");
     let receiver = cx.prompt_for_paths(PathPromptOptions {
@@ -712,13 +678,11 @@ mod tests {
 
     #[test]
     fn the_displayed_tab_is_active_not_the_first_opened() {
-        // Three files opened into one group; the last one opened is displayed.
         let groups = vec![(ids(&[1, 2, 3]), 2)];
         assert_eq!(
             choose_active_panel(&groups, None, None),
             Some(PanelId::from_u64(3))
         );
-        // The user clicks the second tab.
         let groups = vec![(ids(&[1, 2, 3]), 1)];
         assert_eq!(
             choose_active_panel(&groups, None, Some(PanelId::from_u64(3))),
@@ -738,12 +702,10 @@ mod tests {
             ),
             Some(PanelId::from_u64(4))
         );
-        // Without focus in a session, the previous active tab stays active.
         assert_eq!(
             choose_active_panel(&groups, None, Some(PanelId::from_u64(4))),
             Some(PanelId::from_u64(4))
         );
-        // A focused tab that isn't displayed doesn't count.
         assert_eq!(
             choose_active_panel(&groups, Some(PanelId::from_u64(2)), None),
             Some(PanelId::from_u64(1))
@@ -756,7 +718,6 @@ mod tests {
             choose_active_panel(&[], None, Some(PanelId::from_u64(1))),
             None
         );
-        // A closed tab is no longer active.
         let groups = vec![(ids(&[1, 3]), 1)];
         assert_eq!(
             choose_active_panel(&groups, None, Some(PanelId::from_u64(2))),

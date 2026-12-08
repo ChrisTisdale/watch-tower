@@ -16,18 +16,12 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Where commands appear outside the keyboard: their menu items. Each
-//! shortcut in the registry names its own places, so a new command is added
-//! in one place.
-
 use crate::commands::accelerator::ShortcutOs;
 use gpui_kit::OsAction;
 use gpui_kit::component::IconName;
 
-/// A top-level menu, in menu-bar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuName {
-    /// The application menu, on macOS only.
     App,
     File,
     Edit,
@@ -39,7 +33,6 @@ pub enum MenuName {
 impl MenuName {
     pub const ALL: [Self; 6] = [Self::App, Self::File, Self::Edit, Self::View, Self::Go, Self::Help];
 
-    /// The localization key of the menu's title.
     #[must_use]
     pub const fn label_key(self) -> &'static str {
         match self {
@@ -52,27 +45,18 @@ impl MenuName {
         }
     }
 
-    /// Whether the menu exists on `os`.
     #[must_use]
     pub const fn is_available(self, os: ShortcutOs) -> bool {
         !matches!(self, Self::App) || matches!(os, ShortcutOs::Mac)
     }
 }
 
-/// A menu item for a command on some platforms. A command can have several,
-/// such as Quit, which is in the application menu on macOS and in File
-/// elsewhere.
 #[derive(Clone, Copy)]
 pub struct MenuSlot {
     pub menu: MenuName,
-    /// Position within the menu; items are sorted by it.
     pub order: u8,
-    /// The localization key of the item's text, which may differ from the
-    /// shortcut's name on the Keyboard shortcuts page.
     pub label_key: &'static str,
-    /// Whether a separator comes before the item.
     pub separator_before: bool,
-    /// The operating-system action the item stands for, such as Copy.
     pub os_action: Option<OsAction>,
     pub platforms: &'static [ShortcutOs],
 }
@@ -92,7 +76,6 @@ impl std::fmt::Debug for MenuSlot {
 }
 
 impl MenuSlot {
-    /// An item in `menu` at `order`, on every platform.
     #[must_use]
     pub const fn new(menu: MenuName, order: u8, label_key: &'static str) -> Self {
         Self {
@@ -105,21 +88,18 @@ impl MenuSlot {
         }
     }
 
-    /// The same item, after a separator.
     #[must_use]
     pub const fn after_separator(mut self) -> Self {
         self.separator_before = true;
         self
     }
 
-    /// The same item, only on `platforms`.
     #[must_use]
     pub const fn on(mut self, platforms: &'static [ShortcutOs]) -> Self {
         self.platforms = platforms;
         self
     }
 
-    /// The same item, standing for `action`.
     #[must_use]
     pub const fn os_action(mut self, action: OsAction) -> Self {
         self.os_action = Some(action);
@@ -132,12 +112,9 @@ impl MenuSlot {
     }
 }
 
-/// A row of the empty window's action list.
 #[derive(Clone)]
 pub struct EmptySlot {
-    /// The localization key of the row's text, also its element id.
     pub label_key: &'static str,
-    /// The icon drawn before the text.
     pub icon: IconName,
 }
 

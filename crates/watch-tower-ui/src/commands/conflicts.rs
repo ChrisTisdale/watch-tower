@@ -16,49 +16,29 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Checks whether keys can be given to a shortcut: whether the operating system
-//! or a fixed shortcut needs them, whether another shortcut uses them, and
-//! whether they would get in the way of typing.
-
 use crate::commands::accelerator::{Accelerator, ShortcutOs};
 use crate::commands::registry::{EffectiveShortcut, ShortcutDef};
 
-/// The outcome of checking keys for a shortcut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// The keys can be used.
     Ok,
-    /// The shortcut already has these keys.
     AlreadyAssigned,
-    /// The keys can be used, with a caveat to show the user.
     Warn(Warning),
-    /// The keys can't be used.
     Blocked(BlockReason),
-    /// Another shortcut, which the user may change, uses the keys.
     Conflict(&'static ShortcutDef),
 }
 
-/// A caveat about keys that can still be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Warning {
-    /// Text fields use the keys for editing, so the shortcut won't fire while
-    /// typing in one.
     ShadowedInTextFields,
-    /// On macOS, Option with a character key types a special character.
     TypesCharacter,
-    /// The desktop may be set up to use the keys.
     SystemMayUse,
 }
 
-/// Why keys can't be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockReason {
-    /// A key without Ctrl, Alt or Cmd would stop it being typed in text
-    /// fields.
     NeedsModifier,
-    /// The operating system uses the keys.
     ReservedBySystem,
-    /// A standard shortcut that can't be changed uses the keys.
     UsedByFixedShortcut(&'static ShortcutDef),
 }
 
@@ -70,7 +50,6 @@ enum Severity {
 
 use Severity::{Block, Warn};
 
-/// Keys the operating system or its standard conventions use, on each platform.
 const fn reserved(os: ShortcutOs) -> &'static [(&'static str, Severity)] {
     match os {
         ShortcutOs::Mac => &[
@@ -145,7 +124,6 @@ const fn reserved(os: ShortcutOs) -> &'static [(&'static str, Severity)] {
     }
 }
 
-/// How the operating system treats `accel`, if it uses it.
 fn system_severity(accel: &Accelerator, os: ShortcutOs) -> Option<Severity> {
     // Windows and most Linux desktops keep the Windows/Super key for themselves.
     if !matches!(os, ShortcutOs::Mac) && accel.resolved_modifiers(os).platform() {
@@ -159,7 +137,6 @@ fn system_severity(accel: &Accelerator, os: ShortcutOs) -> Option<Severity> {
     })
 }
 
-/// Keys that edit text or move the cursor in a text field.
 fn is_typing_key(accel: &Accelerator) -> bool {
     accel.is_printable()
         || matches!(
@@ -178,7 +155,6 @@ fn is_typing_key(accel: &Accelerator) -> bool {
         )
 }
 
-/// Why `accel` can never be given to `target`, if it can't.
 fn block_reason(
     accel: &Accelerator,
     target: &ShortcutDef,
@@ -204,14 +180,11 @@ fn block_reason(
     (system_severity(accel, os) == Some(Block)).then_some(BlockReason::ReservedBySystem)
 }
 
-/// Whether `accel` can never be given to `target`.
 #[must_use]
 pub fn is_blocked(accel: &Accelerator, target: &ShortcutDef, effective: &[EffectiveShortcut], os: ShortcutOs) -> bool {
     block_reason(accel, target, effective, os).is_some()
 }
 
-/// Checks `candidate` as a new key for `target`, given every shortcut's keys
-/// in `effective` and the keys text fields use in `shadowed_in_text_fields`.
 #[must_use]
 pub fn validate(
     candidate: &Accelerator,
@@ -341,7 +314,6 @@ mod tests {
             verdict("F", "settings.close", ShortcutOs::Linux),
             Verdict::Ok
         );
-        // But the row keys act in the log too.
         assert_eq!(
             verdict("F", "rows.next", ShortcutOs::Linux),
             Verdict::Conflict(find("follow.toggle_in_log").unwrap())

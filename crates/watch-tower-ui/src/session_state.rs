@@ -16,17 +16,11 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! What the application remembers between runs that isn't a setting.
-//!
-//! That is the recently opened files and the window's size and position. It
-//! lives in the state directory, apart from the configuration.
-
 use gpui_kit::{Bounds, Pixels, point, px, size};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tracing::{debug, warn};
 
-/// How many recent files are kept.
 pub const MAX_RECENT_FILES: usize = 10;
 const STATE_FILE: &str = "session.toml";
 /// The format version written to the state file. Raise it when the format
@@ -34,8 +28,6 @@ const STATE_FILE: &str = "session.toml";
 /// older versions in [`SessionState::parse`].
 const STATE_VERSION: u32 = 1;
 
-/// Reads only the format version of a state file. A file without one is
-/// treated as the current version.
 #[derive(Deserialize)]
 struct VersionProbe {
     #[serde(default = "current_version")]
@@ -46,7 +38,6 @@ const fn current_version() -> u32 {
     STATE_VERSION
 }
 
-/// The state as written to its file, with the format version first.
 #[derive(Serialize)]
 struct VersionedState<'a> {
     version: u32,
@@ -54,9 +45,6 @@ struct VersionedState<'a> {
     state: &'a SessionState,
 }
 
-/// The window's position and size in screen points. While the window is
-/// maximized these are the bounds it returns to when un-maximized, not the
-/// screen-filling frame.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WindowGeometry {
     pub x: f32,
@@ -88,9 +76,6 @@ impl WindowGeometry {
         )
     }
 
-    /// The geometry to keep for the window's current frame. A maximized frame
-    /// fills the screen, so it keeps the earlier un-maximized bounds, or
-    /// `fallback` when there are none, and only records that it is maximized.
     #[must_use]
     pub fn remembered(self, previous: Option<Self>, fallback: Self) -> Self {
         if self.maximized {
@@ -104,7 +89,6 @@ impl WindowGeometry {
     }
 }
 
-/// A recent file and whether it is still on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentFile {
     pub path: PathBuf,
@@ -113,7 +97,6 @@ pub struct RecentFile {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
-    /// Most recent first.
     #[serde(default)]
     pub recent_files: Vec<PathBuf>,
     #[serde(default)]
@@ -125,8 +108,6 @@ impl SessionState {
         dir.join(STATE_FILE)
     }
 
-    /// Reads the state from `dir`, or the default if there is none or it
-    /// can't be read.
     #[must_use]
     pub fn load_from(dir: &Path) -> Self {
         let path = Self::file_in(dir);
@@ -141,7 +122,6 @@ impl SessionState {
         )
     }
 
-    /// Parses the contents of a state file according to its format version.
     fn parse(text: &str) -> Result<Self, String> {
         let probe: VersionProbe = toml::from_str(text).map_err(|err| err.to_string())?;
         match probe.version {
@@ -150,7 +130,6 @@ impl SessionState {
         }
     }
 
-    /// Writes the state to `dir`, replacing the file in one step.
     pub fn save_to(&self, dir: &Path) {
         let path = Self::file_in(dir);
         let versioned = VersionedState {
@@ -171,7 +150,6 @@ impl SessionState {
         }
     }
 
-    /// The state in the application's state directory.
     #[must_use]
     pub fn load() -> Self {
         watch_tower_config::app_dirs().map_or_else(|_| Self::default(), |dirs| Self::load_from(&dirs.state_dir))
@@ -184,24 +162,20 @@ impl SessionState {
         }
     }
 
-    /// Moves `path` to the front of the recent files.
     pub fn add_recent(&mut self, path: &Path) {
         self.recent_files.retain(|p| p != path);
         self.recent_files.insert(0, path.to_path_buf());
         self.recent_files.truncate(MAX_RECENT_FILES);
     }
 
-    /// Clears the recent files.
     pub fn clear_recent_files(&mut self) {
         self.recent_files.clear();
     }
 
-    /// Removes `path` from the recent files.
     pub fn remove_recent(&mut self, path: &Path) {
         self.recent_files.retain(|p| p != path);
     }
 
-    /// Every recent file, newest first, marked with whether it still exists.
     #[must_use]
     pub fn recent_entries(&self) -> Vec<RecentFile> {
         self.recent_files

@@ -16,9 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The Keyboard shortcuts page of Settings: every shortcut the user can
-//! change, grouped, with its keys; and the standard shortcuts, read-only.
-
 use super::page_header_style;
 use super::widgets::{SettingDef, choice_row};
 use crate::commands::accelerator::ShortcutOs;
@@ -46,7 +43,6 @@ const SHORTCUT_DISPLAY: SettingDef = SettingDef::new(
 #[derive(Debug)]
 pub struct ShortcutsEditor;
 
-/// The shortcuts the page lists for `group` on `os`, in registry order.
 #[must_use]
 pub fn configurable_in(group: Group, os: ShortcutOs) -> Vec<&'static ShortcutDef> {
     SHORTCUTS
@@ -55,7 +51,6 @@ pub fn configurable_in(group: Group, os: ShortcutOs) -> Vec<&'static ShortcutDef
         .collect()
 }
 
-/// The standard shortcuts that can't be changed on `os`.
 #[must_use]
 pub fn fixed_on(os: ShortcutOs) -> Vec<&'static ShortcutDef> {
     SHORTCUTS
@@ -68,7 +63,6 @@ fn config(cx: &App) -> &ShortcutsConfig {
     &AppState::config(cx).shortcuts
 }
 
-/// How keys are written on this page, from the Shortcut display setting.
 fn display_style(cx: &App) -> ShortcutDisplay {
     config(cx).display
 }
@@ -79,7 +73,6 @@ fn effective_for(def: &ShortcutDef, cx: &App) -> Option<EffectiveShortcut> {
         .find(|s| s.def.id == def.id)
 }
 
-/// The name of the primary modifier on this platform.
 const fn primary_modifier_name(os: ShortcutOs) -> &'static str {
     match os {
         ShortcutOs::Mac => "Cmd",
@@ -88,8 +81,6 @@ const fn primary_modifier_name(os: ShortcutOs) -> &'static str {
 }
 
 impl ShortcutsEditor {
-    /// The Settings page. `keywords` turns a row's search terms into the
-    /// match markers the Settings search uses.
     pub fn page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> SettingPage {
         let os = ShortcutOs::current();
         let style = display_style(cx);
@@ -115,7 +106,6 @@ impl ShortcutsEditor {
                     translate!("shortcuts-reset-all"),
                 ])),
             ));
-        // Only macOS has a symbol form to choose instead of text.
         if os == ShortcutOs::Mac {
             page = page.group(SettingGroup::new().item(
                 SettingItem::render(|_, _, cx| render_shortcut_display_item(cx)).keywords(keywords(
@@ -154,7 +144,6 @@ impl ShortcutsEditor {
         page.group(system)
     }
 
-    /// The page's introduction, with Reset All.
     fn render_intro(cx: &App) -> AnyElement {
         let customized = !config(cx).has_no_overrides();
         h_flex()
@@ -181,7 +170,6 @@ impl ShortcutsEditor {
             .into_any_element()
     }
 
-    /// Resets every shortcut, and offers to undo it from a notification.
     fn reset_all(window: &mut Window, cx: &mut App) {
         let previous = config(cx).clone();
         info!("Resetting all keyboard shortcuts");
@@ -215,9 +203,6 @@ impl ShortcutsEditor {
         );
     }
 
-    /// One shortcut: its name, a button per key (click to record new keys,
-    /// × to remove it), + to add another key, and Reset. A line under it
-    /// explains what is happening while recording, or what went wrong.
     fn render_row(def: &'static ShortcutDef, cx: &App) -> AnyElement {
         let Some(shortcut) = effective_for(def, cx) else {
             return div().into_any_element();
@@ -255,7 +240,6 @@ impl ShortcutsEditor {
             .into_any_element()
     }
 
-    /// A shortcut's key buttons, then + and Reset.
     fn render_keys(def: &'static ShortcutDef, shortcut: &EffectiveShortcut, changed: bool, cx: &App) -> AnyElement {
         let os = ShortcutOs::current();
         let adding = ShortcutRecorder::is_recording(def.id, CaptureMode::Add, cx);
@@ -334,7 +318,6 @@ impl ShortcutsEditor {
         .into_any_element()
     }
 
-    /// The line under a row, if there is something to say.
     fn render_note(def: &'static ShortcutDef, shortcut: &EffectiveShortcut, cx: &App) -> Option<AnyElement> {
         let os = ShortcutOs::current();
         let theme = cx.theme();
@@ -410,7 +393,6 @@ impl ShortcutsEditor {
         )
     }
 
-    /// A standard shortcut: its name and keys, which can't be changed.
     fn render_fixed_row(def: &'static ShortcutDef, cx: &App) -> AnyElement {
         let os = ShortcutOs::current();
         let keys = def.default_accelerators(os);
@@ -441,7 +423,6 @@ impl ShortcutsEditor {
     }
 }
 
-/// The Shortcut display choice: symbols or text, on macOS.
 fn render_shortcut_display_item(cx: &App) -> AnyElement {
     choice_row(
         cx,

@@ -40,7 +40,6 @@ use tracing::trace;
 /// The program name, used in help and completion scripts: the executable's
 /// name, not this crate's.
 pub const APP_NAME: &str = "watch-tower";
-/// What the program does, shown in help.
 const ABOUT: &str = "A desktop viewer for tailing and searching log files.";
 const STYLES: Styles = Styles::styled();
 const HELP_TEMPLATE: &str = r"

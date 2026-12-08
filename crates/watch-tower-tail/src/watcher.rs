@@ -108,7 +108,6 @@ pub fn start_watcher(path: &Path, dirty: &Arc<AtomicBool>, retry: bool) -> Optio
     Some(watcher)
 }
 
-/// The directory to watch for changes to `path`.
 fn watch_dir(path: &Path) -> Option<PathBuf> {
     let parent = path.parent()?;
     Some(if parent.as_os_str().is_empty() {

@@ -31,8 +31,6 @@ pub use line_text::DisplayLine;
 use regular_file::open_regular_file;
 pub use regular_file::{NotRegularFile, ReadProblem};
 
-/// `n` as a file offset or length. A `usize` always fits in a `u64` on the
-/// platforms this builds for; the saturation only keeps the conversion total.
 #[must_use]
 fn to_offset(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)

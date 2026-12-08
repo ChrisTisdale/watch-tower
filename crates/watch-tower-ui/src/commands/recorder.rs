@@ -16,12 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Records new keys for a shortcut.
-//!
-//! While recording, every keystroke in the Settings window is taken before the
-//! keymap sees it, so even keys such as Cmd+Q are recorded rather than acted
-//! on, and then checked and saved.
-
 use crate::commands::accelerator::{Accelerator, ShortcutOs};
 use crate::commands::conflicts::{BlockReason, Verdict, Warning};
 use crate::commands::registry::{ShortcutDef, effective_shortcuts, find, is_default};
@@ -31,12 +25,9 @@ use gpui_kit::{AnyWindowHandle, App, Global, KeystrokeEvent, Subscription, Windo
 use tracing::{debug, info};
 use watch_tower_config::ShortcutsConfig;
 
-/// Which of a shortcut's keys a recording sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureMode {
-    /// Replaces the key at this position.
     Replace(usize),
-    /// Adds another key.
     Add,
 }
 
@@ -47,22 +38,17 @@ struct Recording {
     mode: CaptureMode,
 }
 
-/// What to tell the user about the last keys recorded for a shortcut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Feedback {
-    /// The keys can't be used; recording goes on.
     Blocked(BlockReason, Accelerator),
-    /// Another shortcut has the keys. Nothing changed; the user can move them.
     Conflict {
         other: &'static ShortcutDef,
         accel: Accelerator,
         mode: CaptureMode,
     },
-    /// The keys were saved, with a caveat.
     Warn(Warning, Accelerator),
 }
 
-/// The recording in progress, and feedback on the last one.
 #[derive(Debug)]
 pub struct ShortcutRecorder {
     recording: Option<Recording>,
@@ -72,7 +58,6 @@ pub struct ShortcutRecorder {
 
 impl Global for ShortcutRecorder {}
 
-/// `current` with `accel` put in place as `mode` says.
 #[must_use]
 pub fn with_key(mut current: Vec<Accelerator>, accel: Accelerator, mode: CaptureMode) -> Vec<Accelerator> {
     match mode {
@@ -82,8 +67,6 @@ pub fn with_key(mut current: Vec<Accelerator>, accel: Accelerator, mode: Capture
     current
 }
 
-/// Stores `accelerators` for `def` in `config`, dropping the entry when they
-/// are the defaults.
 pub fn store(config: &mut ShortcutsConfig, def: &ShortcutDef, accelerators: &[Accelerator], os: ShortcutOs) {
     config.set(
         def.id,
@@ -92,7 +75,6 @@ pub fn store(config: &mut ShortcutsConfig, def: &ShortcutDef, accelerators: &[Ac
     );
 }
 
-/// The keys `def` has now, with the user's configuration applied.
 fn current_keys(config: &ShortcutsConfig, def: &ShortcutDef, os: ShortcutOs) -> Vec<Accelerator> {
     effective_shortcuts(config, os)
         .into_iter()
@@ -105,7 +87,6 @@ fn shortcuts_config(cx: &App) -> &ShortcutsConfig {
 }
 
 impl ShortcutRecorder {
-    /// Starts taking keystrokes for recording. Runs once, at startup.
     pub fn init(cx: &mut App) {
         let interceptor = cx.intercept_keystrokes(Self::on_keystroke);
         cx.set_global(Self {
@@ -115,8 +96,6 @@ impl ShortcutRecorder {
         });
     }
 
-    /// Starts recording keys for `def` in `window`. Asking again for the same
-    /// key stops recording.
     pub fn start(def: &'static ShortcutDef, mode: CaptureMode, window: &Window, cx: &mut App) {
         if Self::is_recording(def.id, mode, cx) {
             Self::stop(cx);
@@ -133,7 +112,6 @@ impl ShortcutRecorder {
         cx.refresh_windows();
     }
 
-    /// Stops recording without changing anything.
     pub fn stop(cx: &mut App) {
         let idle = cx
             .try_global::<Self>()
@@ -147,7 +125,6 @@ impl ShortcutRecorder {
         cx.refresh_windows();
     }
 
-    /// Whether keys are being recorded for `id` in `mode`.
     #[must_use]
     pub fn is_recording(id: &str, mode: CaptureMode, cx: &App) -> bool {
         cx.try_global::<Self>()
@@ -155,7 +132,6 @@ impl ShortcutRecorder {
             .is_some_and(|r| r.def.id == id && r.mode == mode)
     }
 
-    /// Whether keys are being recorded for `id`.
     #[must_use]
     pub fn is_recording_any(id: &str, cx: &App) -> bool {
         cx.try_global::<Self>()
@@ -163,7 +139,6 @@ impl ShortcutRecorder {
             .is_some_and(|r| r.def.id == id)
     }
 
-    /// Feedback on the last keys recorded for `id`.
     #[must_use]
     pub fn feedback(id: &str, cx: &App) -> Option<Feedback> {
         cx.try_global::<Self>()
@@ -196,7 +171,6 @@ impl ShortcutRecorder {
         Self::offer(recording, accel, os, cx);
     }
 
-    /// Checks recorded `accel` and saves it if it can be used.
     fn offer(recording: Recording, accel: Accelerator, os: ShortcutOs, cx: &mut App) {
         let def = recording.def;
         let effective = effective_shortcuts(shortcuts_config(cx), os);
@@ -240,8 +214,6 @@ impl ShortcutRecorder {
         });
     }
 
-    /// Moves the keys of a reported conflict from the other shortcut to the
-    /// one they were recorded for.
     pub fn use_here(id: &str, cx: &mut App) {
         let Some(Feedback::Conflict { other, accel, mode }) = Self::feedback(id, cx) else {
             return;
@@ -264,7 +236,6 @@ impl ShortcutRecorder {
         Self::stop(cx);
     }
 
-    /// Removes the key at `index` from `def`.
     pub fn remove(def: &'static ShortcutDef, index: usize, cx: &mut App) {
         let os = ShortcutOs::current();
         Self::stop(cx);
@@ -278,7 +249,6 @@ impl ShortcutRecorder {
         });
     }
 
-    /// Gives `def` its default keys again.
     pub fn reset(def: &'static ShortcutDef, cx: &mut App) {
         Self::stop(cx);
         AppState::update(cx, Changed::SHORTCUTS, |config| {

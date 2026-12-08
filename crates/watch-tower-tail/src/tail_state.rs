@@ -32,20 +32,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 use tracing::{debug, trace, warn};
 
-/// Pages read ahead on each side of the rows on screen, so scrolling a
-/// little finds them cached.
 const PREFETCH_PAGES: usize = 1;
 
 /// The most pages a scan reads back after it, the last ones it changed: more
 /// rows than a tall window shows, even when the last page has only one line.
 const SCAN_TAIL_PAGES: usize = 4;
 
-/// Whether a scan is running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScanState {
     Idle,
     Running,
-    /// The file changed while the scan was running; scan again when it ends.
     RunningWithRescan,
 }
 
@@ -64,7 +60,6 @@ pub struct ScanFinish {
 #[derive(Debug)]
 pub struct ScanJob {
     cursor: ScanCursor,
-    /// How many of the last pages the scan changes to read with it.
     tail_pages: usize,
     file: Arc<Mutex<Option<File>>>,
 }
@@ -93,7 +88,6 @@ impl ScanJob {
 #[derive(Debug)]
 pub struct ScanRun {
     result: io::Result<ScanDelta>,
-    /// The last pages the scan changed, read after it.
     pages: Option<io::Result<PageLoad>>,
 }
 
@@ -140,17 +134,12 @@ pub struct TailState {
     index: PagedFileIndex,
     last_error: Option<String>,
     last_problem: Option<ReadProblem>,
-    /// Size and modification time of the file at the last scan.
     file_len: Option<u64>,
     modified: Option<SystemTime>,
     is_tailing: bool,
     scan: ScanState,
-    /// The first scan hasn't finished yet.
     indexing: bool,
-    /// Display pages being read.
     loading_pages: HashSet<usize>,
-    /// The file handle display pages are read through, kept open between
-    /// reads and dropped when the file is replaced or a read fails.
     page_file: Arc<Mutex<Option<File>>>,
 }
 
@@ -174,7 +163,6 @@ impl TailState {
         state
     }
 
-    /// Records the file's size and modification time.
     fn read_metadata(&mut self) {
         let metadata = std::fs::metadata(self.path()).ok();
         self.file_len = metadata.as_ref().map(Metadata::len);
@@ -420,9 +408,6 @@ mod tests {
         })
     }
 
-    /// Rows at the tail keep their text while the file grows: the pages a
-    /// scan changes are read with it, so the frame that shows new lines
-    /// needs no page read and draws no empty row.
     #[rstest::rstest]
     #[case::one_line(numbered(0..10), numbered(10..11))]
     #[case::across_a_page_boundary(numbered(0..60), numbered(60..70))]
@@ -437,7 +422,6 @@ mod tests {
         std::fs::write(&path, &start).expect("write file");
         let mut state = TailState::new(path.clone());
         assert!(scan(&mut state).changed);
-        // The view shows the end of the file.
         let tail = |state: &TailState| state.len().saturating_sub(150)..state.len();
         let shown = tail(&state);
         lines(&mut state, shown);

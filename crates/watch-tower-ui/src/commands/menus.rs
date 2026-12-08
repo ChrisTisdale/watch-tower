@@ -16,9 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The application menus, built from the shortcut registry: each command
-//! names the menu items it has, so its keys show next to them.
-
 use crate::commands::accelerator::ShortcutOs;
 use crate::commands::placement::{MenuName, MenuSlot};
 use crate::commands::registry::{SHORTCUTS, ShortcutDef};
@@ -26,15 +23,12 @@ use gpui_kit::{App, Menu, MenuItem};
 use tracing::debug;
 use watch_tower_localization::translate;
 
-/// One place in a menu, before it is turned into a menu item.
 #[derive(Clone, Copy)]
 enum MenuEntry {
     Separator,
     Command(&'static ShortcutDef, &'static MenuSlot),
 }
 
-/// The menus on `os` and what goes in each, in order: every command's menu
-/// slots from the shortcut registry.
 fn menu_layout(os: ShortcutOs) -> Vec<(MenuName, Vec<MenuEntry>)> {
     MenuName::ALL
         .into_iter()
@@ -61,10 +55,6 @@ fn menu_layout(os: ShortcutOs) -> Vec<(MenuName, Vec<MenuEntry>)> {
         .collect()
 }
 
-/// Sets the application menus, building them again when they are already
-/// set. On macOS the menus show each action's keys as
-/// they were when the menus were built, and their text is in the display
-/// language, so this runs after the shortcuts or the language change.
 pub fn rebuild(cx: &App) {
     debug!("Setting the application menus");
     let menus: Vec<Menu> = menu_layout(ShortcutOs::current())
@@ -74,7 +64,6 @@ pub fn rebuild(cx: &App) {
     cx.set_menus(menus);
 }
 
-/// A menu's items. A separator is kept only between two items.
 fn items(entries: &[MenuEntry]) -> Vec<MenuItem> {
     let mut items = Vec::new();
     let mut separator = false;
@@ -103,8 +92,6 @@ fn items(entries: &[MenuEntry]) -> Vec<MenuItem> {
 mod tests {
     use super::*;
 
-    /// Each menu as its title key and its items: label keys, and `-` for a
-    /// separator.
     fn outline(os: ShortcutOs) -> Vec<(&'static str, Vec<String>)> {
         menu_layout(os)
             .into_iter()

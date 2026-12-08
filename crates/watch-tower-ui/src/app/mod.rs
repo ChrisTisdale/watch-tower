@@ -16,9 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The application window: the root view with its dock of sessions, the
-//! status bar and the empty state.
-
 pub mod about_dialog;
 pub mod application;
 pub mod empty_state;

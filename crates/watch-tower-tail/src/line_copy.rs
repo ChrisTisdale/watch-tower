@@ -31,8 +31,6 @@ use tracing::{error, trace};
 /// The most text one copy puts on the clipboard.
 pub const MAX_COPY_BYTES: usize = 64 * 1024 * 1024;
 
-/// A run of consecutive lines: where its page starts, how many lines of the
-/// page come before it, and how many lines it has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LineSpan {
     pub(super) page_start: u64,
