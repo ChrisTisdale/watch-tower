@@ -19,6 +19,7 @@
 //! The application window: the root view with its dock of sessions, the
 //! status bar and the empty state.
 
+pub mod about_dialog;
 pub mod application;
 pub mod empty_state;
 pub mod single_window;

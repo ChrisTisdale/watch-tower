@@ -22,11 +22,11 @@
 
 use crate::commands::accelerator::{Accelerator, ShortcutOs};
 use crate::commands::actions::{
-    ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6, ActivateTab7,
-    ActivateTab8, CloseActiveTab, CloseSettings, CopySelection, ExtendSelectionDown, ExtendSelectionPageDown,
-    ExtendSelectionPageUp, ExtendSelectionUp, JumpToBottom, JumpToTop, NextTab, OpenFile, OpenSettings, PreviousTab,
-    Quit, ResetZoom, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage,
-    SelectPreviousRow, ToggleTailFollow, ZoomIn, ZoomOut,
+    About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
+    ActivateTab7, ActivateTab8, CloseActiveTab, CloseSettings, CopySelection, ExtendSelectionDown,
+    ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp, JumpToBottom, JumpToTop, NextTab, OpenFile,
+    OpenSettings, PreviousTab, Quit, ResetZoom, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage,
+    SelectNextRow, SelectPreviousPage, SelectPreviousRow, ToggleTailFollow, ZoomIn, ZoomOut,
 };
 use crate::commands::conflicts::{self, Verdict};
 use crate::commands::placement::{EmptySlot, MenuName, MenuSlot};
@@ -254,7 +254,9 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     },
     ShortcutDef {
         menu: &[
-            MenuSlot::new(MenuName::App, 20, "menu-settings").on(MAC),
+            MenuSlot::new(MenuName::App, 20, "menu-settings")
+                .after_separator()
+                .on(MAC),
             MenuSlot::new(MenuName::File, 40, "menu-settings")
                 .after_separator()
                 .on(NOT_MAC),
@@ -271,6 +273,17 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
             All(&["Mod+,"]),
             MAC
         )
+    },
+    ShortcutDef {
+        menu: &[
+            MenuSlot::new(MenuName::App, 10, "about-title").on(MAC),
+            MenuSlot::new(MenuName::Help, 10, "about-title").on(NOT_MAC),
+        ],
+        empty_state: Some(EmptySlot {
+            label_key: "empty-about",
+            icon: IconName::Info,
+        }),
+        ..shortcut!("app.about", About, Global, App, All(&[]))
     },
     ShortcutDef {
         menu: &[
@@ -670,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn the_empty_window_offers_open_and_settings() {
+    fn the_empty_window_offers_open_settings_and_about() {
         let rows: Vec<_> = SHORTCUTS
             .iter()
             .filter_map(|def| {
@@ -681,7 +694,11 @@ mod tests {
             .collect();
         assert_eq!(
             rows,
-            [("file.open", "empty-open-file"), ("app.settings", "empty-settings")]
+            [
+                ("file.open", "empty-open-file"),
+                ("app.settings", "empty-settings"),
+                ("app.about", "empty-about")
+            ]
         );
     }
 

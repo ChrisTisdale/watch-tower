@@ -33,10 +33,11 @@ pub enum MenuName {
     Edit,
     View,
     Go,
+    Help,
 }
 
 impl MenuName {
-    pub const ALL: [Self; 5] = [Self::App, Self::File, Self::Edit, Self::View, Self::Go];
+    pub const ALL: [Self; 6] = [Self::App, Self::File, Self::Edit, Self::View, Self::Go, Self::Help];
 
     /// The localization key of the menu's title.
     #[must_use]
@@ -47,6 +48,7 @@ impl MenuName {
             Self::Edit => "menu-edit",
             Self::View => "menu-view",
             Self::Go => "menu-go",
+            Self::Help => "menu-help",
         }
     }
 

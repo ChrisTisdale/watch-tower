@@ -19,8 +19,9 @@
 use crate::app::empty_state::EmptyStateView;
 use crate::app::status_bar::{render_status_bar, updated_label};
 use crate::commands::actions::{
-    ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6, ActivateTab7,
-    ActivateTab8, ClearRecentFiles, CloseActiveTab, NextTab, OpenFile, OpenRecentFile, PreviousTab, RemoveRecentFile,
+    About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
+    ActivateTab7, ActivateTab8, ClearRecentFiles, CloseActiveTab, NextTab, OpenFile, OpenRecentFile, PreviousTab,
+    RemoveRecentFile,
 };
 use crate::controls::{display_file_name, display_path};
 use crate::session::file_session_panel::FileSessionPanel;
@@ -395,6 +396,11 @@ impl WatchTower {
     }
 
     pub fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Cmd+W closes a dialog (About) first, like a window on top.
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+            return;
+        }
         self.refresh_active_panel(window, cx);
         let target = self.active_session().cloned();
 
@@ -578,6 +584,7 @@ impl Render for WatchTower {
             .on_action(cx.listener(|this, _: &CloseActiveTab, window, cx| {
                 this.close_active_tab(window, cx);
             }))
+            .on_action(|_: &About, window, cx| crate::app::about_dialog::open(window, cx))
             .on_action(cx.listener(|this, action: &OpenRecentFile, window, cx| {
                 this.open_file(action.path.clone(), window, cx);
             }))

@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::app::about_dialog;
 use crate::settings;
 use crate::state::{AppState, Changed};
 use gpui_kit::{App, AppContext as _};
@@ -67,6 +68,7 @@ mod action_defs {
             OpenSettings,
             CloseSettings,
             ClearRecentFiles,
+            About,
         ]
     );
 }
@@ -108,6 +110,19 @@ fn open_file_action(_: &OpenFile, cx: &mut App) {
     }
 }
 
+fn about_action(_: &About, cx: &mut App) {
+    debug!("Global About action received");
+    let Some(window_handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+        warn!("About action triggered but no window is open");
+        return;
+    };
+    if let Err(err) = cx.update_window(window_handle, |_, window, cx| {
+        about_dialog::open(window, cx);
+    }) {
+        warn!(error = %err, "Failed to open the About dialog in the window");
+    }
+}
+
 /// The content font size after a zoom step of `delta` points (0 resets it),
 /// kept within the supported range.
 #[must_use]
@@ -138,7 +153,8 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|_: &ZoomOut, cx| zoom(-1, cx));
     cx.on_action(|_: &ResetZoom, cx| zoom(0, cx));
     cx.on_action(|_: &OpenSettings, cx| settings::open_window(cx));
-    trace!("Action handlers registered: Quit, OpenFile, ZoomIn, ZoomOut, ResetZoom, OpenSettings");
+    cx.on_action(about_action);
+    trace!("Action handlers registered: Quit, OpenFile, ZoomIn, ZoomOut, ResetZoom, OpenSettings, About");
 }
 
 #[cfg(test)]

@@ -145,7 +145,10 @@ mod tests {
     #[test]
     fn mac_menus_keep_their_places() {
         let mut expected = vec![
-            menu("app-name", &["menu-settings", "-", "menu-quit-app"]),
+            menu(
+                "app-name",
+                &["about-title", "-", "menu-settings", "-", "menu-quit-app"],
+            ),
             menu("menu-file", &["menu-open", "-", "menu-close-tab"]),
         ];
         expected.extend(shared_menus());
@@ -160,6 +163,7 @@ mod tests {
                 &["menu-open", "-", "menu-close-tab", "-", "menu-settings", "-", quit],
             )];
             expected.extend(shared_menus());
+            expected.push(menu("menu-help", &["about-title"]));
             assert_eq!(outline(os), expected, "{os:?}");
         }
     }
