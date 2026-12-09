@@ -80,7 +80,12 @@ impl ScanJob {
                 Some(request.read(&mut file))
             }
         });
-        ScanRun { result, pages }
+        let metadata = std::fs::metadata(self.cursor.path()).ok();
+        ScanRun {
+            result,
+            pages,
+            metadata,
+        }
     }
 }
 
@@ -89,6 +94,7 @@ impl ScanJob {
 pub struct ScanRun {
     result: io::Result<ScanDelta>,
     pages: Option<io::Result<PageLoad>>,
+    metadata: Option<Metadata>,
 }
 
 /// Display pages to read off the UI thread with [`PageJob::read`].
@@ -147,7 +153,7 @@ impl TailState {
     /// The state of `path` before its first scan.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
-        let mut state = Self {
+        Self {
             index: PagedFileIndex::new(path),
             last_error: None,
             last_problem: None,
@@ -158,14 +164,11 @@ impl TailState {
             indexing: true,
             loading_pages: HashSet::new(),
             page_file: Arc::new(Mutex::new(None)),
-        };
-        state.read_metadata();
-        state
+        }
     }
 
-    fn read_metadata(&mut self) {
-        let metadata = std::fs::metadata(self.path()).ok();
-        self.file_len = metadata.as_ref().map(Metadata::len);
+    fn set_metadata(&mut self, metadata: Option<&Metadata>) {
+        self.file_len = metadata.map(Metadata::len);
         self.modified = metadata.and_then(|metadata| metadata.modified().ok());
     }
 
@@ -263,12 +266,16 @@ impl TailState {
 
     /// Applies the result of the scan [`Self::begin_scan`] started.
     pub fn finish_scan(&mut self, run: ScanRun) -> ScanFinish {
-        let ScanRun { result, pages } = run;
+        let ScanRun {
+            result,
+            pages,
+            metadata,
+        } = run;
         let rescan = self.scan == ScanState::RunningWithRescan;
         self.scan = ScanState::Idle;
         let was_indexing = std::mem::replace(&mut self.indexing, false);
         let generation = self.index.generation();
-        self.read_metadata();
+        self.set_metadata(metadata.as_ref());
         let changed = match result {
             Ok(delta) => {
                 let had_error = self.last_error.take().is_some();
@@ -286,11 +293,9 @@ impl TailState {
         };
 
         if self.index.generation() != generation {
-            // The file was replaced: read pages through a fresh handle.
-            *self
-                .page_file
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = None;
+            // A read stuck on a network share may hold the old handle's lock,
+            // so replace the handle instead of waiting on it from the UI thread.
+            self.page_file = Arc::new(Mutex::new(None));
         }
         match pages {
             Some(Ok(load)) => {

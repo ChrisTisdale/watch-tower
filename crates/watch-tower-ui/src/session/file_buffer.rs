@@ -35,6 +35,7 @@ const METADATA_CHECK_TICKS: u32 = 10;
 pub struct FileBufferModel {
     state: TailState,
     watcher: Option<RecommendedWatcher>,
+    watcher_starting: bool,
     dirty: Arc<AtomicBool>,
     _poll_task: Option<Task<()>>,
 }
@@ -43,7 +44,6 @@ impl FileBufferModel {
     pub fn open(path: PathBuf, cx: &mut Context<Self>) -> Self {
         info!(path = %path.display(), "Opening file buffer model and starting live tail watcher");
         let dirty = Arc::new(AtomicBool::new(false));
-        let watcher = start_watcher(&path, &dirty, false);
         let poll_task = Some(Self::start_coalesce_loop(
             Arc::clone(&dirty),
             path.clone(),
@@ -51,10 +51,12 @@ impl FileBufferModel {
         ));
         let mut model = Self {
             state: TailState::new(path),
-            watcher,
+            watcher: None,
+            watcher_starting: false,
             dirty,
             _poll_task: poll_task,
         };
+        model.start_watcher(false, cx);
         model.refresh_from_disk(cx);
         model
     }
@@ -199,8 +201,8 @@ impl FileBufferModel {
                 }
                 let ok = this
                     .update(cx, |model, cx| {
-                        if metadata.is_some() {
-                            model.ensure_watcher();
+                        if metadata.is_some() && model.watcher.is_none() {
+                            model.start_watcher(true, cx);
                         }
                         let changed = metadata
                             .as_ref()
@@ -218,10 +220,27 @@ impl FileBufferModel {
         })
     }
 
-    fn ensure_watcher(&mut self) {
-        if self.watcher.is_none() {
-            self.watcher = start_watcher(self.state.path(), &self.dirty, true);
+    fn start_watcher(&mut self, retry: bool, cx: &Context<Self>) {
+        if self.watcher_starting {
+            return;
         }
+        self.watcher_starting = true;
+        let path = self.state.path().to_path_buf();
+        let dirty = Arc::clone(&self.dirty);
+        cx.spawn(async move |this, cx| {
+            let watcher = cx
+                .background_executor()
+                .spawn(async move { start_watcher(&path, &dirty, retry) })
+                .await;
+            let updated = this.update(cx, |model, _| {
+                model.watcher_starting = false;
+                model.watcher = watcher;
+            });
+            if updated.is_err() {
+                trace!("File closed before its watcher started; dropping it");
+            }
+        })
+        .detach();
     }
 }
 

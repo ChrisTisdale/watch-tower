@@ -177,12 +177,12 @@ impl SessionState {
     }
 
     #[must_use]
-    pub fn recent_entries(&self) -> Vec<RecentFile> {
+    pub fn recent_entries(&self, exists: impl Fn(&Path) -> bool) -> Vec<RecentFile> {
         self.recent_files
             .iter()
             .map(|p| RecentFile {
                 path: p.clone(),
-                exists: p.is_file(),
+                exists: exists(p),
             })
             .collect()
     }
@@ -230,7 +230,7 @@ mod tests {
         let mut state = SessionState::default();
         state.add_recent(&missing);
         state.add_recent(&present);
-        let entries = state.recent_entries();
+        let entries = state.recent_entries(Path::is_file);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             entries,

@@ -73,12 +73,10 @@ fn on_run(config: AppConfig, files: Vec<PathBuf>, cx: &mut App) {
     debug!("Opening primary application window");
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
-            let mut watch_tower = WatchTower::new(window, cx);
+            let watch_tower = WatchTower::new(window, cx);
             let mut files = files;
             files.sort_by(|a, b| natural_sort::natural_path_cmp(a, b));
-            for path in files {
-                watch_tower.open_file(path, window, cx);
-            }
+            WatchTower::open_files(files, false, window, cx);
             watch_tower
         })
     });

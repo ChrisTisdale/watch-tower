@@ -39,10 +39,11 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, Selectable as _, Sizable as _, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Stateful, Styled as _,
-    Subscription, Task, WeakEntity, Window, div,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Stateful,
+    Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -66,6 +67,9 @@ pub struct WatchTower {
     open_sessions: Vec<Entity<FileSessionPanel>>,
     active_panel: Option<PanelId>,
     session_state: SessionState,
+    recent_presence: HashMap<PathBuf, bool>,
+    recent_checks: HashSet<PathBuf>,
+    file_keys: HashMap<EntityId, PathBuf>,
     pending_geometry: Option<PendingGeometry>,
     save_bounds_task: Option<Task<()>>,
     status_age: Option<String>,
@@ -168,6 +172,10 @@ impl WatchTower {
                     let before_len = this.open_sessions.len();
                     this.open_sessions
                         .retain(|session| area_ref.panel(PanelId::from(session.entity_id())).is_some());
+                    this.prune_file_keys();
+                    if before_len > 0 && this.open_sessions.is_empty() {
+                        this.check_recent_files(cx);
+                    }
                     if this.open_sessions.len() != before_len {
                         debug!(
                             closed = before_len - this.open_sessions.len(),
@@ -194,13 +202,16 @@ impl WatchTower {
             std::future::ready(())
         });
 
-        Self {
+        let mut this = Self {
             dock_area,
             _dock_skin: skin,
             focus_handle,
             open_sessions: Vec::new(),
             active_panel: None,
             session_state: SessionState::load(),
+            recent_presence: HashMap::new(),
+            recent_checks: HashSet::new(),
+            file_keys: HashMap::new(),
             pending_geometry: None,
             save_bounds_task: None,
             status_age: None,
@@ -209,6 +220,34 @@ impl WatchTower {
             _bounds_subscription: bounds_subscription,
             _release_subscription: release_subscription,
             _quit_subscription: quit_subscription,
+        };
+        this.check_recent_files(cx);
+        this
+    }
+
+    fn check_recent_files(&mut self, cx: &Context<Self>) {
+        for path in &self.session_state.recent_files {
+            if !self.recent_checks.insert(path.clone()) {
+                continue;
+            }
+            let path = path.clone();
+            cx.spawn(async move |this, cx| {
+                let probe = path.clone();
+                let exists = cx
+                    .background_executor()
+                    .spawn(async move { probe.is_file() })
+                    .await;
+                let updated = this.update(cx, |this, cx| {
+                    this.recent_checks.remove(&path);
+                    if this.recent_presence.insert(path, exists) != Some(exists) {
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    trace!("Window closed before a recent file was checked");
+                }
+            })
+            .detach();
         }
     }
 
@@ -261,7 +300,8 @@ impl WatchTower {
 
     #[must_use]
     pub fn recent_files(&self) -> Vec<RecentFile> {
-        self.session_state.recent_entries()
+        self.session_state
+            .recent_entries(|path| self.recent_presence.get(path).copied().unwrap_or(true))
     }
 
     fn notify_config_problem(window: &Window, cx: &mut Context<Self>) {
@@ -335,11 +375,38 @@ impl WatchTower {
         self.session_state.save();
     }
 
-    pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_files(paths: Vec<PathBuf>, only_files: bool, window: &Window, cx: &Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let resolved = cx
+                .background_executor()
+                .spawn(async move {
+                    paths
+                        .into_iter()
+                        .filter(|path| !only_files || path.is_file())
+                        .map(|path| {
+                            let key = file_key(&path);
+                            (path, key)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let updated = this.update_in(cx, |this, window, cx| {
+                for (path, key) in resolved {
+                    this.open_resolved(path, key, window, cx);
+                }
+            });
+            if updated.is_err() {
+                trace!("Window closed before files to open were resolved");
+            }
+        })
+        .detach();
+    }
+
+    fn open_resolved(&mut self, path: PathBuf, key: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(existing) = self
             .open_sessions
             .iter()
-            .find(|s| is_same_file(s.read(cx).path(), &path))
+            .find(|s| self.file_keys.get(&s.entity_id()) == Some(&key) || s.read(cx).path() == path)
         {
             info!(path = %path.display(), "Activating existing tab for file");
             let panel_id = PanelId::from(existing.entity_id());
@@ -354,6 +421,7 @@ impl WatchTower {
         self.session_state.add_recent(&path);
         self.session_state.save();
         let session = cx.new(|cx| FileSessionPanel::new(path, cx));
+        self.file_keys.insert(session.entity_id(), key);
         self.open_sessions.push(session.clone());
 
         debug!(path = %logged_path, total_open_tabs = self.open_sessions.len(), "Adding session panel to dock area");
@@ -363,6 +431,11 @@ impl WatchTower {
         });
         self.refresh_active_panel(window, cx);
         cx.notify();
+    }
+
+    fn prune_file_keys(&mut self) {
+        let open: HashSet<EntityId> = self.open_sessions.iter().map(Entity::entity_id).collect();
+        self.file_keys.retain(|id, _| open.contains(id));
     }
 
     pub fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -385,6 +458,10 @@ impl WatchTower {
         });
         self.open_sessions
             .retain(|s| s.entity_id() != session.entity_id());
+        self.prune_file_keys();
+        if self.open_sessions.is_empty() {
+            self.check_recent_files(cx);
+        }
         debug!(
             remaining_tabs = self.open_sessions.len(),
             "Tab session closed"
@@ -536,14 +613,10 @@ impl Render for WatchTower {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+            .on_drop(cx.listener(|_this, paths: &ExternalPaths, window, cx| {
                 let mut paths = paths.paths().to_vec();
                 paths.sort_by(|a, b| crate::natural_sort::natural_path_cmp(a, b));
-                for path in &paths {
-                    if path.is_file() {
-                        this.open_file(path.clone(), window, cx);
-                    }
-                }
+                Self::open_files(paths, true, window, cx);
             }))
             .on_action(cx.listener(|_this, _: &OpenFile, window, cx| {
                 open_file_dialog(cx.weak_entity(), window.window_handle(), cx);
@@ -552,8 +625,8 @@ impl Render for WatchTower {
                 this.close_active_tab(window, cx);
             }))
             .on_action(|_: &About, window, cx| crate::app::about_dialog::open(window, cx))
-            .on_action(cx.listener(|this, action: &OpenRecentFile, window, cx| {
-                this.open_file(action.path.clone(), window, cx);
+            .on_action(cx.listener(|_this, action: &OpenRecentFile, window, cx| {
+                Self::open_files(vec![action.path.clone()], false, window, cx);
             }))
             .on_action(cx.listener(|this, action: &RemoveRecentFile, _, cx| {
                 this.session_state.remove_recent(&action.path);
@@ -580,16 +653,8 @@ impl Render for WatchTower {
     }
 }
 
-/// Whether `a` and `b` name the same file, even through a symbolic link, a
-/// `..` segment or different case on a case-insensitive file system. Paths
-/// that can't be resolved, such as a file that no longer exists, are compared
-/// as written.
-fn is_same_file(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
-            (Ok(a), Ok(b)) if a == b
-        )
+fn file_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindowHandle, cx: &App) {
@@ -609,10 +674,8 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
         paths.sort_by(|a, b| crate::natural_sort::natural_path_cmp(a, b));
         info!(count = paths.len(), "Files chosen in the file dialog");
         if let Err(err) = cx.update_window(window_handle, |_, window, cx| {
-            if let Err(err) = watch_tower.update(cx, |app, cx| {
-                for path in paths {
-                    app.open_file(path, window, cx);
-                }
+            if let Err(err) = watch_tower.update(cx, |_, cx| {
+                WatchTower::open_files(paths, false, window, cx);
             }) {
                 error!(?err, "Couldn't open the chosen files");
             }
@@ -625,33 +688,33 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
 
 #[cfg(test)]
 mod tests {
-    use super::{TabTarget, choose_active_panel, displayed_panels, is_same_file, target_tab};
+    use super::{TabTarget, choose_active_panel, displayed_panels, file_key, target_tab};
     use rstest::rstest;
     use std::path::Path;
 
     #[test]
-    fn same_file_is_found_through_other_spellings_of_its_path() {
+    fn file_keys_match_for_other_spellings_of_a_path() {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let root = tmp.path().to_path_buf();
         std::fs::create_dir_all(root.join("sub")).unwrap();
         let file = root.join("app.log");
         std::fs::write(&file, "line").unwrap();
         std::fs::write(root.join("other.log"), "line").unwrap();
-        assert!(is_same_file(&file, &root.join("sub/../app.log")));
-        assert!(!is_same_file(&file, &root.join("other.log")));
-        assert!(is_same_file(
-            Path::new("/missing/a.log"),
+        assert_eq!(file_key(&file), file_key(&root.join("sub/../app.log")));
+        assert_ne!(file_key(&file), file_key(&root.join("other.log")));
+        assert_eq!(
+            file_key(Path::new("/missing/a.log")),
             Path::new("/missing/a.log")
-        ));
-        assert!(!is_same_file(
-            Path::new("/missing/a.log"),
-            Path::new("/missing/b.log")
-        ));
+        );
+        assert_ne!(
+            file_key(Path::new("/missing/a.log")),
+            file_key(Path::new("/missing/b.log"))
+        );
         #[cfg(unix)]
         {
             let link = root.join("latest.log");
             std::os::unix::fs::symlink(&file, &link).unwrap();
-            assert!(is_same_file(&file, &link));
+            assert_eq!(file_key(&file), file_key(&link));
         }
     }
     use gpui_kit::component::dock::PanelId;
