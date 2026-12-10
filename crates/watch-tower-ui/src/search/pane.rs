@@ -34,8 +34,8 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Task, WeakEntity, Window, div, prelude::*, px,
+    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -47,6 +47,9 @@ use watch_tower_localization::{isolate, translate};
 use watch_tower_search::{MAX_SEARCH_RESULTS, SearchError, SearchProgress, SearchStart, search_file_from};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
+/// How long the "+N new" tag stays after live search finds new matches.
+const NEW_MATCHES_VISIBLE: Duration = Duration::from_secs(3);
+const NEW_MATCHES_FADE_IN: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SearchCursor {
@@ -154,6 +157,7 @@ pub fn placeholder_for(use_regex: bool) -> String {
 pub enum CountLabel {
     None,
     Searching,
+    NoMatches,
     Matches {
         count: usize,
         current: Option<usize>,
@@ -163,17 +167,16 @@ pub enum CountLabel {
 
 impl CountLabel {
     #[must_use]
-    pub const fn new(
-        query_empty: bool,
-        searching: bool,
-        count: usize,
-        current: Option<usize>,
-        limit_reached: bool,
-    ) -> Self {
-        if query_empty {
+    /// `hidden` is set without a query, and while the query has an error:
+    /// the error has its own message under the field, and a count beside it
+    /// would only describe the previous query's results.
+    pub const fn new(hidden: bool, searching: bool, count: usize, current: Option<usize>, limit_reached: bool) -> Self {
+        if hidden {
             Self::None
         } else if searching && count == 0 {
             Self::Searching
+        } else if count == 0 {
+            Self::NoMatches
         } else {
             Self::Matches {
                 count,
@@ -187,14 +190,16 @@ impl CountLabel {
         match *self {
             Self::None => None,
             Self::Searching => Some(translate!("search-searching")),
+            Self::NoMatches => Some(translate!("search-match-none")),
             Self::Matches {
                 count,
                 current: Some(current),
-                ..
-            } if current < count => Some(translate!("search-match-position", {
-                "current" => current + 1,
-                "count" => count,
-            })),
+                limit_reached,
+            } if current < count => Some(if limit_reached {
+                translate!("search-match-position-limit", { "current" => current + 1, "count" => count })
+            } else {
+                translate!("search-match-position", { "current" => current + 1, "count" => count })
+            }),
             Self::Matches {
                 count,
                 limit_reached: true,
@@ -203,6 +208,24 @@ impl CountLabel {
             Self::Matches { count, .. } => Some(translate!("search-match-count", { "count" => count })),
         }
     }
+
+    const fn tone(&self) -> CountTone {
+        match *self {
+            Self::NoMatches => CountTone::Danger,
+            Self::Matches {
+                limit_reached: true,
+                ..
+            } => CountTone::Warning,
+            _ => CountTone::Muted,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CountTone {
+    Muted,
+    Warning,
+    Danger,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +296,11 @@ pub struct SearchPane {
     cursor: Option<SearchCursor>,
     refresh_pending: bool,
     freshness: Freshness,
+    /// Matches live search appended recently, shown as "+N new" for a moment.
+    new_matches: usize,
+    /// Restarts the tag's fade-in each time more matches arrive.
+    new_matches_batch: usize,
+    hide_new_matches: Option<Task<()>>,
 }
 
 impl SearchPane {
@@ -326,6 +354,9 @@ impl SearchPane {
             } else {
                 Freshness::Paused
             },
+            new_matches: 0,
+            new_matches_batch: 0,
+            hide_new_matches: None,
         }
     }
 
@@ -456,6 +487,8 @@ impl SearchPane {
 
     fn start_search(&mut self, delay: Option<Duration>, cx: &mut Context<Self>) {
         self.cursor = None;
+        self.new_matches = 0;
+        self.hide_new_matches.take();
         self.refresh_pending = false;
         if self.freshness == Freshness::OutOfDate {
             self.freshness = Freshness::Paused;
@@ -589,6 +622,7 @@ impl SearchPane {
                 });
                 if from.is_some() {
                     if !progress.matches.is_empty() {
+                        self.note_new_matches(progress.matches.len(), cx);
                         self.results_view
                             .update(cx, |view, cx| view.append_matches(progress.matches, cx));
                     }
@@ -611,6 +645,46 @@ impl SearchPane {
                 self.set_error(QueryError::Failed, cx);
             }
         }
+    }
+
+    /// Shows "+N new" beside the count, adding to it while more arrive, and
+    /// hides it once no more have arrived for a moment.
+    fn note_new_matches(&mut self, added: usize, cx: &Context<Self>) {
+        self.new_matches += added;
+        self.new_matches_batch += 1;
+        // Replacing the task cancels the previous timer.
+        self.hide_new_matches
+            .replace(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(NEW_MATCHES_VISIBLE).await;
+                this.update(cx, |pane, cx| {
+                    pane.new_matches = 0;
+                    cx.notify();
+                })
+                .ok();
+            }));
+    }
+
+    fn render_new_matches(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        if self.new_matches == 0 {
+            return None;
+        }
+        let theme = cx.theme();
+        Some(
+            div()
+                .flex_shrink_0()
+                .px_1p5()
+                .rounded_full()
+                .bg(theme.primary)
+                .text_color(theme.primary_foreground)
+                .text_xs()
+                .whitespace_nowrap()
+                .child(translate!("search-match-new", { "count" => self.new_matches }))
+                .with_animation(
+                    ("search-new-matches", self.new_matches_batch),
+                    Animation::new(NEW_MATCHES_FADE_IN),
+                    Styled::opacity,
+                ),
+        )
     }
 
     fn error_text(&self) -> Option<String> {
@@ -636,13 +710,18 @@ impl SearchPane {
         let results = self.results_view.read(cx);
         let has_query = self.has_query(cx);
         let label = CountLabel::new(
-            !has_query,
+            !has_query || self.error.is_some(),
             self.running.is_some(),
             results.len(),
             results.current(),
             self.cursor.is_some_and(|c| c.limit_reached),
         );
         let label_text = label.text().unwrap_or_default();
+        let label_color = match label.tone() {
+            CountTone::Muted => muted,
+            CountTone::Warning => ensure_contrast(theme.warning, theme.background, MIN_TEXT_CONTRAST),
+            CountTone::Danger => ensure_contrast(theme.danger, theme.background, MIN_TEXT_CONTRAST),
+        };
         let count_width = if window.viewport_size().width < NARROW_WINDOW_WIDTH {
             NARROW_MATCH_COUNT_WIDTH
         } else {
@@ -669,6 +748,7 @@ impl SearchPane {
                             )
                             .child(Spinner::new().xsmall().color(muted)),
                     )
+                    .children(self.render_new_matches(cx))
                     .child(
                         LiveRegion::new("search-match-count", label_text)
                             .w(count_width)
@@ -678,7 +758,7 @@ impl SearchPane {
                             .text_ellipsis()
                             .text_right()
                             .text_xs()
-                            .text_color(muted),
+                            .text_color(label_color),
                     )
                     .child(
                         Button::new("search-clear")
@@ -996,12 +1076,39 @@ mod tests {
     #[test]
     fn count_shows_position_while_navigating() {
         let label = CountLabel::new(false, false, 109, Some(11), false);
-        assert_eq!(label.text().as_deref(), Some("12 / 109"));
+        assert_eq!(label.text().as_deref(), Some("12 of 109"));
     }
 
     #[test]
     fn count_marks_the_result_limit() {
         let label = CountLabel::new(false, false, 50_000, None, true);
-        assert!(label.text().is_some_and(|text| text.contains('+')));
+        assert!(label.text().is_some_and(|text| text.ends_with("+ matches")));
+        assert_eq!(label.tone(), CountTone::Warning);
+        let stepping = CountLabel::new(false, false, 50_000, Some(0), true);
+        assert!(
+            stepping
+                .text()
+                .is_some_and(|text| text.starts_with("1 of ") && text.ends_with('+'))
+        );
+    }
+
+    #[test]
+    fn count_says_no_matches_when_a_search_finds_nothing() {
+        let label = CountLabel::new(false, false, 0, None, false);
+        assert_eq!(label, CountLabel::NoMatches);
+        assert_eq!(label.text().as_deref(), Some("No matches"));
+        assert_eq!(label.tone(), CountTone::Danger);
+    }
+
+    #[test]
+    fn count_is_hidden_while_the_query_has_an_error() {
+        assert_eq!(
+            CountLabel::new(true, false, 0, None, false),
+            CountLabel::None
+        );
+        assert_eq!(
+            CountLabel::new(true, false, 183, Some(2), false),
+            CountLabel::None
+        );
     }
 }

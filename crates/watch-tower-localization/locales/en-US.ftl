@@ -356,7 +356,10 @@ search-match-count = { $count ->
    *[other] { $count } matches
 }
 search-match-count-limit = { $count }+ matches
-search-match-position = { $current } / { $count }
+search-match-none = No matches
+search-match-position = { $current } of { $count }
+search-match-position-limit = { $current } of { $count }+
+search-match-new = +{ $count } new
 search-error = Search failed. Check the search expression and file, or consult the logs for details.
 search-pattern-error-at = { $message } at position { $position }
 search-no-matches = No matches for “{ $query }”
