@@ -239,13 +239,13 @@ pub(super) fn render_preview(
         .iter()
         .enumerate()
         .map(|(ix, text)| {
-            let (line, style) = row_cx.prepare(text);
+            let row = row_cx.prepare(text);
             render_row(
                 RowSpec {
                     id: ("preview-row", ix).into(),
                     line_number: first_line + ix,
-                    line,
-                    style,
+                    line: row.line,
+                    style: row.style,
                     selected: false,
                     cursor: false,
                     flash: None,

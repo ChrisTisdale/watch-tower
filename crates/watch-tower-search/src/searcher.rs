@@ -73,8 +73,11 @@ impl SearchError {
 pub fn build_matcher(options: MatchOptions, pattern: &str) -> Result<RegexMatcher, SearchError> {
     matcher_builder(options).build(pattern).map_err(|err| {
         warn!(error = %err, "Failed to compile regex matcher");
-        let (message, column) = parse_pattern_error(&err.to_string(), pattern);
-        SearchError::InvalidPattern { message, column }
+        let error = parse_pattern_error(&err.to_string(), pattern);
+        SearchError::InvalidPattern {
+            message: error.message,
+            column: error.column,
+        }
     })
 }
 
@@ -86,7 +89,15 @@ fn matcher_builder(options: MatchOptions) -> RegexMatcherBuilder {
     builder
 }
 
-fn parse_pattern_error(raw: &str, query: &str) -> (String, Option<usize>) {
+/// A matcher's error for a pattern, split into its message and where it is.
+#[derive(Debug, PartialEq, Eq)]
+struct PatternError {
+    message: String,
+    /// The column of the problem, in characters from 0, when known.
+    column: Option<usize>,
+}
+
+fn parse_pattern_error(raw: &str, query: &str) -> PatternError {
     let message = raw
         .lines()
         .find_map(|line| line.trim().strip_prefix("error: "))
@@ -120,7 +131,7 @@ fn parse_pattern_error(raw: &str, query: &str) -> (String, Option<usize>) {
     } else {
         caret
     };
-    (message, column)
+    PatternError { message, column }
 }
 
 fn unclosed_group(pattern: &str) -> Option<usize> {
@@ -227,8 +238,8 @@ impl Sink for LossyLineSink<'_> {
             }
         }
 
-        let (shown, truncated) = cap_line(raw);
-        let DisplayLine { text, truncated } = DisplayLine::decode(shown, truncated);
+        let capped = cap_line(raw);
+        let DisplayLine { text, truncated } = DisplayLine::decode(capped.bytes, capped.truncated);
         let line_index = mat
             .line_number()
             .and_then(|n| usize::try_from(n.saturating_sub(1)).ok())
@@ -341,10 +352,16 @@ mod tests {
     use std::path::PathBuf;
     use watch_tower_tail::line_text::MAX_DISPLAY_LINE_BYTES;
 
-    fn temp_log(name: &str) -> (tempfile::TempDir, PathBuf) {
+    /// A log file path in a temporary folder, removed when this is dropped.
+    struct TempLog {
+        dir: tempfile::TempDir,
+        path: PathBuf,
+    }
+
+    fn temp_log(name: &str) -> TempLog {
         let dir = tempfile::tempdir().expect("create temporary folder");
         let path = dir.path().join(format!("{name}.log"));
-        (dir, path)
+        TempLog { dir, path }
     }
 
     fn search_all(
@@ -382,30 +399,30 @@ mod tests {
 
     #[test]
     fn literal_search_is_case_insensitive_by_default_and_escapes_metacharacters() {
-        let (_dir, path) = temp_log("literal");
+        let temp = temp_log("literal");
         fs::write(
-            &path,
+            &temp.path,
             "INFO startup\n[ERROR] failed [42]\nerror plain\n[error] lowercase\n",
         )
         .expect("write log");
 
-        let hits = search_all(&path, "[ERROR]", false, false).expect("search");
+        let hits = search_all(&temp.path, "[ERROR]", false, false).expect("search");
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].line_index, 1);
         assert_eq!(hits[0].text, "[ERROR] failed [42]");
         assert_eq!(hits[1].line_index, 3);
 
-        let hits = search_all(&path, "[ERROR]", false, true).expect("search");
+        let hits = search_all(&temp.path, "[ERROR]", false, true).expect("search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].line_index, 1);
     }
 
     #[test]
     fn long_matches_are_cut_and_flagged_as_truncated() {
-        let (_dir, path) = temp_log("long");
+        let temp = temp_log("long");
         let long = format!("ERROR {}", "x".repeat(MAX_DISPLAY_LINE_BYTES));
-        fs::write(&path, format!("ERROR short\n{long}\n")).expect("write log");
-        let hits = search_all(&path, "ERROR", false, false).expect("search");
+        fs::write(&temp.path, format!("ERROR short\n{long}\n")).expect("write log");
+        let hits = search_all(&temp.path, "ERROR", false, false).expect("search");
         assert_eq!(hits.len(), 2);
         assert!(!hits[0].truncated);
         assert_eq!(hits[0].text, "ERROR short");
@@ -415,25 +432,28 @@ mod tests {
 
     #[test]
     fn utf16_files_are_searched_as_shown_not_transcoded() {
-        let (_dir, path) = temp_log("utf16");
+        let temp = temp_log("utf16");
         let mut bytes = vec![0xFF, 0xFE];
         for unit in "alpha\nbeta\n".encode_utf16() {
             bytes.extend_from_slice(&unit.to_le_bytes());
         }
-        fs::write(&path, bytes).expect("write log");
-        assert_eq!(search_all(&path, "beta", false, false).expect("search"), []);
+        fs::write(&temp.path, bytes).expect("write log");
+        assert_eq!(
+            search_all(&temp.path, "beta", false, false).expect("search"),
+            []
+        );
     }
 
     #[test]
     fn regex_search_and_invalid_patterns() {
-        let (_dir, path) = temp_log("regex");
-        fs::write(&path, "req=123 ok\nreq=abc fail\nreq=456 ok\n").expect("write log");
+        let temp = temp_log("regex");
+        fs::write(&temp.path, "req=123 ok\nreq=abc fail\nreq=456 ok\n").expect("write log");
 
-        let hits = search_all(&path, r"req=\d{3}", true, true).expect("search");
+        let hits = search_all(&temp.path, r"req=\d{3}", true, true).expect("search");
         let lines: Vec<usize> = hits.iter().map(|m| m.line_index).collect();
         assert_eq!(lines, [0, 2]);
 
-        let err = search_all(&path, "level=(ERROR|WARN", true, false).expect_err("invalid regex");
+        let err = search_all(&temp.path, "level=(ERROR|WARN", true, false).expect_err("invalid regex");
         assert_eq!(
             err,
             SearchError::InvalidPattern {
@@ -445,17 +465,20 @@ mod tests {
 
     #[test]
     fn search_matches_text_as_shown_without_ansi_codes() {
-        let (_dir, path) = temp_log("ansi");
+        let temp = temp_log("ansi");
         fs::write(
-            &path,
+            &temp.path,
             "\x1b[31mERROR\x1b[0m failed\nplain ERROR\nERR\x1b[0mOR split\n\x1b[32mok\x1b[0m\n",
         )
         .expect("write log");
-        let hits = search_all(&path, "ERROR", false, true).expect("search");
+        let hits = search_all(&temp.path, "ERROR", false, true).expect("search");
         let lines: Vec<usize> = hits.iter().map(|m| m.line_index).collect();
         assert_eq!(lines, [0, 1, 2]);
         assert!(hits[0].text.contains('\x1b'));
-        assert_eq!(search_all(&path, "[0m", false, true).expect("search"), []);
+        assert_eq!(
+            search_all(&temp.path, "[0m", false, true).expect("search"),
+            []
+        );
     }
 
     #[test]
@@ -463,24 +486,30 @@ mod tests {
         let raw = "regex parse error:\n    level=(ERROR|WARN\n          ^\nerror: unclosed group";
         assert_eq!(
             parse_pattern_error(raw, "level=(ERROR|WARN"),
-            ("unclosed group".to_owned(), Some(6))
+            PatternError {
+                message: "unclosed group".to_owned(),
+                column: Some(6),
+            }
         );
         let wrapped = "regex parse error:\n    (?:ab*?+)\n           ^\nerror: repetition operator missing expression";
-        assert_eq!(parse_pattern_error(wrapped, "ab*?+").1, Some(4));
+        assert_eq!(parse_pattern_error(wrapped, "ab*?+").column, Some(4));
         let wrapped = "regex parse error:\n    (?:a(b\\)c)\n    ^\nerror: unclosed group";
-        assert_eq!(parse_pattern_error(wrapped, "a(b\\)c").1, Some(1));
+        assert_eq!(parse_pattern_error(wrapped, "a(b\\)c").column, Some(1));
         assert_eq!(
             parse_pattern_error("something else", "x"),
-            ("something else".to_owned(), None)
+            PatternError {
+                message: "something else".to_owned(),
+                column: None,
+            }
         );
     }
 
     #[test]
     fn resumed_search_only_reports_new_complete_lines() {
-        let (_dir, path) = temp_log("resume");
-        fs::write(&path, "error one\nok\nerror par").expect("write log");
+        let temp = temp_log("resume");
+        fs::write(&temp.path, "error one\nok\nerror par").expect("write log");
 
-        let first = search_from(&path, "error", 0, 0);
+        let first = search_from(&temp.path, "error", 0, 0);
         assert_eq!(first.matches.len(), 1);
         assert_eq!(first.matches[0].line_index, 0);
         assert_eq!(first.end_line, 2);
@@ -489,12 +518,12 @@ mod tests {
 
         let mut file = fs::OpenOptions::new()
             .append(true)
-            .open(&path)
+            .open(&temp.path)
             .expect("open log");
         io::Write::write_all(&mut file, b"tial\nfine\nerror three\n").expect("append");
         drop(file);
 
-        let second = search_from(&path, "error", first.end_byte, first.end_line);
+        let second = search_from(&temp.path, "error", first.end_byte, first.end_line);
         let lines: Vec<_> = second
             .matches
             .iter()
@@ -503,17 +532,17 @@ mod tests {
         assert_eq!(lines, [(2, "error partial"), (4, "error three")]);
         assert_eq!(second.end_line, 5);
 
-        let none = search_from(&path, "error", second.end_byte, second.end_line);
+        let none = search_from(&temp.path, "error", second.end_byte, second.end_line);
         assert_eq!(none.matches, []);
         assert_eq!(none.end_line, 5);
     }
 
     #[test]
     fn cancelled_search_reports_cancellation() {
-        let (_dir, path) = temp_log("cancel");
-        fs::write(&path, "error\n").expect("write log");
+        let temp = temp_log("cancel");
+        fs::write(&temp.path, "error\n").expect("write log");
         let result = search_file_from(
-            &path,
+            &temp.path,
             "error",
             MatchOptions::default(),
             SearchStart::BEGINNING,
@@ -525,10 +554,10 @@ mod tests {
 
     #[test]
     fn search_stops_at_the_result_limit() {
-        let (_dir, path) = temp_log("limit");
-        fs::write(&path, "error\nerror\nerror\n").expect("write log");
+        let temp = temp_log("limit");
+        fs::write(&temp.path, "error\nerror\nerror\n").expect("write log");
         let result = search_file_from(
-            &path,
+            &temp.path,
             "error",
             MatchOptions::default(),
             SearchStart::BEGINNING,
@@ -542,25 +571,28 @@ mod tests {
 
     #[test]
     fn an_empty_file_has_no_matches_and_a_missing_one_fails() {
-        let (dir, path) = temp_log("empty");
-        fs::write(&path, "").expect("write log");
-        assert_eq!(search_all(&path, "x", false, false).expect("search"), []);
-        let missing = dir.path().join("missing.log");
+        let temp = temp_log("empty");
+        fs::write(&temp.path, "").expect("write log");
+        assert_eq!(
+            search_all(&temp.path, "x", false, false).expect("search"),
+            []
+        );
+        let missing = temp.dir.path().join("missing.log");
         assert!(matches!(
             search_all(&missing, "x", false, false),
             Err(SearchError::Failed { .. })
         ));
         assert!(matches!(
-            search_all(dir.path(), "x", false, false),
+            search_all(temp.dir.path(), "x", false, false),
             Err(SearchError::Failed { .. })
         ));
     }
 
     #[test]
     fn an_empty_query_searches_nothing() {
-        let (_dir, path) = temp_log("empty-query");
-        fs::write(&path, "error\n").expect("write log");
-        let progress = search_from(&path, "", 0, 3);
+        let temp = temp_log("empty-query");
+        fs::write(&temp.path, "error\n").expect("write log");
+        let progress = search_from(&temp.path, "", 0, 3);
         assert_eq!(progress.matches, []);
         assert_eq!((progress.end_byte, progress.end_line), (0, 3));
     }

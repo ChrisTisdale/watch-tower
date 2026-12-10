@@ -85,11 +85,21 @@ impl ShortcutsConfig {
     }
 
     /// The stored overrides, by id.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &[String])> {
-        self.keys
-            .iter()
-            .map(|(id, keys)| (id.as_str(), keys.as_slice()))
+    pub fn iter(&self) -> impl Iterator<Item = ShortcutOverride<'_>> {
+        self.keys.iter().map(|(id, keys)| ShortcutOverride {
+            id: id.as_str(),
+            keys: keys.as_slice(),
+        })
     }
+}
+
+/// One shortcut's stored accelerators, from [`ShortcutsConfig::iter`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShortcutOverride<'a> {
+    /// The shortcut's id.
+    pub id: &'a str,
+    /// Its accelerators, as stored; empty leaves it unbound.
+    pub keys: &'a [String],
 }
 
 #[cfg(test)]

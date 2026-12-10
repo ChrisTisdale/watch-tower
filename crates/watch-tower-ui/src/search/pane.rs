@@ -533,15 +533,13 @@ impl SearchPane {
         let options = self.options;
         let content_generation = self.content_generation(cx);
         let file_len = self.file_len(cx);
-        let (start, match_count) = from.map_or((SearchStart::BEGINNING, 0), |c| {
-            (
-                SearchStart {
-                    byte: c.end_byte,
-                    line: c.end_line,
-                },
-                c.match_count,
-            )
-        });
+        let start = from
+            .as_ref()
+            .map_or(SearchStart::BEGINNING, |c| SearchStart {
+                byte: c.end_byte,
+                line: c.end_line,
+            });
+        let match_count = from.as_ref().map_or(0, |c| c.match_count);
         let limit = MAX_SEARCH_RESULTS.saturating_sub(match_count);
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = Arc::clone(&cancel);

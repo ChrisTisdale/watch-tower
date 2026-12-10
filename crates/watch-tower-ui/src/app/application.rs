@@ -90,18 +90,21 @@ impl std::fmt::Debug for WatchTower {
     }
 }
 
-fn displayed_panels(groups: &[(Vec<PanelId>, usize)]) -> Vec<PanelId> {
+/// The tabs of one pane, and which of them is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TabGroup {
+    panels: Vec<PanelId>,
+    active_ix: usize,
+}
+
+fn displayed_panels(groups: &[TabGroup]) -> Vec<PanelId> {
     groups
         .iter()
-        .filter_map(|(panels, active_ix)| panels.get(*active_ix).copied())
+        .filter_map(|group| group.panels.get(group.active_ix).copied())
         .collect()
 }
 
-fn choose_active_panel(
-    groups: &[(Vec<PanelId>, usize)],
-    focused: Option<PanelId>,
-    previous: Option<PanelId>,
-) -> Option<PanelId> {
+fn choose_active_panel(groups: &[TabGroup], focused: Option<PanelId>, previous: Option<PanelId>) -> Option<PanelId> {
     let displayed = displayed_panels(groups);
     focused
         .filter(|panel| displayed.contains(panel))
@@ -131,11 +134,14 @@ pub const fn target_tab(target: TabTarget, current: usize, count: usize) -> Opti
     }
 }
 
-fn tab_groups(tree: &PaneTree) -> Vec<(Vec<PanelId>, usize)> {
+fn tab_groups(tree: &PaneTree) -> Vec<TabGroup> {
     let mut groups = Vec::new();
     tree.root().walk(&mut |node| {
         if let PaneRef::Tabs { panels, active_ix } = node.kind() {
-            groups.push((panels.to_vec(), active_ix));
+            groups.push(TabGroup {
+                panels: panels.to_vec(),
+                active_ix,
+            });
         }
     });
     groups
@@ -258,7 +264,7 @@ impl WatchTower {
                 let alive = this.update(cx, |this, cx| {
                     let age = this
                         .active_session()
-                        .and_then(|session| updated_label(session.read(cx).file_facts(cx).1));
+                        .and_then(|session| updated_label(session.read(cx).file_facts(cx).modified));
                     if age != this.status_age {
                         this.status_age = age;
                         cx.notify();
@@ -514,18 +520,18 @@ impl WatchTower {
             .map_or_else(Vec::new, tab_groups);
         let group = groups
             .iter()
-            .find(|(panels, _)| {
+            .find(|group| {
                 self.active_panel
-                    .is_some_and(|active| panels.contains(&active))
+                    .is_some_and(|active| group.panels.contains(&active))
             })
             .or_else(|| groups.first());
-        let Some((panels, active_ix)) = group else {
+        let Some(group) = group else {
             return;
         };
-        let Some(ix) = target_tab(target, *active_ix, panels.len()) else {
+        let Some(ix) = target_tab(target, group.active_ix, group.panels.len()) else {
             return;
         };
-        let panel = panels[ix];
+        let panel = group.panels[ix];
         self.dock_area
             .update(cx, |area, cx| area.select_panel(panel, window, cx));
         self.refresh_active_panel(window, cx);
@@ -695,7 +701,7 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
 
 #[cfg(test)]
 mod tests {
-    use super::{TabTarget, choose_active_panel, displayed_panels, file_key, target_tab};
+    use super::{TabGroup, TabTarget, choose_active_panel, displayed_panels, file_key, target_tab};
     use rstest::rstest;
     use std::path::Path;
 
@@ -730,6 +736,10 @@ mod tests {
         raw.iter().copied().map(PanelId::from_u64).collect()
     }
 
+    fn group(panels: Vec<PanelId>, active_ix: usize) -> TabGroup {
+        TabGroup { panels, active_ix }
+    }
+
     #[rstest]
     #[case(TabTarget::Next, 2, 3, Some(0))]
     #[case(TabTarget::Previous, 0, 3, Some(2))]
@@ -748,12 +758,12 @@ mod tests {
 
     #[test]
     fn the_displayed_tab_is_active_not_the_first_opened() {
-        let groups = vec![(ids(&[1, 2, 3]), 2)];
+        let groups = vec![group(ids(&[1, 2, 3]), 2)];
         assert_eq!(
             choose_active_panel(&groups, None, None),
             Some(PanelId::from_u64(3))
         );
-        let groups = vec![(ids(&[1, 2, 3]), 1)];
+        let groups = vec![group(ids(&[1, 2, 3]), 1)];
         assert_eq!(
             choose_active_panel(&groups, None, Some(PanelId::from_u64(3))),
             Some(PanelId::from_u64(2))
@@ -762,7 +772,7 @@ mod tests {
 
     #[test]
     fn a_focused_group_wins_over_the_previous_active_tab() {
-        let groups = vec![(ids(&[1, 2]), 0), (ids(&[3, 4]), 1)];
+        let groups = vec![group(ids(&[1, 2]), 0), group(ids(&[3, 4]), 1)];
         assert_eq!(displayed_panels(&groups), ids(&[1, 4]));
         assert_eq!(
             choose_active_panel(
@@ -788,7 +798,7 @@ mod tests {
             choose_active_panel(&[], None, Some(PanelId::from_u64(1))),
             None
         );
-        let groups = vec![(ids(&[1, 3]), 1)];
+        let groups = vec![group(ids(&[1, 3]), 1)];
         assert_eq!(
             choose_active_panel(&groups, None, Some(PanelId::from_u64(2))),
             Some(PanelId::from_u64(3))

@@ -82,9 +82,8 @@ fn literal_args<'a>(source: &'a str, call: &str, count: usize) -> Vec<&'a str> {
     source
         .split(call)
         .skip(1)
-        .flat_map(|rest| {
+        .flat_map(|mut rest| {
             let mut found = Vec::new();
-            let mut rest = rest;
             while found.len() < count {
                 let trimmed = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
                 let Some(literal) = trimmed.strip_prefix('"') else {

@@ -201,16 +201,23 @@ impl RowContext {
     }
 
     #[must_use]
-    pub fn prepare(&self, raw: &str) -> (PreparedLine, RowStyle) {
+    pub fn prepare(&self, raw: &str) -> PreparedRow {
         let line = prepare_line(raw, self.metrics.line_options);
         let style = resolve_row_style(&line.text, &self.rules, &self.palette);
-        (line, style)
+        PreparedRow { line, style }
     }
 
     #[must_use]
     pub fn text_width(&self, line: &PreparedLine) -> Pixels {
         line.columns * self.metrics.char_advance + px(TEXT_PADDING)
     }
+}
+
+/// A row's text laid out for drawing, and the style its rules give it.
+#[derive(Debug)]
+pub struct PreparedRow {
+    pub line: PreparedLine,
+    pub style: RowStyle,
 }
 
 #[derive(Debug)]

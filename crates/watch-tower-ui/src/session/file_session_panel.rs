@@ -48,6 +48,15 @@ use watch_tower_localization::translate;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchPaneResized(pub Pixels);
 
+/// What is known about the open file, for the status bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileFacts {
+    /// Its size in bytes, when known.
+    pub size: Option<u64>,
+    /// When it last changed, when known.
+    pub modified: Option<SystemTime>,
+}
+
 #[must_use]
 pub fn search_pane_height(saved: Option<f32>) -> Pixels {
     saved
@@ -126,9 +135,12 @@ impl FileSessionPanel {
     }
 
     #[must_use]
-    pub fn file_facts(&self, cx: &App) -> (Option<u64>, Option<SystemTime>) {
+    pub fn file_facts(&self, cx: &App) -> FileFacts {
         let buffer = self.buffer.read(cx);
-        (buffer.file_len(), buffer.modified())
+        FileFacts {
+            size: buffer.file_len(),
+            modified: buffer.modified(),
+        }
     }
 
     pub fn track_unseen_lines(&mut self, displayed: bool, cx: &App) -> bool {

@@ -118,8 +118,17 @@ pub fn apply_theme_by_name(name: &str, cx: &mut App) {
     Theme::change(mode, None, cx);
 }
 
+/// A theme offered in the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeOption {
+    /// The theme's name, as stored in the config.
+    pub name: SharedString,
+    /// The name shown for it, with whether it is light or dark.
+    pub label: SharedString,
+}
+
 #[must_use]
-pub fn available_themes(cx: &App) -> Vec<(SharedString, SharedString)> {
+pub fn available_themes(cx: &App) -> Vec<ThemeOption> {
     ThemeRegistry::global(cx)
         .sorted_themes()
         .into_iter()
@@ -131,7 +140,10 @@ pub fn available_themes(cx: &App) -> Vec<(SharedString, SharedString)> {
             };
             let label: SharedString =
                 translate!("theme-option", { "name" => cfg.name.clone(), "mode" => mode_tag }).into();
-            (cfg.name.clone(), label)
+            ThemeOption {
+                name: cfg.name.clone(),
+                label,
+            }
         })
         .collect()
 }

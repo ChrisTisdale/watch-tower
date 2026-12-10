@@ -124,6 +124,20 @@ const fn follows_after_jump(jump: Jump) -> bool {
     matches!(jump, Jump::Bottom)
 }
 
+/// A row briefly highlighted after a jump to it.
+#[derive(Debug, Clone, Copy)]
+struct RowFlash {
+    row: usize,
+    started: Instant,
+}
+
+/// How strongly a flashing row is drawn in this frame.
+#[derive(Debug, Clone, Copy)]
+struct FlashFrame {
+    row: usize,
+    opacity: f32,
+}
+
 fn flash_opacity(elapsed: Duration) -> Option<f32> {
     (elapsed < FLASH_DURATION).then(|| FLASH_OPACITY * (1.0 - elapsed.as_secs_f32() / FLASH_DURATION.as_secs_f32()))
 }
@@ -180,7 +194,7 @@ pub struct LogOutputView {
     focus_handle: FocusHandle,
     selection: RowSelection,
     content_generation: u64,
-    flash_row: Option<(usize, Instant)>,
+    flash_row: Option<RowFlash>,
     follow_tail: bool,
     paused_at: Option<usize>,
     first_index_done: bool,
@@ -339,7 +353,10 @@ impl LogOutputView {
         info!(line_index, "Jumping to line in LogOutputView");
         self.set_follow_tail(follows_after_jump(Jump::Line), cx);
         self.selection.select_only(line_index);
-        self.flash_row = Some((line_index, Instant::now()));
+        self.flash_row = Some(RowFlash {
+            row: line_index,
+            started: Instant::now(),
+        });
         self.scroll_handle
             .scroll_to_item(line_index, ScrollStrategy::Center);
         cx.notify();
@@ -616,13 +633,16 @@ impl Focusable for LogOutputView {
 }
 
 impl LogOutputView {
-    fn current_flash(&mut self, window: &Window) -> Option<(usize, f32)> {
-        let flash = self.flash_row.and_then(|(row, started)| {
-            let opacity = flash_opacity(started.elapsed());
+    fn current_flash(&mut self, window: &Window) -> Option<FlashFrame> {
+        let flash = self.flash_row.and_then(|flash| {
+            let opacity = flash_opacity(flash.started.elapsed());
             if opacity.is_some() {
                 window.request_animation_frame();
             }
-            opacity.map(|opacity| (row, opacity))
+            opacity.map(|opacity| FlashFrame {
+                row: flash.row,
+                opacity,
+            })
         });
         if flash.is_none() {
             self.flash_row = None;
@@ -636,7 +656,7 @@ impl LogOutputView {
         metrics: ContentMetrics,
         gutter: Pixels,
         focused: bool,
-        flash: Option<(usize, f32)>,
+        flash: Option<FlashFrame>,
         cx: &Context<Self>,
     ) -> UniformList {
         let h_scroll = self.h_scroll.clone();
@@ -667,17 +687,17 @@ impl LogOutputView {
                     .zip(lines)
                     .map(|(ix, raw)| {
                         let shown = raw.as_ref().map(|raw| shown_text(&raw.text, raw.truncated));
-                        let (line, style) = row_cx.prepare(shown.as_deref().unwrap_or_default());
-                        widest = widest.max(row_cx.text_width(&line));
-                        let search = search_ranges(view.search_matcher.as_ref(), &line.text);
+                        let row = row_cx.prepare(shown.as_deref().unwrap_or_default());
+                        widest = widest.max(row_cx.text_width(&row.line));
+                        let search = search_ranges(view.search_matcher.as_ref(), &row.line.text);
                         let spec = RowSpec {
                             id: ("log-row", ix).into(),
                             line_number: ix + 1,
-                            line,
-                            style,
+                            line: row.line,
+                            style: row.style,
                             selected: view.selection.contains(ix),
                             cursor: view.selection.cursor == Some(ix),
-                            flash: flash.and_then(|(row, opacity)| (row == ix).then_some(opacity)),
+                            flash: flash.and_then(|frame| (frame.row == ix).then_some(frame.opacity)),
                             search,
                             current_search: None,
                         };

@@ -50,8 +50,17 @@ const TAB_FADE_WIDTH: Pixels = px(16.0);
 const TOP_EDGE_TOLERANCE: Pixels = px(1.0);
 const SCROLL_TOLERANCE: Pixels = px(0.5);
 
+/// What a tab shows for its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabLabel {
+    /// The file's name.
+    pub name: String,
+    /// The folder it is in, shown only when another tab has the same name.
+    pub parent: Option<String>,
+}
+
 #[must_use]
-pub fn tab_labels(paths: &[PathBuf]) -> Vec<(String, Option<String>)> {
+pub fn tab_labels(paths: &[PathBuf]) -> Vec<TabLabel> {
     let names: Vec<String> = paths.iter().map(|p| display_file_name(p)).collect();
     paths
         .iter()
@@ -62,7 +71,10 @@ pub fn tab_labels(paths: &[PathBuf]) -> Vec<(String, Option<String>)> {
                 .then(|| path.parent().and_then(Path::file_name))
                 .flatten()
                 .map(|p| escape_controls(&p.to_string_lossy()).into_owned());
-            (own.clone(), parent)
+            TabLabel {
+                name: own.clone(),
+                parent,
+            }
         })
         .collect()
 }
@@ -349,7 +361,7 @@ impl SessionTabs {
             .into_iter()
             .zip(labels)
             .enumerate()
-            .map(|(ix, (session, (label, parent)))| {
+            .map(|(ix, (session, tab_label))| {
                 let active = ix == active_ix;
                 let (unseen, path) = session.map_or_else(
                     || (false, SharedString::default()),
@@ -360,8 +372,8 @@ impl SessionTabs {
                 );
                 TabView {
                     ix,
-                    label,
-                    parent,
+                    label: tab_label.name,
+                    parent: tab_label.parent,
                     path,
                     active,
                     unseen,
@@ -793,14 +805,12 @@ mod tests {
             PathBuf::from("/logs/other/app-server.log"),
             PathBuf::from("/logs/live.log"),
         ]);
-        assert_eq!(
-            labels[0],
-            ("app-server.log".to_string(), Some("logs".to_string()))
-        );
-        assert_eq!(
-            labels[1],
-            ("app-server.log".to_string(), Some("other".to_string()))
-        );
-        assert_eq!(labels[2], ("live.log".to_string(), None));
+        let label = |name: &str, parent: Option<&str>| TabLabel {
+            name: name.to_string(),
+            parent: parent.map(str::to_string),
+        };
+        assert_eq!(labels[0], label("app-server.log", Some("logs")));
+        assert_eq!(labels[1], label("app-server.log", Some("other")));
+        assert_eq!(labels[2], label("live.log", None));
     }
 }

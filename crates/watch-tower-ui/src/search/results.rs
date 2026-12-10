@@ -160,21 +160,19 @@ impl SearchResultsView {
     /// A line shown cut short is read whole from the file, as copying from
     /// the log does.
     fn copy_rows(&mut self, rows: Vec<usize>, window: &Window, cx: &Context<Self>) {
-        let pieces: Vec<(String, Option<usize>)> = rows
+        let pieces: Vec<CopyPiece> = rows
             .into_iter()
             .filter_map(|ix| self.matches.get(ix))
-            .map(|m| {
-                (
-                    shown_text(&m.text, m.truncated).into_owned(),
-                    m.truncated.then_some(m.line_index),
-                )
+            .map(|m| CopyPiece {
+                shown: shown_text(&m.text, m.truncated).into_owned(),
+                cut_line: m.truncated.then_some(m.line_index),
             })
             .collect();
         let plan = self.log_view.upgrade().map(|log| {
             log.read(cx).buffer().read(cx).line_copy(
                 pieces
                     .iter()
-                    .filter_map(|(_, line)| *line)
+                    .filter_map(|piece| piece.cut_line)
                     .map(|line| line..line + 1),
             )
         });
@@ -322,15 +320,15 @@ impl SearchResultsView {
                 let rows = visible_range
                     .filter_map(|ix| view.matches.get(ix).map(|m| (ix, m)))
                     .map(|(ix, mat)| {
-                        let (line, style) = row_cx.prepare(&shown_text(&mat.text, mat.truncated));
-                        widest = widest.max(row_cx.text_width(&line));
-                        let search = search_ranges(view.matcher.as_ref(), &line.text);
+                        let row = row_cx.prepare(&shown_text(&mat.text, mat.truncated));
+                        widest = widest.max(row_cx.text_width(&row.line));
+                        let search = search_ranges(view.matcher.as_ref(), &row.line.text);
                         let current = view.selection.cursor == Some(ix);
                         let spec = RowSpec {
                             id: ("search-row", ix).into(),
                             line_number: mat.line_index + 1,
-                            line,
-                            style,
+                            line: row.line,
+                            style: row.style,
                             selected: view.selection.contains(ix),
                             cursor: current,
                             flash: None,
@@ -372,17 +370,23 @@ const fn step_target(cursor: Option<usize>, forward: bool, count: usize) -> usiz
     }
 }
 
+/// One result row to copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CopyPiece {
+    /// The text as the row shows it.
+    shown: String,
+    /// The row's line in the file, when the shown text was cut and the
+    /// whole line is to be read in its place.
+    cut_line: Option<usize>,
+}
+
 /// A cut line is replaced by its whole text from `whole_lines`; a line that
 /// couldn't be read (empty) keeps its shown text.
-fn results_text(
-    pieces: &[(String, Option<usize>)],
-    whole_lines: Option<&LineCopy>,
-    limit: usize,
-) -> Result<String, LineCopyError> {
+fn results_text(pieces: &[CopyPiece], whole_lines: Option<&LineCopy>, limit: usize) -> Result<String, LineCopyError> {
     let shown: usize = pieces
         .iter()
-        .filter(|(_, line)| line.is_none())
-        .map(|(text, _)| text.len() + 1)
+        .filter(|piece| piece.cut_line.is_none())
+        .map(|piece| piece.shown.len() + 1)
         .sum();
     if shown > limit {
         return Err(LineCopyError::TooLarge { limit });
@@ -397,14 +401,15 @@ fn results_text(
     };
     let mut whole = whole.into_iter();
     let mut text = String::new();
-    for (ix, (shown, line)) in pieces.iter().enumerate() {
+    for (ix, piece) in pieces.iter().enumerate() {
         if ix > 0 {
             text.push('\n');
         }
-        let read = line
+        let read = piece
+            .cut_line
             .and_then(|_| whole.next())
             .filter(|line| !line.is_empty());
-        text.push_str(read.as_deref().unwrap_or(shown));
+        text.push_str(read.as_deref().unwrap_or(&piece.shown));
     }
     Ok(text)
 }
@@ -514,10 +519,14 @@ mod tests {
         let path = tmp.path().join("copy.log");
         std::fs::write(&path, "zero\none whole line\ntwo\n").expect("write file");
         let index = watch_tower_tail::PagedFileIndex::open(path).expect("open index");
+        let piece = |shown: &str, cut_line| CopyPiece {
+            shown: shown.to_owned(),
+            cut_line,
+        };
         let pieces = vec![
-            ("zero".to_owned(), None),
-            ("one… [truncated]".to_owned(), Some(1)),
-            ("gone… [truncated]".to_owned(), Some(99)),
+            piece("zero", None),
+            piece("one… [truncated]", Some(1)),
+            piece("gone… [truncated]", Some(99)),
         ];
         let plan = index.line_copy([1..2, 99..100]);
         assert_eq!(

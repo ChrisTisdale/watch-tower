@@ -31,7 +31,7 @@ use watch_tower_config::AppConfig;
 use watch_tower_localization::{self as localization, translate};
 use watch_tower_platform as app_icon;
 
-fn on_run(config: AppConfig, files: Vec<PathBuf>, cx: &mut App) {
+fn on_run(config: AppConfig, mut files: Vec<PathBuf>, cx: &mut App) {
     info!("Starting Watch Tower application runtime");
     debug!("Initializing gpui-kit runtime subsystem");
     gpui_kit::init(cx);
@@ -74,7 +74,6 @@ fn on_run(config: AppConfig, files: Vec<PathBuf>, cx: &mut App) {
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let watch_tower = WatchTower::new(window, cx);
-            let mut files = files;
             files.sort_by(|a, b| natural_sort::natural_path_cmp(a, b));
             WatchTower::open_files(files, false, window, cx);
             watch_tower

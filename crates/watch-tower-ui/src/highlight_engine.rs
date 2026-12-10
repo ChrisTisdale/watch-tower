@@ -141,8 +141,17 @@ fn gamma(c: f32) -> f32 {
     }
 }
 
+/// A color in the OKLCH space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Oklch {
+    pub lightness: f32,
+    pub chroma: f32,
+    /// The hue angle, in radians.
+    pub hue: f32,
+}
+
 #[must_use]
-pub fn to_oklch(color: Hsla) -> (f32, f32, f32) {
+pub fn to_oklch(color: Hsla) -> Oklch {
     let rgb = color.to_rgb();
     let lms = mat_mul(
         &LINEAR_SRGB_TO_LMS,
@@ -150,11 +159,19 @@ pub fn to_oklch(color: Hsla) -> (f32, f32, f32) {
     )
     .map(f32::cbrt);
     let [lightness, a, b] = mat_mul(&LMS_TO_OKLAB, lms);
-    (lightness, a.hypot(b), b.atan2(a))
+    Oklch {
+        lightness,
+        chroma: a.hypot(b),
+        hue: b.atan2(a),
+    }
 }
 
-fn from_oklch(lightness: f32, chroma: f32, hue: f32) -> Option<Rgba> {
-    let lab = [lightness, chroma * hue.cos(), chroma * hue.sin()];
+fn from_oklch(color: Oklch) -> Option<Rgba> {
+    let lab = [
+        color.lightness,
+        color.chroma * color.hue.cos(),
+        color.chroma * color.hue.sin(),
+    ];
     let lms = mat_mul(&OKLAB_TO_LMS, lab).map(|c| c.powi(3));
     let [red, green, blue] = mat_mul(&LMS_TO_LINEAR_SRGB, lms);
     let in_gamut = |c: f32| (-GAMUT_TOLERANCE..=1.0 + GAMUT_TOLERANCE).contains(&c);
@@ -166,15 +183,14 @@ fn from_oklch(lightness: f32, chroma: f32, hue: f32) -> Option<Rgba> {
     })
 }
 
-fn oklch_in_gamut(lightness: f32, chroma: f32, hue: f32) -> Hsla {
-    let mut chroma = chroma;
+fn oklch_in_gamut(mut color: Oklch) -> Hsla {
     loop {
-        if let Some(rgb) = from_oklch(lightness, chroma, hue) {
+        if let Some(rgb) = from_oklch(color) {
             return rgb.into();
         }
-        if chroma < MIN_CHROMA {
+        if color.chroma < MIN_CHROMA {
             // With no chroma, every cone response is lightness cubed.
-            let gray = gamma(lightness.clamp(0.0, 1.0).powi(3));
+            let gray = gamma(color.lightness.clamp(0.0, 1.0).powi(3));
             return Rgba {
                 r: gray,
                 g: gray,
@@ -183,7 +199,7 @@ fn oklch_in_gamut(lightness: f32, chroma: f32, hue: f32) -> Hsla {
             }
             .into();
         }
-        chroma *= CHROMA_REDUCTION;
+        color.chroma *= CHROMA_REDUCTION;
     }
 }
 
@@ -202,14 +218,17 @@ pub fn ensure_contrast(foreground: Hsla, background: Hsla, min_ratio: f32) -> Hs
     } else {
         LIGHTNESS_STEP
     };
-    let (lightness, chroma, hue) = to_oklch(color);
+    let oklch = to_oklch(color);
     let mut candidate = color;
     for n in 1..=MAX_LIGHTNESS_STEPS {
-        let target = f32::from(n).mul_add(step, lightness);
+        let target = f32::from(n).mul_add(step, oklch.lightness);
         if !(0.0..=1.0).contains(&target) {
             break;
         }
-        candidate = oklch_in_gamut(target, chroma, hue);
+        candidate = oklch_in_gamut(Oklch {
+            lightness: target,
+            ..oklch
+        });
         if contrast_ratio(candidate, background) >= min_ratio {
             return candidate;
         }
@@ -589,15 +608,19 @@ mod tests {
         let base = hex("#EFF1F5");
         let adjusted = ensure_contrast(warning, base, MIN_TEXT_CONTRAST);
         assert!(contrast_ratio(adjusted, base) >= MIN_TEXT_CONTRAST);
-        let (_, chroma_before, hue_before) = to_oklch(warning);
-        let (_, chroma_after, hue_after) = to_oklch(adjusted);
+        let before = to_oklch(warning);
+        let after = to_oklch(adjusted);
         assert!(
-            (hue_before - hue_after).abs() < 0.2,
-            "hue moved from {hue_before} to {hue_after}"
+            (before.hue - after.hue).abs() < 0.2,
+            "hue moved from {} to {}",
+            before.hue,
+            after.hue
         );
         assert!(
-            chroma_after > chroma_before * 0.6,
-            "chroma fell from {chroma_before} to {chroma_after}"
+            after.chroma > before.chroma * 0.6,
+            "chroma fell from {} to {}",
+            before.chroma,
+            after.chroma
         );
         let dark = hex("#1A1B26");
         let lifted = ensure_contrast(hex("#7D2F0D"), dark, MIN_TEXT_CONTRAST);
@@ -607,8 +630,7 @@ mod tests {
     #[rstest]
     fn oklch_round_trips(#[values("#FF0000", "#DF8E1D", "#1E66F5", "#808080")] raw: &str) {
         let color = hex(raw);
-        let (l, c, h) = to_oklch(color);
-        let back: Rgba = from_oklch(l, c, h).unwrap();
+        let back: Rgba = from_oklch(to_oklch(color)).unwrap();
         let original = color.to_rgb();
         assert!((back.r - original.r).abs() < 0.01, "{raw}");
         assert!((back.g - original.g).abs() < 0.01, "{raw}");

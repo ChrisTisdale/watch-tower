@@ -265,6 +265,15 @@ impl PageRequest {
     }
 }
 
+/// What [`PagedFileIndex::cached_range`] found in the page cache.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedRange {
+    /// The display lines of the range, `None` for those not in the cache.
+    pub lines: Vec<Option<DisplayLine>>,
+    /// The pages that hold the missing lines.
+    pub missing_pages: Vec<usize>,
+}
+
 /// Disk-backed sparse line index with a bounded LRU page cache.
 ///
 /// Only byte-offset checkpoints (every 64 lines) and a small window of
@@ -533,10 +542,10 @@ impl PagedFileIndex {
     /// The display lines of `range` that are in the page cache, `None` for
     /// the others, and the pages that hold the missing ones. Nothing is read
     /// from disk: load those pages with [`Self::page_request`].
-    pub fn cached_range(&mut self, range: Range<usize>) -> (Vec<Option<DisplayLine>>, Vec<usize>) {
+    pub fn cached_range(&mut self, range: Range<usize>) -> CachedRange {
         let end = range.end.min(self.total_lines);
         let start = range.start.min(end);
-        let mut missing = Vec::new();
+        let mut missing_pages = Vec::new();
         let lines = (start..end)
             .map(|line_ix| {
                 let page_ix = line_ix / LINES_PER_PAGE;
@@ -544,8 +553,8 @@ impl PagedFileIndex {
                     .cache
                     .get(&page_ix)
                     .and_then(|page| page.get(line_ix % LINES_PER_PAGE).cloned());
-                if line.is_none() && missing.last() != Some(&page_ix) {
-                    missing.push(page_ix);
+                if line.is_none() && missing_pages.last() != Some(&page_ix) {
+                    missing_pages.push(page_ix);
                 }
                 line
             })
@@ -557,7 +566,10 @@ impl PagedFileIndex {
         for page_ix in touched {
             self.touch_lru(page_ix);
         }
-        (lines, missing)
+        CachedRange {
+            lines,
+            missing_pages,
+        }
     }
 
     /// Whether page `page_ix` is in the cache.
@@ -768,23 +780,29 @@ mod tests {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
 
-    fn temp_file(name: &str) -> (tempfile::TempDir, PathBuf) {
+    /// A log file path in a temporary folder, removed when this is dropped.
+    struct TempFile {
+        _dir: tempfile::TempDir,
+        path: PathBuf,
+    }
+
+    fn temp_file(name: &str) -> TempFile {
         let dir = tempfile::tempdir().expect("create temporary folder");
         let path = dir.path().join(format!("{name}.log"));
-        (dir, path)
+        TempFile { _dir: dir, path }
     }
 
     #[test]
     fn paginates_and_evicts_lru_without_loading_full_file() {
-        let (_path_dir, path) = temp_file("paginate");
+        let temp = temp_file("paginate");
         {
-            let mut f = File::create(&path).expect("create file");
+            let mut f = File::create(&temp.path).expect("create file");
             for i in 0..2500 {
                 writeln!(f, "line-{i:04} payload").expect("write line");
             }
         }
 
-        let mut index = PagedFileIndex::open(path).expect("open index");
+        let mut index = PagedFileIndex::open(temp.path).expect("open index");
         assert_eq!(index.len(), 2500);
 
         // Read across >32 pages to trigger LRU eviction
@@ -815,20 +833,20 @@ mod tests {
 
     #[test]
     fn display_pages_load_off_the_index_and_stale_loads_are_dropped() {
-        let (_path_dir, path) = temp_file("page-load");
+        let temp = temp_file("page-load");
         {
-            let mut f = File::create(&path).expect("create file");
+            let mut f = File::create(&temp.path).expect("create file");
             for i in 0..100 {
                 writeln!(f, "row {i}").expect("write line");
             }
             write!(f, "partial").expect("write partial line");
         }
-        let mut index = PagedFileIndex::open(path.clone()).expect("open index");
+        let mut index = PagedFileIndex::open(temp.path.clone()).expect("open index");
         assert_eq!(index.page_count(), 2);
 
-        let (lines, missing) = index.cached_range(60..70);
-        assert!(lines.iter().all(Option::is_none));
-        assert_eq!(missing, vec![0, 1]);
+        let cached = index.cached_range(60..70);
+        assert!(cached.lines.iter().all(Option::is_none));
+        assert_eq!(cached.missing_pages, vec![0, 1]);
 
         let mut file = None;
         let load = index
@@ -837,9 +855,10 @@ mod tests {
             .expect("read pages");
         assert!(file.is_some(), "the handle is kept for the next read");
         assert_eq!(index.insert_pages(load), 2);
-        let (lines, missing) = index.cached_range(98..101);
-        assert_eq!(missing, Vec::<usize>::new());
-        let texts: Vec<Option<String>> = lines
+        let cached = index.cached_range(98..101);
+        assert_eq!(cached.missing_pages, Vec::<usize>::new());
+        let texts: Vec<Option<String>> = cached
+            .lines
             .into_iter()
             .map(|line| line.map(|line| line.text))
             .collect();
@@ -856,31 +875,31 @@ mod tests {
             .expect("read pages");
         OpenOptions::new()
             .append(true)
-            .open(&path)
+            .open(&temp.path)
             .and_then(|mut f| f.write_all(b" line\n"))
             .expect("append");
         assert!(index.scan_new_bytes().expect("scan"));
         assert_eq!(index.insert_pages(load), 1);
 
         let load = index.page_request([0]).read(&mut file).expect("read pages");
-        fs::write(&path, "new\n").expect("truncate");
+        fs::write(&temp.path, "new\n").expect("truncate");
         assert!(index.scan_new_bytes().expect("scan"));
         assert_eq!(index.insert_pages(load), 0);
     }
 
     #[test]
     fn incremental_append_merges_partial_line_and_handles_truncation() {
-        let (_path_dir, path) = temp_file("append-truncate");
-        fs::write(&path, "first line\npartial").expect("seed file");
+        let temp = temp_file("append-truncate");
+        fs::write(&temp.path, "first line\npartial").expect("seed file");
 
-        let mut index = PagedFileIndex::open(path.clone()).expect("open index");
+        let mut index = PagedFileIndex::open(temp.path.clone()).expect("open index");
         assert_eq!(index.len(), 2);
         assert_eq!(index.read_range(0..2), vec!["first line", "partial"]);
 
         {
             let mut f = OpenOptions::new()
                 .append(true)
-                .open(&path)
+                .open(&temp.path)
                 .expect("open append");
             write!(f, " completed\nthird line\n").expect("append");
         }
@@ -894,7 +913,7 @@ mod tests {
         );
 
         // Truncate file to simulate log rotation
-        fs::write(&path, "fresh\n").expect("truncate");
+        fs::write(&temp.path, "fresh\n").expect("truncate");
         assert!(index.scan_new_bytes().expect("rescan truncated"));
         assert_eq!(index.len(), 1);
         assert_eq!(index.generation(), 1, "truncation starts a new generation");
@@ -903,27 +922,27 @@ mod tests {
 
     #[test]
     fn truncation_to_empty_reports_change_and_clears_cache() {
-        let (_path_dir, path) = temp_file("empty-truncation");
-        fs::write(&path, "old line\n").unwrap();
-        let mut index = PagedFileIndex::open(path.clone()).unwrap();
+        let temp = temp_file("empty-truncation");
+        fs::write(&temp.path, "old line\n").unwrap();
+        let mut index = PagedFileIndex::open(temp.path.clone()).unwrap();
         assert_eq!(index.read_range(0..1), vec!["old line"]);
-        fs::write(&path, "").unwrap();
+        fs::write(&temp.path, "").unwrap();
         assert!(index.scan_new_bytes().unwrap());
         assert!(index.is_empty());
     }
 
     #[test]
     fn replacement_and_regrowth_rebuild_cached_pages() {
-        let (_path_dir, path) = temp_file("replacement");
-        let (_replacement_dir, replacement) = temp_file("replacement-new");
-        fs::write(&path, "old line\nsecond\n").unwrap();
-        let mut index = PagedFileIndex::open(path.clone()).unwrap();
+        let temp = temp_file("replacement.path");
+        let replacement = temp_file("replacement.path-new");
+        fs::write(&temp.path, "old line\nsecond\n").unwrap();
+        let mut index = PagedFileIndex::open(temp.path.clone()).unwrap();
         assert_eq!(index.read_range(0..2), vec!["old line", "second"]);
-        fs::write(&replacement, "new line\nthird!\n").unwrap();
-        fs::rename(&replacement, &path).unwrap();
+        fs::write(&replacement.path, "new line\nthird!\n").unwrap();
+        fs::rename(&replacement.path, &temp.path).unwrap();
         assert!(index.scan_new_bytes().unwrap());
         assert_eq!(index.read_range(0..2), vec!["new line", "third!"]);
-        fs::write(&path, "rewritten\nwith more lines\nextra\n").unwrap();
+        fs::write(&temp.path, "rewritten\nwith more lines\nextra\n").unwrap();
         assert!(index.scan_new_bytes().unwrap());
         assert_eq!(
             index.read_range(0..3),
@@ -937,10 +956,10 @@ mod tests {
 
     #[test]
     fn decodes_invalid_utf8_lossily() {
-        let (_path_dir, path) = temp_file("lossy");
-        fs::write(&path, b"ok \xff\xfe bytes\n").expect("write raw bytes");
+        let temp = temp_file("lossy");
+        fs::write(&temp.path, b"ok \xff\xfe bytes\n").expect("write raw bytes");
 
-        let mut index = PagedFileIndex::open(path).expect("open");
+        let mut index = PagedFileIndex::open(temp.path).expect("open");
         assert_eq!(index.len(), 1);
         let lines = index.read_range(0..1);
         assert!(lines[0].starts_with("ok "));
@@ -969,12 +988,12 @@ mod tests {
 
     #[test]
     fn page_offsets_stay_correct_across_many_incremental_scans() {
-        let (_path_dir, path) = temp_file("many-appends");
-        fs::write(&path, "").unwrap();
-        let mut index = PagedFileIndex::open(path.clone()).unwrap();
+        let temp = temp_file("many-appends");
+        fs::write(&temp.path, "").unwrap();
+        let mut index = PagedFileIndex::open(temp.path.clone()).unwrap();
         let mut expected = Vec::new();
         for i in 0..300 {
-            let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+            let mut f = OpenOptions::new().append(true).open(&temp.path).unwrap();
             // Write each line in two parts so scans see partial lines.
             write!(f, "line-{i:03}").unwrap();
             index.scan_new_bytes().unwrap();
@@ -983,7 +1002,7 @@ mod tests {
             expected.push(format!("line-{i:03} end"));
         }
         assert_eq!(index.len(), 300);
-        let mut fresh = PagedFileIndex::open(path).unwrap();
+        let mut fresh = PagedFileIndex::open(temp.path).unwrap();
         assert_eq!(index.page_offsets, fresh.page_offsets);
         assert_eq!(index.read_range(0..300), expected);
         assert_eq!(fresh.read_range(250..252), expected[250..252]);
@@ -991,20 +1010,20 @@ mod tests {
 
     #[test]
     fn a_partial_line_on_a_page_boundary_completes_into_that_page() {
-        let (_path_dir, path) = temp_file("boundary");
+        let temp = temp_file("boundary");
         let mut full = String::new();
         for i in 0..LINES_PER_PAGE {
             writeln!(full, "line {i}").unwrap();
         }
-        fs::write(&path, format!("{full}tail")).unwrap();
-        let mut index = PagedFileIndex::open(path.clone()).unwrap();
+        fs::write(&temp.path, format!("{full}tail")).unwrap();
+        let mut index = PagedFileIndex::open(temp.path.clone()).unwrap();
         assert_eq!(index.len(), LINES_PER_PAGE + 1);
         assert_eq!(
             index.read_range(LINES_PER_PAGE..LINES_PER_PAGE + 1),
             ["tail"]
         );
 
-        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        let mut file = OpenOptions::new().append(true).open(&temp.path).unwrap();
         writeln!(file, " end").unwrap();
         index.scan_new_bytes().unwrap();
         assert_eq!(index.len(), LINES_PER_PAGE + 1);
@@ -1014,15 +1033,15 @@ mod tests {
         );
         assert_eq!(
             index.page_offsets,
-            PagedFileIndex::open(path).unwrap().page_offsets
+            PagedFileIndex::open(temp.path).unwrap().page_offsets
         );
     }
 
     #[test]
     fn crlf_line_endings_are_not_shown() {
-        let (_path_dir, path) = temp_file("crlf");
-        fs::write(&path, "one\r\ntwo\r\n\r\nthree").unwrap();
-        let mut index = PagedFileIndex::open(path).unwrap();
+        let temp = temp_file("crlf");
+        fs::write(&temp.path, "one\r\ntwo\r\n\r\nthree").unwrap();
+        let mut index = PagedFileIndex::open(temp.path).unwrap();
         assert_eq!(index.read_range(0..4), ["one", "two", "", "three"]);
     }
 
@@ -1037,10 +1056,10 @@ mod tests {
             usize::try_from(state % bound).unwrap()
         };
         for round in 0..20 {
-            let (_path_dir, path) = temp_file(&format!("random-{round}"));
-            fs::write(&path, "").unwrap();
-            let mut index = PagedFileIndex::open(path.clone()).unwrap();
-            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+            let temp = temp_file(&format!("random-{round}"));
+            fs::write(&temp.path, "").unwrap();
+            let mut index = PagedFileIndex::open(temp.path.clone()).unwrap();
+            let mut file = OpenOptions::new().append(true).open(&temp.path).unwrap();
             for _ in 0..=next(60) {
                 let chunk: String = (0..next(200))
                     .map(|_| match next(10) {
@@ -1052,7 +1071,7 @@ mod tests {
                 file.write_all(chunk.as_bytes()).unwrap();
                 index.scan_new_bytes().unwrap();
             }
-            let mut fresh = PagedFileIndex::open(path).unwrap();
+            let mut fresh = PagedFileIndex::open(temp.path).unwrap();
             assert_eq!(index.len(), fresh.len(), "round {round}");
             assert_eq!(index.page_offsets, fresh.page_offsets, "round {round}");
             let len = fresh.len();

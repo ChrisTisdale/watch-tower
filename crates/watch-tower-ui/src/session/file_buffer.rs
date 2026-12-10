@@ -122,11 +122,11 @@ impl FileBufferModel {
     }
 
     pub fn display_lines(&mut self, range: Range<usize>, cx: &Context<Self>) -> Vec<Option<DisplayLine>> {
-        let (lines, job) = self.state.display_lines(range);
-        if let Some(job) = job {
+        let display = self.state.display_lines(range);
+        if let Some(job) = display.job {
             Self::load_pages(job, cx);
         }
-        lines
+        display.lines
     }
 
     fn load_pages(job: PageJob, cx: &Context<Self>) {

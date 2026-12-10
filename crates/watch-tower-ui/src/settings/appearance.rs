@@ -150,8 +150,11 @@ impl SettingsView {
         };
         let current_label = theme_options
             .iter()
-            .find(|(val, _)| val.as_str() == current_theme.as_str())
-            .map_or_else(|| current_theme.clone().into(), |(_, label)| label.clone());
+            .find(|option| option.name.as_str() == current_theme.as_str())
+            .map_or_else(
+                || current_theme.clone().into(),
+                |option| option.label.clone(),
+            );
 
         setting_row(
             cx,
@@ -164,11 +167,11 @@ impl SettingsView {
                 .dropdown_caret(true)
                 .outline()
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    let menu = theme_options.iter().fold(menu, |menu, (value, label)| {
-                        let checked = value.as_str() == current_theme.as_str();
-                        let value = value.clone();
+                    let menu = theme_options.iter().fold(menu, |menu, option| {
+                        let checked = option.name.as_str() == current_theme.as_str();
+                        let value = option.name.clone();
                         menu.item(
-                            choice_item(label.clone(), checked).on_click(move |_, _, cx| {
+                            choice_item(option.label.clone(), checked).on_click(move |_, _, cx| {
                                 AppState::update(cx, Changed::THEME, |config| {
                                     let theme = &mut config.appearance.theme;
                                     let field = match selection {

@@ -33,13 +33,28 @@ pub fn trim_line_ending(raw: &[u8]) -> &[u8] {
     &raw[..end]
 }
 
+/// A line's raw bytes cut to at most [`MAX_DISPLAY_LINE_BYTES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CappedLine<'a> {
+    /// The bytes kept, at most [`MAX_DISPLAY_LINE_BYTES`].
+    pub bytes: &'a [u8],
+    /// Whether the line was longer and `bytes` holds only its start.
+    pub truncated: bool,
+}
+
 /// At most [`MAX_DISPLAY_LINE_BYTES`] of `raw`, and whether it was cut.
 #[must_use]
-pub fn cap_line(raw: &[u8]) -> (&[u8], bool) {
+pub fn cap_line(raw: &[u8]) -> CappedLine<'_> {
     if raw.len() > MAX_DISPLAY_LINE_BYTES {
-        (&raw[..MAX_DISPLAY_LINE_BYTES], true)
+        CappedLine {
+            bytes: &raw[..MAX_DISPLAY_LINE_BYTES],
+            truncated: true,
+        }
     } else {
-        (raw, false)
+        CappedLine {
+            bytes: raw,
+            truncated: false,
+        }
     }
 }
 
@@ -88,13 +103,19 @@ mod tests {
     #[test]
     fn lines_are_cut_only_past_the_limit() {
         let exact = vec![b'a'; MAX_DISPLAY_LINE_BYTES];
-        assert_eq!(cap_line(&exact), (exact.as_slice(), false));
+        assert_eq!(
+            cap_line(&exact),
+            CappedLine {
+                bytes: exact.as_slice(),
+                truncated: false,
+            }
+        );
 
         let long = vec![b'a'; MAX_DISPLAY_LINE_BYTES + 1];
-        let (kept, truncated) = cap_line(&long);
-        assert!(truncated);
-        assert_eq!(kept.len(), MAX_DISPLAY_LINE_BYTES);
-        let line = DisplayLine::decode(kept, truncated);
+        let capped = cap_line(&long);
+        assert!(capped.truncated);
+        assert_eq!(capped.bytes.len(), MAX_DISPLAY_LINE_BYTES);
+        let line = DisplayLine::decode(capped.bytes, capped.truncated);
         assert_eq!(line.text, "a".repeat(MAX_DISPLAY_LINE_BYTES));
         assert!(line.truncated);
     }
@@ -103,10 +124,10 @@ mod tests {
     fn a_character_across_the_limit_is_cut_the_same_way_everywhere() {
         let mut line = vec![b'a'; MAX_DISPLAY_LINE_BYTES - 1];
         line.extend_from_slice("é".as_bytes());
-        let (kept, truncated) = cap_line(&line);
-        assert!(truncated);
+        let capped = cap_line(&line);
+        assert!(capped.truncated);
         assert!(
-            DisplayLine::decode(kept, truncated)
+            DisplayLine::decode(capped.bytes, capped.truncated)
                 .text
                 .starts_with(&format!(
                     "{}\u{fffd}",
