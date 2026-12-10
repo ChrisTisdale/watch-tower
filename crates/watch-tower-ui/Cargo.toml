@@ -17,7 +17,6 @@ workspace = true
 bitflags = { workspace = true }
 gpui-kit = { workspace = true }
 notify = { workspace = true }
-regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 snafu = { workspace = true }
@@ -26,6 +25,7 @@ tracing = { workspace = true }
 watch-tower-config = { workspace = true }
 watch-tower-localization = { workspace = true, features = ["gpui"] }
 watch-tower-platform = { workspace = true }
+watch-tower-search = { workspace = true }
 watch-tower-tail = { workspace = true }
 watch-tower-text = { workspace = true }
 

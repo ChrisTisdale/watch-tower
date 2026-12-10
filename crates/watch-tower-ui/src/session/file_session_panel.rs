@@ -16,25 +16,46 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use crate::commands::actions::{JumpToBottom, JumpToTop, ToggleTailFollow};
+use crate::commands::actions::{
+    CopyAllResults, FocusSearch, JumpToBottom, JumpToTop, NextMatch, PreviousMatch, ToggleCaseSensitive,
+    ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow,
+};
 use crate::controls::{display_file_name, display_path, short_path, toggle_button, toolbar_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
+use crate::search::pane::SearchPane;
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::LogOutputView;
-use crate::style::{NARROW_WINDOW_WIDTH, TOOLBAR_HEIGHT};
+use crate::style::{
+    LOG_PANE_MIN_HEIGHT, NARROW_WINDOW_WIDTH, SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT,
+    TOOLBAR_HEIGHT,
+};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
+use gpui_kit::component::resizable::{ResizablePanelEvent, ResizableState, resizable_panel, v_resizable};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
 use gpui_kit::{
     Animation, AnimationExt as _, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div,
     prelude::*, px, relative,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use tracing::{info, trace};
+use tracing::{debug, info, trace};
+use watch_tower_config::MatchOptions;
 use watch_tower_localization::translate;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchPaneResized(pub Pixels);
+
+#[must_use]
+pub fn search_pane_height(saved: Option<f32>) -> Pixels {
+    saved
+        .filter(|height| height.is_finite())
+        .map_or(SEARCH_PANE_HEIGHT, |height| {
+            px(height).clamp(SEARCH_PANE_MIN_HEIGHT, SEARCH_PANE_MAX_HEIGHT)
+        })
+}
 
 #[derive(Debug)]
 pub struct FileSessionPanel {
@@ -43,6 +64,10 @@ pub struct FileSessionPanel {
     focus_handle: FocusHandle,
     buffer: Entity<FileBufferModel>,
     log_view: Entity<LogOutputView>,
+    split_state: Entity<ResizableState>,
+    search_pane: Entity<SearchPane>,
+    search_pane_height: Pixels,
+    search_visible: bool,
     seen_lines: Option<usize>,
 }
 
@@ -56,11 +81,19 @@ fn has_unseen_lines(seen: &mut Option<usize>, lines: usize, displayed: bool) -> 
 }
 
 impl FileSessionPanel {
-    pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: PathBuf, search_pane_height: Pixels, window: &mut Window, cx: &mut Context<Self>) -> Self {
         info!(path = %path.display(), "Creating FileSessionPanel");
         let title: SharedString = display_file_name(&path).into();
+        let split_state = cx.new(|_| ResizableState::default());
+        cx.subscribe(&split_state, |_, state, _: &ResizablePanelEvent, cx| {
+            if let Some(&height) = state.read(cx).sizes().get(1) {
+                cx.emit(SearchPaneResized(height));
+            }
+        })
+        .detach();
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let log_view = cx.new(|cx| LogOutputView::new(buffer.clone(), cx));
+        let search_pane = cx.new(|cx| SearchPane::new(&buffer, log_view.downgrade(), window, cx));
         cx.observe(&log_view, |_, _, cx| cx.notify()).detach();
         cx.observe(&buffer, |_, _, cx| cx.notify()).detach();
         Self {
@@ -69,6 +102,10 @@ impl FileSessionPanel {
             focus_handle: cx.focus_handle(),
             buffer,
             log_view,
+            split_state,
+            search_pane,
+            search_pane_height,
+            search_visible: true,
             seen_lines: None,
         }
     }
@@ -100,6 +137,27 @@ impl FileSessionPanel {
         }
         let lines = self.line_count(cx);
         has_unseen_lines(&mut self.seen_lines, lines, displayed)
+    }
+
+    #[must_use]
+    pub fn search_mode(&self, cx: &App) -> Option<MatchOptions> {
+        let pane = self.search_pane.read(cx);
+        pane.has_query(cx).then(|| pane.options())
+    }
+
+    fn toggle_search(&mut self, cx: &mut Context<Self>) {
+        self.search_visible = !self.search_visible;
+        debug!(path = %self.path.display(), visible = self.search_visible, "Toggled search pane");
+        cx.notify();
+    }
+
+    /// Shows the search pane first if it is hidden.
+    fn update_search(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut SearchPane, &mut Context<SearchPane>)) {
+        if !self.search_visible {
+            self.search_visible = true;
+            cx.notify();
+        }
+        self.search_pane.update(cx, f);
     }
 
     #[must_use]
@@ -204,6 +262,17 @@ impl FileSessionPanel {
                     .tooltip_with_action(translate!("jump-bottom-tooltip"), &JumpToBottom, None)
                     .on_click(cx.listener(|this, _, _, cx| this.jump_to_bottom(cx))),
             )
+            .child(
+                toggle_button(
+                    Button::new("session-toggle-search"),
+                    self.search_visible,
+                    cx,
+                )
+                .icon(IconName::PanelBottom)
+                .accessibility_label(translate!("menu-toggle-search"))
+                .tooltip_with_action(translate!("menu-toggle-search"), &ToggleSearchPane, None)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_search(cx))),
+            )
     }
 
     fn render_progress(cx: &Context<Self>) -> impl IntoElement {
@@ -232,6 +301,8 @@ impl FileSessionPanel {
 }
 
 impl EventEmitter<PanelEvent> for FileSessionPanel {}
+
+impl EventEmitter<SearchPaneResized> for FileSessionPanel {}
 
 impl Focusable for FileSessionPanel {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -271,14 +342,55 @@ impl Panel for FileSessionPanel {
 impl Render for FileSessionPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let indexing = self.is_indexing(cx);
+        let content = if self.search_visible {
+            v_resizable("file-session-split")
+                .with_state(&self.split_state)
+                .child(
+                    resizable_panel()
+                        .size_range(LOG_PANE_MIN_HEIGHT..px(10000.0))
+                        .child(self.log_view.clone()),
+                )
+                .child(
+                    resizable_panel()
+                        .size(self.search_pane_height)
+                        .size_range(SEARCH_PANE_MIN_HEIGHT..SEARCH_PANE_MAX_HEIGHT)
+                        .child(self.search_pane.clone()),
+                )
+                .into_any_element()
+        } else {
+            self.log_view.clone().into_any_element()
+        };
         div()
             .id("file-session-panel")
             .track_focus(&self.focus_handle)
             .size_full()
             .flex()
             .flex_col()
+            .on_action(cx.listener(|this, _: &ToggleSearchPane, _, cx| this.toggle_search(cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.update_search(cx, |pane, cx| pane.focus_input(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &NextMatch, _, cx| {
+                this.search_pane.update(cx, |pane, cx| pane.step(true, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PreviousMatch, _, cx| {
+                this.search_pane.update(cx, |pane, cx| pane.step(false, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRegex, window, cx| {
+                this.update_search(cx, |pane, cx| pane.toggle_regex(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ToggleCaseSensitive, _, cx| {
+                this.update_search(cx, SearchPane::toggle_case_sensitive);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleLiveSearch, _, cx| {
+                this.update_search(cx, SearchPane::toggle_live);
+            }))
+            .on_action(cx.listener(|this, _: &CopyAllResults, window, cx| {
+                this.search_pane
+                    .update(cx, |pane, cx| pane.copy_all_results(window, cx));
+            }))
             // The log view handles these when it has focus; this covers focus
-            // elsewhere in the tab, such as the toolbar.
+            // elsewhere in the tab, such as the toolbar and the search pane.
             .on_action(cx.listener(|this, _: &ToggleTailFollow, _, cx| {
                 this.toggle_follow(cx);
             }))
@@ -290,19 +402,24 @@ impl Render for FileSessionPanel {
             }))
             .child(self.render_toolbar(window, cx))
             .when(indexing, |panel| panel.child(Self::render_progress(cx)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(self.log_view.clone()),
-            )
+            .child(div().flex_1().min_h_0().w_full().child(content))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::has_unseen_lines;
+    use super::{has_unseen_lines, search_pane_height};
+    use crate::style::{SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT};
+    use gpui_kit::px;
+
+    #[test]
+    fn saved_search_pane_height_is_kept_within_its_range() {
+        assert_eq!(search_pane_height(None), SEARCH_PANE_HEIGHT);
+        assert_eq!(search_pane_height(Some(310.0)), px(310.0));
+        assert_eq!(search_pane_height(Some(10.0)), SEARCH_PANE_MIN_HEIGHT);
+        assert_eq!(search_pane_height(Some(5000.0)), SEARCH_PANE_MAX_HEIGHT);
+        assert_eq!(search_pane_height(Some(f32::NAN)), SEARCH_PANE_HEIGHT);
+    }
 
     #[test]
     fn background_tabs_mark_lines_that_arrive_until_shown() {

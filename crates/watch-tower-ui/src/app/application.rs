@@ -24,7 +24,7 @@ use crate::commands::actions::{
     RemoveRecentFile,
 };
 use crate::controls::{display_file_name, display_path};
-use crate::session::file_session_panel::FileSessionPanel;
+use crate::session::file_session_panel::{FileSessionPanel, SearchPaneResized, search_pane_height};
 use crate::session::tab_bar::{WatchTowerSkin, window_drag_region};
 use crate::session_state::{RecentFile, SessionState, WindowGeometry};
 use crate::state::AppState;
@@ -420,7 +420,14 @@ impl WatchTower {
         info!(path = %logged_path, "Opening new file session tab");
         self.session_state.add_recent(&path);
         self.session_state.save();
-        let session = cx.new(|cx| FileSessionPanel::new(path, cx));
+        let height = search_pane_height(self.session_state.search_pane_height);
+        let session = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
+        // Tabs opened later start at the height the search pane was last dragged to.
+        cx.subscribe(&session, |this, _, event: &SearchPaneResized, _| {
+            this.session_state.search_pane_height = Some(f32::from(event.0));
+            this.session_state.save();
+        })
+        .detach();
         self.file_keys.insert(session.entity_id(), key);
         self.open_sessions.push(session.clone());
 

@@ -39,11 +39,11 @@
 
 use crate::rule_color::{HighlightPalette, RuleColor, parse_rule_color};
 use gpui_kit::{Hsla, Rgba};
-use regex::{Regex, RegexBuilder};
-use snafu::{ResultExt as _, Snafu};
+use snafu::Snafu;
 use std::ops::Range;
 use tracing::{debug, trace, warn};
 use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions};
+use watch_tower_search::{Matcher as _, RegexMatcher, SearchError, build_matcher};
 
 /// Minimum contrast ratio for highlighted text, the WCAG AA level for normal
 /// text ([Success Criterion 1.4.3]).
@@ -232,44 +232,46 @@ pub struct RowStyle {
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(display("invalid highlight rule pattern: {}", short_message(source)))]
+#[snafu(display("invalid highlight rule pattern: {message}"))]
 pub struct PatternError {
-    source: regex::Error,
+    message: String,
 }
 
 impl PatternError {
     #[must_use]
     pub fn message(&self) -> String {
-        short_message(&self.source)
+        self.message.clone()
     }
 }
 
-fn short_message(err: &regex::Error) -> String {
-    let raw = err.to_string();
-    raw.lines()
-        .find_map(|line| line.trim().strip_prefix("error: "))
-        .map_or_else(
-            || raw.lines().last().unwrap_or_default().trim().to_owned(),
-            str::to_owned,
-        )
+fn build_rule_matcher(options: MatchOptions, pattern: &str) -> Result<RegexMatcher, PatternError> {
+    build_matcher(options, pattern).map_err(|err| PatternError {
+        message: match err {
+            SearchError::InvalidPattern { message, .. } => message,
+            other => other.to_string(),
+        },
+    })
 }
 
-pub fn build_regex(options: MatchOptions, pattern: &str) -> Result<Regex, PatternError> {
-    let pattern = if options.is_regex {
-        std::borrow::Cow::Borrowed(pattern)
-    } else {
-        std::borrow::Cow::Owned(regex::escape(pattern))
-    };
-    RegexBuilder::new(&pattern)
-        .case_insensitive(!options.case_sensitive)
-        .build()
-        .context(PatternSnafu)
+#[must_use]
+pub fn match_ranges(matcher: &RegexMatcher, text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let found = matcher.find_iter(text.as_bytes(), |m| {
+        if !m.is_empty() && text.is_char_boundary(m.start()) && text.is_char_boundary(m.end()) {
+            ranges.push(m.start()..m.end());
+        }
+        ranges.len() < MAX_TOKENS_PER_LINE
+    });
+    if let Err(err) = found {
+        trace!(error = %err, "Matcher failed on a row");
+    }
+    ranges
 }
 
 #[derive(Debug, Clone)]
 pub struct CompiledHighlightRule {
     pub config: HighlightRuleConfig,
-    regex: Option<Regex>,
+    matcher: Option<RegexMatcher>,
     foreground: Option<RuleColor>,
     background: Option<RuleColor>,
 }
@@ -282,8 +284,8 @@ impl CompiledHighlightRule {
             is_regex = config.match_options.is_regex,
             "Compiling highlight rule"
         );
-        let regex = if config.enabled && !config.pattern.is_empty() {
-            Some(build_regex(config.match_options, &config.pattern)?)
+        let matcher = if config.enabled && !config.pattern.is_empty() {
+            Some(build_rule_matcher(config.match_options, &config.pattern)?)
         } else {
             None
         };
@@ -291,7 +293,7 @@ impl CompiledHighlightRule {
         let background = config.background.as_deref().and_then(parse_rule_color);
         Ok(Self {
             config,
-            regex,
+            matcher,
             foreground,
             background,
         })
@@ -299,21 +301,16 @@ impl CompiledHighlightRule {
 
     #[must_use]
     pub fn matches(&self, line: &str) -> bool {
-        self.regex
+        self.matcher
             .as_ref()
-            .is_some_and(|regex| regex.is_match(line))
+            .is_some_and(|matcher| matcher.is_match(line.as_bytes()).unwrap_or(false))
     }
 
     #[must_use]
     pub fn match_ranges(&self, line: &str) -> Vec<Range<usize>> {
-        self.regex.as_ref().map_or_else(Vec::new, |regex| {
-            regex
-                .find_iter(line)
-                .filter(|found| !found.is_empty())
-                .take(MAX_TOKENS_PER_LINE)
-                .map(|found| found.range())
-                .collect()
-        })
+        self.matcher
+            .as_ref()
+            .map_or_else(Vec::new, |matcher| match_ranges(matcher, line))
     }
 
     #[must_use]

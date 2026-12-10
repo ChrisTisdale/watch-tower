@@ -114,10 +114,14 @@ mod tests {
 
     fn shared_menus() -> Vec<(&'static str, Vec<String>)> {
         vec![
-            menu("menu-edit", &["menu-copy", "menu-select-all"]),
+            menu(
+                "menu-edit",
+                &["menu-copy", "menu-select-all", "-", "menu-find"],
+            ),
             menu(
                 "menu-view",
                 &[
+                    "menu-toggle-search",
                     "menu-toggle-tailing",
                     "-",
                     "menu-zoom-in",
@@ -125,7 +129,16 @@ mod tests {
                     "menu-reset-zoom",
                 ],
             ),
-            menu("menu-go", &["menu-jump-top", "menu-jump-bottom"]),
+            menu(
+                "menu-go",
+                &[
+                    "menu-jump-top",
+                    "menu-jump-bottom",
+                    "-",
+                    "menu-next-match",
+                    "menu-previous-match",
+                ],
+            ),
         ]
     }
 

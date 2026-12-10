@@ -68,7 +68,7 @@ impl ReadProblem {
 /// # Errors
 /// Returns the open error, or an [`io::ErrorKind::InvalidInput`] error
 /// holding [`NotRegularFile`] if `path` is not a regular file.
-pub(crate) fn open_regular_file(path: &Path) -> io::Result<File> {
+pub fn open_regular_file(path: &Path) -> io::Result<File> {
     let file = open_without_blocking(path)?;
     if file.metadata()?.is_file() {
         Ok(file)

@@ -248,6 +248,9 @@ pub(super) fn render_preview(
                     style,
                     selected: false,
                     cursor: false,
+                    flash: None,
+                    search: Vec::new(),
+                    current_search: None,
                 },
                 &row_cx,
             )

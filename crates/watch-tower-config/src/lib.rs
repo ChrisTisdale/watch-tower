@@ -31,6 +31,7 @@ mod logging_config;
 mod logging_error;
 pub mod path_resolver;
 mod resolve_error;
+mod search_config;
 mod shortcuts_config;
 mod visitor;
 
@@ -50,6 +51,7 @@ pub use log_view_config::{
 pub use logging_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TracingSpan};
 pub use logging_error::LoggingError;
 pub use resolve_error::ResolveError;
+pub use search_config::SearchConfig;
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
 pub use shortcuts_config::{ShortcutDisplay, ShortcutsConfig};
@@ -84,6 +86,9 @@ pub struct Config {
     /// How file content is shown and followed.
     #[serde(default)]
     pub log_view: LogViewConfig,
+    /// How a new tab's search starts.
+    #[serde(default)]
+    pub search: SearchConfig,
     /// Keyboard shortcuts: how keys are written, and the ones the user changed.
     #[serde(default)]
     pub shortcuts: ShortcutsConfig,
@@ -270,6 +275,7 @@ impl Default for Config {
             logging: LoggingConfig::default(),
             appearance: AppearanceConfig::default(),
             log_view: LogViewConfig::default(),
+            search: SearchConfig::default(),
             shortcuts: ShortcutsConfig::default(),
             highlight_rules: default_highlight_rules(),
         }
@@ -502,6 +508,8 @@ mod tests {
         cfg.log_view.tab_width = 8;
         cfg.log_view.ansi = AnsiMode::Strip;
         cfg.log_view.show_whitespace = true;
+        cfg.search.live = true;
+        cfg.search.regex = true;
         cfg.locale.group_line_numbers = true;
         cfg.shortcuts.display = ShortcutDisplay::Text;
         cfg.shortcuts
@@ -545,7 +553,13 @@ mod tests {
         cfg.shortcuts
             .set("view.zoom_in", vec!["Mod+K".to_string()], false);
         let text = toml::to_string_pretty(&cfg).unwrap();
-        for table in ["[log_view]", "[shortcuts]", "[shortcuts.keys]", "[[highlight_rules]]"] {
+        for table in [
+            "[log_view]",
+            "[search]",
+            "[shortcuts]",
+            "[shortcuts.keys]",
+            "[[highlight_rules]]",
+        ] {
             assert!(text.contains(table), "missing {table} in {text}");
         }
         assert!(!text.contains("follow_tail_by_default"), "{text}");

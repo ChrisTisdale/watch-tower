@@ -47,6 +47,13 @@ pub const TRAFFIC_LIGHT_INSET: Pixels = px(78.0);
 pub const TAB_MIN_WIDTH: Pixels = px(96.0);
 pub const TAB_MAX_WIDTH: Pixels = px(220.0);
 pub const LEVEL_STRIPE_WIDTH: Pixels = px(3.0);
+pub const MATCH_COUNT_WIDTH: Pixels = px(104.0);
+pub const NARROW_MATCH_COUNT_WIDTH: Pixels = px(72.0);
+pub const SEARCH_STATUS_HEIGHT: Pixels = px(22.0);
+pub const LOG_PANE_MIN_HEIGHT: Pixels = px(120.0);
+pub const SEARCH_PANE_HEIGHT: Pixels = px(220.0);
+pub const SEARCH_PANE_MIN_HEIGHT: Pixels = px(100.0);
+pub const SEARCH_PANE_MAX_HEIGHT: Pixels = px(700.0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentMetrics {

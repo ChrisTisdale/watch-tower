@@ -17,6 +17,7 @@
  */
 
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
+use crate::search::pane::mode_text;
 use crate::session::file_session_panel::FileSessionPanel;
 use crate::style::{STATUS_BAR_HEIGHT, VERY_NARROW_WINDOW_WIDTH};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
@@ -109,7 +110,15 @@ pub fn render_status_bar(session: Option<&FileSessionPanel>, window: &Window, cx
                 left.push(separator(cx));
                 left.push(item(size_label(size)));
             }
+            if let Some(options) = panel.search_mode(cx) {
+                right.push(item(
+                    translate!("status-search", { "mode" => mode_text(options) }),
+                ));
+            }
             if let Some(updated) = updated_label(modified) {
+                if !right.is_empty() {
+                    right.push(separator(cx));
+                }
                 right.push(item(updated));
             }
         }

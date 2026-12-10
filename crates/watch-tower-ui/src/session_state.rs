@@ -101,6 +101,8 @@ pub struct SessionState {
     pub recent_files: Vec<PathBuf>,
     #[serde(default)]
     pub window: Option<WindowGeometry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_pane_height: Option<f32>,
 }
 
 impl SessionState {
@@ -289,6 +291,7 @@ mod tests {
             height: 800.0,
             maximized: false,
         });
+        state.search_pane_height = Some(310.0);
         state.save_to(&dir);
         let text = std::fs::read_to_string(dir.join(STATE_FILE)).unwrap();
         assert!(text.starts_with("version = 1\n"), "{text}");
@@ -303,6 +306,7 @@ mod tests {
         let expected = SessionState {
             recent_files: vec![PathBuf::from("/logs/app.log")],
             window: None,
+            search_pane_height: None,
         };
         assert_eq!(
             SessionState::parse(&format!("version = 1\n{recent}")),

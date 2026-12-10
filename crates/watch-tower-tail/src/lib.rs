@@ -28,10 +28,10 @@ pub mod watcher;
 pub use file_index::PagedFileIndex;
 pub use line_copy::{LineCopy, LineCopyError, MAX_COPY_BYTES};
 pub use line_text::DisplayLine;
-use regular_file::open_regular_file;
-pub use regular_file::{NotRegularFile, ReadProblem};
+pub use regular_file::{NotRegularFile, ReadProblem, open_regular_file};
 
+/// `n` as a file offset, saturating at `u64::MAX`.
 #[must_use]
-fn to_offset(n: usize) -> u64 {
+pub fn to_offset(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }

@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, error, info, trace};
 use watch_tower_config::{
-    AppConfig, AppDirectories, Config, ConfigLoadProblem, LogViewConfig, LoggingConfig, LoggingError,
+    AppConfig, AppDirectories, Config, ConfigLoadProblem, LogViewConfig, LoggingConfig, LoggingError, SearchConfig,
 };
 
 bitflags! {
@@ -100,6 +100,11 @@ impl AppState {
     #[must_use]
     pub fn log_view(cx: &App) -> &LogViewConfig {
         &cx.global::<Self>().config.config().log_view
+    }
+
+    #[must_use]
+    pub fn search(cx: &App) -> SearchConfig {
+        cx.global::<Self>().config.config().search
     }
 
     #[must_use]

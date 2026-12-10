@@ -54,7 +54,6 @@ impl RowSet {
         &self.ranges
     }
 
-    #[cfg(test)]
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.ranges.iter().flat_map(Clone::clone)
     }

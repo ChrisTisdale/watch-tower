@@ -313,7 +313,6 @@ impl PagedFileIndex {
     ///
     /// # Errors
     /// Returns [`io::Error`] if the file cannot be opened or read.
-    #[cfg(test)]
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let mut index = Self::new(path);
         info!(path = %index.path.display(), "Opening file for paged indexing");
@@ -357,7 +356,6 @@ impl PagedFileIndex {
     ///
     /// # Errors
     /// Returns [`io::Error`] if opening, seeking, or reading fails.
-    #[cfg(test)]
     pub fn scan_new_bytes(&mut self) -> io::Result<bool> {
         let delta = Self::scan(&self.scan_cursor())?;
         Ok(self.apply_scan(delta))

@@ -25,18 +25,30 @@ use tracing::debug;
 use watch_tower_localization::translate;
 
 const FOLLOW_TAIL: SettingDef = SettingDef::new("settings-follow-tail", "settings-follow-tail-description");
+const LIVE_SEARCH: SettingDef = SettingDef::new("settings-live-search", "settings-live-search-description");
+const REGEX_DEFAULT: SettingDef = SettingDef::new("settings-regex-default", "settings-regex-description");
 
 impl SettingsView {
     pub(super) fn tailing_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingPage {
-        SettingPage::new(translate!("settings-tailing"))
+        SettingPage::new(translate!("settings-tailing-search"))
             .header_style(&page_header_style())
             .group(
                 SettingGroup::new()
                     .title(translate!("settings-defaults"))
                     .item(
                         SettingItem::render(|_opts, _window, cx| Self::render_follow_tail_item(cx)).keywords(keywords(
-                            FOLLOW_TAIL.terms(&[translate!("settings-tailing")]),
+                            FOLLOW_TAIL.terms(&[translate!("settings-tailing-search")]),
                         )),
+                    )
+                    .item(
+                        SettingItem::render(|_opts, _window, cx| Self::render_live_search_item(cx)).keywords(keywords(
+                            LIVE_SEARCH.terms(&[translate!("settings-tailing-search")]),
+                        )),
+                    )
+                    .item(
+                        SettingItem::render(|_opts, _window, cx| Self::render_regex_search_item(cx)).keywords(
+                            keywords(REGEX_DEFAULT.terms(&[translate!("settings-tailing-search")])),
+                        ),
                     ),
             )
     }
@@ -55,6 +67,32 @@ impl SettingsView {
                 AppState::update(cx, Changed::empty(), |config| {
                     config.log_view.follow_tail = checked;
                 });
+            },
+        )
+    }
+
+    fn render_live_search_item(cx: &App) -> AnyElement {
+        switch_row(
+            cx,
+            "switch-live-search",
+            LIVE_SEARCH,
+            AppState::search(cx).live,
+            |checked, cx| {
+                debug!(live = checked, "Updating default live search setting");
+                AppState::update(cx, Changed::empty(), |config| config.search.live = checked);
+            },
+        )
+    }
+
+    fn render_regex_search_item(cx: &App) -> AnyElement {
+        switch_row(
+            cx,
+            "switch-regex-search",
+            REGEX_DEFAULT,
+            AppState::search(cx).regex,
+            |checked, cx| {
+                debug!(regex = checked, "Updating default regex search setting");
+                AppState::update(cx, Changed::empty(), |config| config.search.regex = checked);
             },
         )
     }
