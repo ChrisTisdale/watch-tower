@@ -44,6 +44,9 @@ pub fn default_window_bounds(display: Option<DisplayId>, cx: &App) -> Bounds<Pix
 /// it: it keeps drawing the window buttons over the strip. Windows and Linux
 /// would leave the window with no buttons and nothing to move it by.
 pub const TAB_STRIP_IS_TITLE_BAR: bool = cfg!(target_os = "macos");
+/// macOS shows the menus in the system menu bar; elsewhere the window draws them.
+pub const WINDOW_HAS_MENU_BAR: bool = !cfg!(target_os = "macos");
+pub const MENU_BAR_HEIGHT: Pixels = px(32.0);
 /// Where the macOS window buttons sit, from the window's top-left corner.
 /// `TRAFFIC_LIGHT_INSET` must leave room for them, so change the two together.
 pub const TRAFFIC_LIGHT_POSITION: Point<Pixels> = point(px(12.0), px(11.0));

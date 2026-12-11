@@ -20,12 +20,12 @@
 //! window can be moved from, and its minimize, maximize and close buttons.
 //!
 //! macOS hides its title bar and draws only its window buttons, over the tab
-//! strip. Some Linux desktops, GNOME among them, draw no title bar at all and
-//! leave it to the application; there the tab strip draws the buttons too, in
-//! the order the desktop sets. Everywhere else the system draws the title bar
-//! and none of this applies.
+//! strip. Some Linux desktops, GNOME among them, draw no title bar
+//! at all and leave it to the application; there the window's menu bar draws
+//! the buttons, in the order the desktop sets, and moves the window. Everywhere
+//! else the system draws the title bar and none of this applies.
 
-use crate::style::TAB_STRIP_IS_TITLE_BAR;
+use crate::style::{TAB_STRIP_IS_TITLE_BAR, WINDOW_HAS_MENU_BAR};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, Sizable as _, h_flex, window_paddings,
 };
@@ -130,10 +130,16 @@ pub fn draws_window_buttons(window: &Window) -> bool {
     matches!(window.window_decorations(), Decorations::Client { .. })
 }
 
+/// Whether the window's menu bar stands in for the title bar of `window`.
+#[must_use]
+pub fn menu_bar_is_title_bar(window: &Window) -> bool {
+    WINDOW_HAS_MENU_BAR && draws_window_buttons(window)
+}
+
 /// Whether the tab strip stands in for the title bar of `window`.
 #[must_use]
 pub fn tab_strip_is_title_bar(window: &Window) -> bool {
-    TAB_STRIP_IS_TITLE_BAR || draws_window_buttons(window)
+    TAB_STRIP_IS_TITLE_BAR || (draws_window_buttons(window) && !WINDOW_HAS_MENU_BAR)
 }
 
 /// Makes `element` act as the title bar where the tab strip stands in for it:
@@ -150,7 +156,8 @@ pub fn window_drag_region(element: Stateful<Div>) -> Stateful<Div> {
             }
         })
         .on_mouse_down(MouseButton::Left, |_, window, _| {
-            DRAG_PRESSED.set(tab_strip_is_title_bar(window) && !window.default_prevented());
+            let is_title_bar = tab_strip_is_title_bar(window) || menu_bar_is_title_bar(window);
+            DRAG_PRESSED.set(is_title_bar && !window.default_prevented());
         })
         .on_mouse_down(MouseButton::Right, |event, window, _| {
             if draws_window_buttons(window) && window.window_controls().window_menu {
