@@ -35,7 +35,7 @@ const FINGERPRINT_BYTES: usize = 4096;
 #[cfg(unix)]
 type FileIdentity = (u64, u64);
 #[cfg(not(unix))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileIdentity;
 
 #[cfg(unix)]
