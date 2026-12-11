@@ -16,12 +16,12 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-mod clipboard;
-mod file_buffer;
+pub mod clipboard;
+pub mod file_buffer;
 pub mod file_session_panel;
 pub mod line_gutter;
-mod line_render;
-mod log_output_view;
+pub mod line_render;
+pub mod log_output_view;
 pub mod log_row;
-mod row_selection;
+pub mod row_selection;
 pub mod tab_bar;

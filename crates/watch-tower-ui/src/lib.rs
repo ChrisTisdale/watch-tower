@@ -30,6 +30,7 @@ mod highlight_engine;
 mod natural_sort;
 mod resources;
 mod rule_color;
+mod search;
 mod session;
 mod session_state;
 mod settings;
@@ -39,5 +40,6 @@ mod style;
 mod theme;
 #[cfg(test)]
 mod translation_keys;
+mod window_frame;
 
 pub use startup::run;

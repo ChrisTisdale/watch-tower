@@ -24,7 +24,7 @@ use std::io;
 use std::path::Path;
 
 /// The error inside the [`io::Error`] for a path that is not a regular file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Snafu)]
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
 #[snafu(display("not a regular file"))]
 pub struct NotRegularFile;
 
@@ -68,7 +68,7 @@ impl ReadProblem {
 /// # Errors
 /// Returns the open error, or an [`io::ErrorKind::InvalidInput`] error
 /// holding [`NotRegularFile`] if `path` is not a regular file.
-pub(crate) fn open_regular_file(path: &Path) -> io::Result<File> {
+pub fn open_regular_file(path: &Path) -> io::Result<File> {
     let file = open_without_blocking(path)?;
     if file.metadata()?.is_file() {
         Ok(file)

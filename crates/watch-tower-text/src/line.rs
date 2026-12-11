@@ -18,6 +18,7 @@
 
 use crate::{needs_escape, push_escape};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// What to do with ANSI color escape sequences in file content.
@@ -32,7 +33,7 @@ pub enum AnsiMode {
 }
 
 /// A color named by an ANSI SGR sequence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnsiColor {
     /// One of the 256 indexed colors; 0-15 are the theme's palette.
     Indexed(u8),
@@ -41,7 +42,7 @@ pub enum AnsiColor {
 }
 
 /// The style an ANSI SGR sequence gives a range of text.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AnsiStyle {
     /// The text color; `None` keeps the default.
     pub foreground: Option<AnsiColor>,
@@ -104,7 +105,7 @@ impl AnsiStyle {
 }
 
 /// How a line is turned into display text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineOptions {
     /// What to do with ANSI escape sequences.
     pub ansi: AnsiMode,
@@ -199,11 +200,27 @@ fn take_escape<'a>(rest: &mut std::iter::Peekable<std::str::CharIndices<'a>>, ra
     }
 }
 
+/// `raw` without its ANSI escape sequences, borrowed when it has none.
+/// Control characters are kept, so search compares the text as written.
+#[must_use]
+pub fn strip_ansi(raw: &str) -> Cow<'_, str> {
+    if !raw.contains('\x1b') {
+        return Cow::Borrowed(raw);
+    }
+    let options = LineOptions {
+        ansi: AnsiMode::Strip,
+        tab_width: 0,
+        show_whitespace: false,
+        escape_controls: false,
+    };
+    Cow::Owned(prepare_line(raw, &options).text)
+}
+
 /// Removes ANSI escape sequences (keeping their colors unless stripping),
 /// expands tabs to the next tab stop, and shows control and bidirectional
 /// formatting characters as escapes.
 #[must_use]
-pub fn prepare_line(raw: &str, options: LineOptions) -> PreparedLine {
+pub fn prepare_line(raw: &str, options: &LineOptions) -> PreparedLine {
     let mut line = PreparedLine {
         text: String::with_capacity(raw.len()),
         ..PreparedLine::default()
@@ -217,7 +234,7 @@ pub fn prepare_line(raw: &str, options: LineOptions) -> PreparedLine {
                 if let Some(params) = take_escape(&mut chars, raw)
                     && options.ansi == AnsiMode::Render
                 {
-                    let mut next = style;
+                    let mut next = style.clone();
                     next.apply_sgr(params);
                     if next != style {
                         if !style.is_plain() && style_start < line.text.len() {
@@ -262,7 +279,7 @@ mod tests {
     use super::*;
 
     fn render(raw: &str) -> PreparedLine {
-        prepare_line(raw, LineOptions::default())
+        prepare_line(raw, &LineOptions::default())
     }
 
     #[test]
@@ -314,9 +331,16 @@ mod tests {
             ansi: AnsiMode::Strip,
             ..LineOptions::default()
         };
-        let line = prepare_line("\x1b[31mred\x1b[0m text", options);
+        let line = prepare_line("\x1b[31mred\x1b[0m text", &options);
         assert_eq!(line.text, "red text");
         assert_eq!(line.ansi.len(), 0, "{:?}", line.ansi);
+    }
+
+    #[test]
+    fn strip_ansi_removes_escapes_and_keeps_other_text() {
+        assert!(matches!(strip_ansi("plain"), Cow::Borrowed("plain")));
+        assert_eq!(strip_ansi("\x1b[1mbold\x1b[0m"), "bold");
+        assert_eq!(strip_ansi("\x1b[1ma\u{202E}b\tc"), "a\u{202E}b\tc");
     }
 
     #[test]
@@ -344,7 +368,7 @@ mod tests {
             tab_width: 8,
             ..LineOptions::default()
         };
-        assert_eq!(prepare_line("ab\tc", eight).text, "ab      c");
+        assert_eq!(prepare_line("ab\tc", &eight).text, "ab      c");
         assert_eq!(render("日本\tx").text, "日本    x");
         assert_eq!(render("日本\tx").columns, 9);
     }
@@ -355,7 +379,7 @@ mod tests {
             show_whitespace: true,
             ..LineOptions::default()
         };
-        let line = prepare_line("a\tb", options);
+        let line = prepare_line("a\tb", &options);
         assert_eq!(line.text, "a→  b");
         assert_eq!(line.whitespace_marks, vec![1..4]);
     }

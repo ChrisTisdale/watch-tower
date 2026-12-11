@@ -139,6 +139,13 @@ const NAMED_KEYS: &[(&str, &str)] = &[
 
 const PUNCTUATION: &str = ",./;'[]\\`=-";
 
+/// An accelerator's modifiers and key as they apply on one OS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedKeys<'a> {
+    pub modifiers: ResolvedModifiers,
+    pub key: &'a str,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidAccelerator(pub String);
 
@@ -229,8 +236,11 @@ impl Accelerator {
     }
 
     #[must_use]
-    pub fn resolved(&self, os: ShortcutOs) -> (ResolvedModifiers, &str) {
-        (self.resolved_modifiers(os), &self.key)
+    pub fn resolved(&self, os: ShortcutOs) -> ResolvedKeys<'_> {
+        ResolvedKeys {
+            modifiers: self.resolved_modifiers(os),
+            key: &self.key,
+        }
     }
 
     #[must_use]

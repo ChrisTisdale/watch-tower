@@ -115,7 +115,7 @@ impl SettingsView {
         switch_row(
             cx,
             "switch-theme-override",
-            THEME_OVERRIDE,
+            &THEME_OVERRIDE,
             AppState::config(cx).appearance.theme.theme_override,
             |checked, cx| {
                 AppState::update(cx, Changed::THEME, |config| {
@@ -150,8 +150,11 @@ impl SettingsView {
         };
         let current_label = theme_options
             .iter()
-            .find(|(val, _)| val.as_str() == current_theme.as_str())
-            .map_or_else(|| current_theme.clone().into(), |(_, label)| label.clone());
+            .find(|option| option.name.as_str() == current_theme.as_str())
+            .map_or_else(
+                || current_theme.clone().into(),
+                |option| option.label.clone(),
+            );
 
         setting_row(
             cx,
@@ -164,11 +167,11 @@ impl SettingsView {
                 .dropdown_caret(true)
                 .outline()
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    let menu = theme_options.iter().fold(menu, |menu, (value, label)| {
-                        let checked = value.as_str() == current_theme.as_str();
-                        let value = value.clone();
+                    let menu = theme_options.iter().fold(menu, |menu, option| {
+                        let checked = option.name.as_str() == current_theme.as_str();
+                        let value = option.name.clone();
                         menu.item(
-                            choice_item(label.clone(), checked).on_click(move |_, _, cx| {
+                            choice_item(option.label.clone(), checked).on_click(move |_, _, cx| {
                                 AppState::update(cx, Changed::THEME, |config| {
                                     let theme = &mut config.appearance.theme;
                                     let field = match selection {
@@ -197,7 +200,7 @@ impl SettingsView {
             render_log_view_choice(
                 cx,
                 "tab-width",
-                TAB_WIDTH,
+                &TAB_WIDTH,
                 TabWidth(current),
                 options.into_iter().map(TabWidth).collect(),
                 |log_view, width| log_view.tab_width = width.0,
@@ -210,7 +213,7 @@ impl SettingsView {
             switch_row(
                 cx,
                 "switch-show-whitespace",
-                SHOW_WHITESPACE,
+                &SHOW_WHITESPACE,
                 AppState::log_view(cx).show_whitespace,
                 |checked, cx| {
                     AppState::update(cx, Changed::empty(), |config| {
@@ -266,7 +269,7 @@ impl SettingsView {
                     render_log_view_choice(
                         cx,
                         "content-font-size",
-                        CONTENT_FONT_SIZE,
+                        &CONTENT_FONT_SIZE,
                         FontSize(AppState::log_view(cx).clamped_font_size()),
                         (MIN_CONTENT_FONT_SIZE..=MAX_CONTENT_FONT_SIZE)
                             .map(FontSize)
@@ -284,7 +287,7 @@ impl SettingsView {
                     render_log_view_choice(
                         cx,
                         "row-density",
-                        ROW_DENSITY,
+                        &ROW_DENSITY,
                         AppState::log_view(cx).row_density,
                         vec![RowDensity::Compact, RowDensity::Normal, RowDensity::Relaxed],
                         |log_view, density| log_view.row_density = density,
@@ -298,7 +301,7 @@ impl SettingsView {
                     render_log_view_choice(
                         cx,
                         "ansi-mode",
-                        ANSI,
+                        &ANSI,
                         AppState::log_view(cx).ansi,
                         vec![AnsiMode::Render, AnsiMode::Strip],
                         |log_view, mode| log_view.ansi = mode,

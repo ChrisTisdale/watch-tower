@@ -30,7 +30,7 @@ const NUMBER_CONTRAST: f32 = 3.0;
 /// set the gutter apart, so a tint of the foreground is used instead.
 const MIN_GUTTER_CONTRAST: f32 = 1.05;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GutterColors {
     pub background: Hsla,
     border: Hsla,
@@ -76,7 +76,7 @@ pub fn gutter_cell(
     line_number: usize,
     width: Pixels,
     selected: bool,
-    colors: GutterColors,
+    colors: &GutterColors,
     metrics: &ContentMetrics,
     group: impl Into<SharedString>,
 ) -> Div {

@@ -176,8 +176,15 @@ mod tests {
             (format!("{m}-o"), "OpenFile", None),
             (format!("{m}-w"), "CloseActiveTab", None),
             (format!("{m}-,"), "OpenSettings", None),
-            (format!("{m}-c"), "CopySelection", Some("LogView")),
-            (format!("{m}-a"), "SelectAllRows", Some("LogView")),
+            (format!("{m}-f"), "FocusSearch", None),
+            (format!("{m}-g"), "NextMatch", None),
+            (format!("{m}-shift-g"), "PreviousMatch", None),
+            ("escape".to_owned(), "DismissSearch", Some("SearchPane")),
+            (
+                "enter".to_owned(),
+                "OpenSelectedResult",
+                Some("SearchResults"),
+            ),
             (format!("{m}-shift-f"), "ToggleTailFollow", None),
             ("f".to_owned(), "ToggleTailFollow", Some("LogView")),
             ("escape".to_owned(), "CloseSettings", Some("SettingsWindow")),
@@ -196,6 +203,17 @@ mod tests {
         }
         if os == ShortcutOs::Mac {
             list.extend([
+                ("cmd-alt-r".to_owned(), "ToggleRegex", None),
+                ("cmd-alt-c".to_owned(), "ToggleCaseSensitive", None),
+            ]);
+        } else {
+            list.extend([
+                ("alt-r".to_owned(), "ToggleRegex", None),
+                ("alt-c".to_owned(), "ToggleCaseSensitive", None),
+            ]);
+        }
+        if os == ShortcutOs::Mac {
+            list.extend([
                 ("cmd-up".to_owned(), "JumpToTop", None),
                 ("cmd-down".to_owned(), "JumpToBottom", None),
             ]);
@@ -206,6 +224,8 @@ mod tests {
             ]);
         }
         for (key, action) in [
+            (format!("{m}-c").as_str(), "CopySelection"),
+            (format!("{m}-a").as_str(), "SelectAllRows"),
             ("up", "SelectPreviousRow"),
             ("down", "SelectNextRow"),
             ("pageup", "SelectPreviousPage"),
@@ -217,7 +237,9 @@ mod tests {
             ("shift-pageup", "ExtendSelectionPageUp"),
             ("shift-pagedown", "ExtendSelectionPageDown"),
         ] {
-            list.push((key.to_owned(), action, Some("LogView")));
+            for context in ["LogView", "SearchResults"] {
+                list.push((key.to_owned(), action, Some(context)));
+            }
         }
         let mut set: BTreeSet<Binding> = list
             .into_iter()

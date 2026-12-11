@@ -31,7 +31,7 @@ pub enum CaptureMode {
     Add,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Recording {
     window: AnyWindowHandle,
     def: &'static ShortcutDef,
@@ -128,14 +128,14 @@ impl ShortcutRecorder {
     #[must_use]
     pub fn is_recording(id: &str, mode: CaptureMode, cx: &App) -> bool {
         cx.try_global::<Self>()
-            .and_then(|r| r.recording)
+            .and_then(|r| r.recording.as_ref())
             .is_some_and(|r| r.def.id == id && r.mode == mode)
     }
 
     #[must_use]
     pub fn is_recording_any(id: &str, cx: &App) -> bool {
         cx.try_global::<Self>()
-            .and_then(|r| r.recording)
+            .and_then(|r| r.recording.as_ref())
             .is_some_and(|r| r.def.id == id)
     }
 
@@ -148,14 +148,18 @@ impl ShortcutRecorder {
     }
 
     fn on_keystroke(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
-        let Some(recording) = cx.try_global::<Self>().and_then(|r| r.recording) else {
+        let Some(recording) = cx.try_global::<Self>().and_then(|r| r.recording.as_ref()) else {
             return;
         };
-        if !cx.windows().contains(&recording.window) {
+        // Read what is needed now: the recorder is changed below.
+        let target_window = recording.window;
+        let def = recording.def;
+        let mode = recording.mode;
+        if !cx.windows().contains(&target_window) {
             Self::stop(cx);
             return;
         }
-        if window.window_handle() != recording.window {
+        if window.window_handle() != target_window {
             return;
         }
         cx.stop_propagation();
@@ -168,11 +172,10 @@ impl ShortcutRecorder {
         let Some(accel) = Accelerator::from_keystroke(keystroke, os) else {
             return;
         };
-        Self::offer(recording, accel, os, cx);
+        Self::offer(def, mode, accel, os, cx);
     }
 
-    fn offer(recording: Recording, accel: Accelerator, os: ShortcutOs, cx: &mut App) {
-        let def = recording.def;
+    fn offer(def: &'static ShortcutDef, mode: CaptureMode, accel: Accelerator, os: ShortcutOs, cx: &mut App) {
         let effective = effective_shortcuts(shortcuts_config(cx), os);
         let text_field_keys = shortcuts::text_field_keys(cx, os);
         let verdict = crate::commands::registry::check(&accel, def, &effective, &text_field_keys, os);
@@ -180,22 +183,15 @@ impl ShortcutRecorder {
         let (keep_recording, feedback) = match verdict {
             Verdict::AlreadyAssigned => (false, None),
             Verdict::Ok => {
-                Self::commit(def, recording.mode, accel, os, cx);
+                Self::commit(def, mode, accel, os, cx);
                 (false, None)
             }
             Verdict::Warn(warning) => {
-                Self::commit(def, recording.mode, accel.clone(), os, cx);
+                Self::commit(def, mode, accel.clone(), os, cx);
                 (false, Some(Feedback::Warn(warning, accel)))
             }
             Verdict::Blocked(reason) => (true, Some(Feedback::Blocked(reason, accel))),
-            Verdict::Conflict(other) => (
-                false,
-                Some(Feedback::Conflict {
-                    other,
-                    accel,
-                    mode: recording.mode,
-                }),
-            ),
+            Verdict::Conflict(other) => (false, Some(Feedback::Conflict { other, accel, mode })),
         };
         let recorder = cx.global_mut::<Self>();
         if !keep_recording {

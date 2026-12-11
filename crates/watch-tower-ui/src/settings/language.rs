@@ -130,7 +130,7 @@ impl SettingsView {
         switch_row(
             cx,
             "switch-group-line-numbers",
-            GROUP_LINE_NUMBERS,
+            &GROUP_LINE_NUMBERS,
             Self::locale_config(cx).group_line_numbers,
             |checked, cx| {
                 AppState::update(cx, Changed::LOCALE, |config| {

@@ -35,7 +35,7 @@ pub enum Warning {
     SystemMayUse,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockReason {
     NeedsModifier,
     ReservedBySystem,

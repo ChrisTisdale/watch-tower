@@ -19,10 +19,12 @@
 use crate::commands::accelerator::{Accelerator, ShortcutOs};
 use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
-    ActivateTab7, ActivateTab8, CloseActiveTab, CloseSettings, CopySelection, ExtendSelectionDown,
-    ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp, JumpToBottom, JumpToTop, NextTab, OpenFile,
-    OpenSettings, PreviousTab, Quit, ResetZoom, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage,
-    SelectNextRow, SelectPreviousPage, SelectPreviousRow, ToggleTailFollow, ZoomIn, ZoomOut,
+    ActivateTab7, ActivateTab8, CloseActiveTab, CloseSettings, CopyAllResults, CopySelection, DismissSearch,
+    ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp, FocusSearch, JumpToBottom,
+    JumpToTop, NextMatch, NextTab, OpenFile, OpenSelectedResult, OpenSettings, PreviousMatch, PreviousTab, Quit,
+    ResetZoom, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage,
+    SelectPreviousRow, ToggleCaseSensitive, ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow, ZoomIn,
+    ZoomOut,
 };
 use crate::commands::conflicts::{self, Verdict};
 use crate::commands::placement::{EmptySlot, MenuName, MenuSlot};
@@ -33,17 +35,25 @@ use watch_tower_config::ShortcutsConfig;
 
 pub const LOG_VIEW_CONTEXT: &str = "LogView";
 pub const SETTINGS_WINDOW_CONTEXT: &str = "SettingsWindow";
+pub const SEARCH_RESULTS_CONTEXT: &str = "SearchResults";
+pub const SEARCH_PANE_CONTEXT: &str = "SearchPane";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scope {
     Global,
     LogView,
+    SearchPane,
+    SearchResults,
+    /// The log and the search results, the two row lists.
+    Lists,
     SettingsWindow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FocusPlace {
     Log,
+    SearchField,
+    SearchResults,
     Settings,
 }
 
@@ -53,14 +63,25 @@ impl Scope {
         match self {
             Self::Global => &[None],
             Self::LogView => &[Some(LOG_VIEW_CONTEXT)],
+            Self::SearchPane => &[Some(SEARCH_PANE_CONTEXT)],
+            Self::SearchResults => &[Some(SEARCH_RESULTS_CONTEXT)],
+            Self::Lists => &[Some(LOG_VIEW_CONTEXT), Some(SEARCH_RESULTS_CONTEXT)],
             Self::SettingsWindow => &[Some(SETTINGS_WINDOW_CONTEXT)],
         }
     }
 
     const fn places(self) -> &'static [FocusPlace] {
         match self {
-            Self::Global => &[FocusPlace::Log, FocusPlace::Settings],
+            Self::Global => &[
+                FocusPlace::Log,
+                FocusPlace::SearchField,
+                FocusPlace::SearchResults,
+                FocusPlace::Settings,
+            ],
             Self::LogView => &[FocusPlace::Log],
+            Self::SearchPane => &[FocusPlace::SearchField, FocusPlace::SearchResults],
+            Self::SearchResults => &[FocusPlace::SearchResults],
+            Self::Lists => &[FocusPlace::Log, FocusPlace::SearchResults],
             Self::SettingsWindow => &[FocusPlace::Settings],
         }
     }
@@ -74,13 +95,14 @@ impl Scope {
 
     #[must_use]
     pub const fn reaches_text_fields(self) -> bool {
-        matches!(self, Self::Global)
+        matches!(self, Self::Global | Self::SearchPane)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Group {
     App,
+    Search,
     Log,
     Rows,
     Tabs,
@@ -88,12 +110,20 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Self; 5] = [Self::App, Self::Log, Self::Rows, Self::Tabs, Self::TextSize];
+    pub const ALL: [Self; 6] = [
+        Self::App,
+        Self::Search,
+        Self::Log,
+        Self::Rows,
+        Self::Tabs,
+        Self::TextSize,
+    ];
 
     #[must_use]
     pub const fn label_key(self) -> &'static str {
         match self {
             Self::App => "shortcuts-group-app",
+            Self::Search => "shortcuts-group-search",
             Self::Log => "shortcuts-group-log",
             Self::Rows => "shortcuts-group-rows",
             Self::Tabs => "shortcuts-group-tabs",
@@ -110,7 +140,7 @@ impl Group {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Defaults {
     All(&'static [&'static str]),
     MacOther(&'static [&'static str], &'static [&'static str]),
@@ -119,7 +149,7 @@ pub enum Defaults {
 
 impl Defaults {
     #[must_use]
-    pub const fn on(self, os: ShortcutOs) -> &'static [&'static str] {
+    pub const fn on(&self, os: ShortcutOs) -> &'static [&'static str] {
         match self {
             Self::MacOther(mac, _) if matches!(os, ShortcutOs::Mac) => mac,
             Self::MacOther(_, other) => other,
@@ -277,14 +307,14 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
             EVERYWHERE
         )
     },
-    // Copy and Select All act on the log's rows only, so text fields, such as
-    // the Settings window's, keep their own Copy and Select All.
+    // Copy and Select All act on rows only, so text fields, such as the
+    // search field and the Settings window's, keep their own Copy and Select All.
     ShortcutDef {
         menu: &[MenuSlot::new(MenuName::Edit, 10, "menu-copy").os_action(OsAction::Copy)],
         ..shortcut!(
             "edit.copy",
             CopySelection,
-            LogView,
+            Lists,
             App,
             All(&["Mod+C"]),
             EVERYWHERE
@@ -295,7 +325,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         ..shortcut!(
             "edit.select_all",
             SelectAllRows,
-            LogView,
+            Lists,
             App,
             All(&["Mod+A"]),
             EVERYWHERE
@@ -308,6 +338,82 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         App,
         All(&["Escape"]),
         EVERYWHERE
+    ),
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::Edit, 30, "menu-find").after_separator()],
+        ..shortcut!("search.focus", FocusSearch, Global, Search, All(&["Mod+F"]))
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::View, 5, "menu-toggle-search")],
+        ..shortcut!(
+            "search.toggle_pane",
+            ToggleSearchPane,
+            Global,
+            Search,
+            All(&[])
+        )
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::Go, 30, "menu-next-match").after_separator()],
+        ..shortcut!(
+            "search.next_match",
+            NextMatch,
+            Global,
+            Search,
+            All(&["Mod+G"])
+        )
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::Go, 40, "menu-previous-match")],
+        ..shortcut!(
+            "search.previous_match",
+            PreviousMatch,
+            Global,
+            Search,
+            All(&["Mod+Shift+G"])
+        )
+    },
+    shortcut!(
+        "search.dismiss",
+        DismissSearch,
+        SearchPane,
+        Search,
+        All(&["Escape"])
+    ),
+    shortcut!(
+        "search.toggle_regex",
+        ToggleRegex,
+        Global,
+        Search,
+        MacOther(&["Mod+Alt+R"], &["Alt+R"])
+    ),
+    shortcut!(
+        "search.toggle_case",
+        ToggleCaseSensitive,
+        Global,
+        Search,
+        MacOther(&["Mod+Alt+C"], &["Alt+C"])
+    ),
+    shortcut!(
+        "search.toggle_live",
+        ToggleLiveSearch,
+        Global,
+        Search,
+        All(&[])
+    ),
+    shortcut!(
+        "search.copy_results",
+        CopyAllResults,
+        Global,
+        Search,
+        All(&[])
+    ),
+    shortcut!(
+        "search.open_result",
+        OpenSelectedResult,
+        SearchResults,
+        Search,
+        All(&["Enter"])
     ),
     ShortcutDef {
         menu: &[MenuSlot::new(MenuName::View, 10, "menu-toggle-tailing")],
@@ -349,52 +455,52 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     shortcut!(
         "rows.previous",
         SelectPreviousRow,
-        LogView,
+        Lists,
         Rows,
         All(&["Up"])
     ),
-    shortcut!("rows.next", SelectNextRow, LogView, Rows, All(&["Down"])),
+    shortcut!("rows.next", SelectNextRow, Lists, Rows, All(&["Down"])),
     shortcut!(
         "rows.page_up",
         SelectPreviousPage,
-        LogView,
+        Lists,
         Rows,
         All(&["PageUp"])
     ),
     shortcut!(
         "rows.page_down",
         SelectNextPage,
-        LogView,
+        Lists,
         Rows,
         All(&["PageDown"])
     ),
-    shortcut!("rows.first", SelectFirstRow, LogView, Rows, All(&["Home"])),
-    shortcut!("rows.last", SelectLastRow, LogView, Rows, All(&["End"])),
+    shortcut!("rows.first", SelectFirstRow, Lists, Rows, All(&["Home"])),
+    shortcut!("rows.last", SelectLastRow, Lists, Rows, All(&["End"])),
     shortcut!(
         "rows.extend_up",
         ExtendSelectionUp,
-        LogView,
+        Lists,
         Rows,
         All(&["Shift+Up"])
     ),
     shortcut!(
         "rows.extend_down",
         ExtendSelectionDown,
-        LogView,
+        Lists,
         Rows,
         All(&["Shift+Down"])
     ),
     shortcut!(
         "rows.extend_page_up",
         ExtendSelectionPageUp,
-        LogView,
+        Lists,
         Rows,
         All(&["Shift+PageUp"])
     ),
     shortcut!(
         "rows.extend_page_down",
         ExtendSelectionPageDown,
-        LogView,
+        Lists,
         Rows,
         All(&["Shift+PageDown"])
     ),
@@ -659,9 +765,12 @@ mod tests {
     }
 
     #[test]
-    fn copy_and_select_all_act_only_in_the_log() {
+    fn copy_and_select_all_act_only_in_row_lists() {
         for id in ["edit.copy", "edit.select_all"] {
-            assert_eq!(find(id).unwrap().scope.contexts(), [Some(LOG_VIEW_CONTEXT)]);
+            assert_eq!(
+                find(id).unwrap().scope.contexts(),
+                [Some(LOG_VIEW_CONTEXT), Some(SEARCH_RESULTS_CONTEXT)]
+            );
         }
     }
 

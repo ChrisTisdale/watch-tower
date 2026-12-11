@@ -21,7 +21,8 @@ use crate::controls::middle_ellipsis;
 use crate::controls::{display_file_name, display_path};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::session::file_session_panel::FileSessionPanel;
-use crate::style::{TAB_BAR_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TRAFFIC_LIGHT_INSET};
+use crate::style::{TAB_BAR_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_INSET};
+use crate::window_frame::{CornerButtons, window_drag_region};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{
     AnyDrag, BasePanelView, DockAreaRenderer, DockContext, DockPlacement, DockSkin, DragPanel, DropIndicator, NodeId,
@@ -30,11 +31,11 @@ use gpui_kit::component::dock::{
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, IconName, InteractiveElementExt as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex, window_corner_radii};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyView, App, Axis, Bounds, Context, Div, Entity, Hsla, IntoElement, MouseButton, MouseMoveEvent,
-    Pixels, Render, ScrollHandle, SharedString, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, px,
+    AnyElement, AnyView, App, Axis, Bounds, Context, Div, Entity, Hsla, IntoElement, Pixels, Render, ScrollHandle,
+    SharedString, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, px,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -50,8 +51,17 @@ const TAB_FADE_WIDTH: Pixels = px(16.0);
 const TOP_EDGE_TOLERANCE: Pixels = px(1.0);
 const SCROLL_TOLERANCE: Pixels = px(0.5);
 
+/// What a tab shows for its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabLabel {
+    /// The file's name.
+    pub name: String,
+    /// The folder it is in, shown only when another tab has the same name.
+    pub parent: Option<String>,
+}
+
 #[must_use]
-pub fn tab_labels(paths: &[PathBuf]) -> Vec<(String, Option<String>)> {
+pub fn tab_labels(paths: &[PathBuf]) -> Vec<TabLabel> {
     let names: Vec<String> = paths.iter().map(|p| display_file_name(p)).collect();
     paths
         .iter()
@@ -62,33 +72,12 @@ pub fn tab_labels(paths: &[PathBuf]) -> Vec<(String, Option<String>)> {
                 .then(|| path.parent().and_then(Path::file_name))
                 .flatten()
                 .map(|p| escape_controls(&p.to_string_lossy()).into_owned());
-            (own.clone(), parent)
-        })
-        .collect()
-}
-
-thread_local! {
-    /// Whether the left button went down on a drag region and the window
-    /// hasn't started moving yet. It lives outside the element because a
-    /// press re-renders the window, and the rebuilt element must still see it.
-    static DRAG_PRESSED: Cell<bool> = const { Cell::new(false) };
-}
-
-#[must_use]
-pub fn window_drag_region(element: Stateful<Div>) -> Stateful<Div> {
-    element
-        .on_double_click(|_, window, _| window.titlebar_double_click())
-        .on_mouse_down(MouseButton::Left, |_, window, _| {
-            DRAG_PRESSED.set(!window.default_prevented());
-        })
-        .on_mouse_up(MouseButton::Left, |_, _, _| DRAG_PRESSED.set(false))
-        .on_mouse_move(|event: &MouseMoveEvent, window, _| {
-            if event.pressed_button != Some(MouseButton::Left) {
-                DRAG_PRESSED.set(false);
-            } else if DRAG_PRESSED.replace(false) {
-                window.start_window_move();
+            TabLabel {
+                name: own.clone(),
+                parent,
             }
         })
+        .collect()
 }
 
 pub struct WatchTowerSkin {
@@ -349,7 +338,7 @@ impl SessionTabs {
             .into_iter()
             .zip(labels)
             .enumerate()
-            .map(|(ix, (session, (label, parent)))| {
+            .map(|(ix, (session, tab_label))| {
                 let active = ix == active_ix;
                 let (unseen, path) = session.map_or_else(
                     || (false, SharedString::default()),
@@ -360,8 +349,8 @@ impl SessionTabs {
                 );
                 TabView {
                     ix,
-                    label,
-                    parent,
+                    label: tab_label.name,
+                    parent: tab_label.parent,
                     path,
                     active,
                     unseen,
@@ -641,12 +630,19 @@ impl TabGroupRenderer for SessionTabs {
         let theme = cx.theme().clone();
         let bar = theme.title_bar;
 
-        // Leave room for the window buttons when this group's bar is at the
-        // window's top-left corner (or hasn't been laid out yet).
-        let inset = state
-            .bounds
-            .get()
-            .is_none_or(|b| b.origin.x < TRAFFIC_LIGHT_INSET && b.origin.y < TOP_EDGE_TOLERANCE);
+        let bounds = state.bounds.get();
+        // Leave room for the macOS window buttons when this group's bar is at
+        // the window's top-left corner (or hasn't been laid out yet).
+        let inset = TAB_STRIP_IS_TITLE_BAR
+            && bounds.is_none_or(|b| b.origin.x < TRAFFIC_LIGHT_INSET && b.origin.y < TOP_EDGE_TOLERANCE);
+        // Where the application draws the title bar, the bars in the window's
+        // top corners carry the window buttons and round with the window.
+        let CornerButtons {
+            corners,
+            left,
+            right,
+        } = CornerButtons::of(bounds, window, cx);
+        let radii = window_corner_radii(window, cx);
         let active_ix = group.active_ix();
         if state.shown_ix.replace(Some(active_ix)) != Some(active_ix) {
             state.scroll.scroll_to_item(active_ix);
@@ -673,6 +669,8 @@ impl TabGroupRenderer for SessionTabs {
             .bg(bar)
             .border_b_1()
             .border_color(theme.title_bar_border)
+            .when(corners.left, |bar_el| bar_el.rounded_tl(radii.top_left))
+            .when(corners.right, |bar_el| bar_el.rounded_tr(radii.top_right))
             .child(
                 canvas(
                     move |bounds, _, _| bounds_state.bounds.set(Some(bounds)),
@@ -690,6 +688,7 @@ impl TabGroupRenderer for SessionTabs {
                         .flex_shrink_0(),
                 ))
             })
+            .children(left)
             .child(
                 div()
                     .relative()
@@ -730,6 +729,7 @@ impl TabGroupRenderer for SessionTabs {
                 }
             })
             .children(menu.map(|menu| div().px_1().flex_shrink_0().child(menu)))
+            .children(right)
             .into_any_element()
     }
 }
@@ -793,14 +793,12 @@ mod tests {
             PathBuf::from("/logs/other/app-server.log"),
             PathBuf::from("/logs/live.log"),
         ]);
-        assert_eq!(
-            labels[0],
-            ("app-server.log".to_string(), Some("logs".to_string()))
-        );
-        assert_eq!(
-            labels[1],
-            ("app-server.log".to_string(), Some("other".to_string()))
-        );
-        assert_eq!(labels[2], ("live.log".to_string(), None));
+        let label = |name: &str, parent: Option<&str>| TabLabel {
+            name: name.to_string(),
+            parent: parent.map(str::to_string),
+        };
+        assert_eq!(labels[0], label("app-server.log", Some("logs")));
+        assert_eq!(labels[1], label("app-server.log", Some("other")));
+        assert_eq!(labels[2], label("live.log", None));
     }
 }

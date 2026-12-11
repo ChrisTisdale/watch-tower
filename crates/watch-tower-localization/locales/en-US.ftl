@@ -130,10 +130,14 @@ settings-show-whitespace = Show tabs
 settings-show-whitespace-description = Mark tab characters with an arrow
 settings-preview = Preview
 
-settings-tailing = Tailing
+settings-tailing-search = Tailing & search
 settings-defaults = Defaults
 settings-follow-tail = Follow tail when opening a file
 settings-follow-tail-description = New tabs scroll to new lines as the file grows
+settings-live-search = Search new lines as the file grows
+settings-live-search-description = New tabs keep their search results up to date as lines are appended. This is separate from following the tail.
+settings-regex-default = Enable regex search by default
+settings-regex-description = Default search pane query matching mode to regular expressions
 
 settings-language-region = Language & region
 settings-language = Language
@@ -249,7 +253,7 @@ shortcuts-customized = Changed
 shortcuts-group-app = App & window
 shortcuts-group-log = Log
 shortcuts-group-rows = Rows
-shortcuts-group-rows-description = Moving through the rows of the log.
+shortcuts-group-rows-description = Moving through rows in the log and in the search results.
 shortcuts-group-tabs = Tabs
 shortcuts-group-text-size = Text size
 shortcuts-group-system = Standard shortcuts
@@ -297,6 +301,7 @@ status-lines = { $count ->
    *[other] { $count } lines
 }
 status-indexing = Indexing…
+status-search = Search: { $mode }
 status-indexing-size = Indexing { $size }…
 status-size-bytes = { $size } B
 status-size-kb = { $size } KB
@@ -318,3 +323,51 @@ file-dialog-prompt = Select file(s) to tail
 empty-open-file = Open File...
 empty-settings = Settings
 empty-about = About { -product-name }
+
+menu-toggle-search = Toggle Search Pane
+menu-find = Find...
+menu-next-match = Next Match
+menu-previous-match = Previous Match
+shortcuts-group-search = Search
+shortcut-search-focus = Find
+shortcut-search-toggle-pane = Show or Hide Search Pane
+shortcut-search-next-match = Next Match
+shortcut-search-previous-match = Previous Match
+shortcut-search-dismiss = Clear Search
+shortcut-search-toggle-regex = Toggle Regex
+shortcut-search-toggle-case = Toggle Match Case
+shortcut-search-toggle-live = Toggle Live Search
+shortcut-search-copy-results = Copy All Results
+shortcut-search-open-result = Show Result in Log
+search-placeholder-literal = Search text
+search-placeholder-regex = Search regular expression
+search-regex-tooltip = Use regular expression
+search-case-tooltip = Match case
+search-previous-tooltip = Previous match
+search-next-tooltip = Next match
+search-live-label = Live search
+search-live-tooltip = Live search: also search lines added to the file
+search-clear = Clear search
+search-copy-all = Copy all
+search-copy-all-tooltip = Copy all results to the clipboard
+search-searching = Searching…
+search-match-count = { $count ->
+    [one] { $count } match
+   *[other] { $count } matches
+}
+search-match-count-limit = { $count }+ matches
+search-match-none = No matches
+search-match-position = { $current } of { $count }
+search-match-position-limit = { $current } of { $count }+
+search-match-new = +{ $count } new
+search-error = Search failed. Check the search expression and file, or consult the logs for details.
+search-pattern-error-at = { $message } at position { $position }
+search-no-matches = No matches for “{ $query }”
+search-live-off = Live search is off. New lines aren’t searched.
+search-out-of-date = The file changed since this search. Results may be out of date.
+search-limit-note = Showing the first { $count } matches. Narrow the query to see the rest.
+search-scope = Results in { $file }
+search-scope-literal = text
+search-scope-regex = regex
+search-scope-case = case-sensitive
+search-scope-ignore-case = ignore case

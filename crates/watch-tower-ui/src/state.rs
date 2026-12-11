@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, error, info, trace};
 use watch_tower_config::{
-    AppConfig, AppDirectories, Config, ConfigLoadProblem, LogViewConfig, LoggingConfig, LoggingError,
+    AppConfig, AppDirectories, Config, ConfigLoadProblem, LogViewConfig, LoggingConfig, LoggingError, SearchConfig,
 };
 
 bitflags! {
@@ -103,18 +103,23 @@ impl AppState {
     }
 
     #[must_use]
+    pub fn search(cx: &App) -> &SearchConfig {
+        &cx.global::<Self>().config.config().search
+    }
+
+    #[must_use]
     pub fn highlight_rules(cx: &App) -> Arc<[CompiledHighlightRule]> {
         Arc::clone(&cx.global::<Self>().highlight_rules)
     }
 
     #[must_use]
-    pub fn level_colors(cx: &App) -> LevelColors {
-        cx.global::<Self>().level_colors
+    pub fn level_colors(cx: &App) -> &LevelColors {
+        &cx.global::<Self>().level_colors
     }
 
     #[must_use]
     pub fn highlight_palette(cx: &App) -> HighlightPalette {
-        HighlightPalette::new(cx.theme(), Self::level_colors(cx))
+        HighlightPalette::new(cx.theme(), Self::level_colors(cx).clone())
     }
 
     #[must_use]
@@ -155,7 +160,7 @@ impl AppState {
             info!(?locale, "Applying locale settings");
             watch_tower_localization::configure(
                 locale.locale.as_deref(),
-                locale.number_format(),
+                &locale.number_format(),
                 locale.group_line_numbers,
             );
         }

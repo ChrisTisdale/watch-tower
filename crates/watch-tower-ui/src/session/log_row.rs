@@ -93,6 +93,10 @@ impl HorizontalScroll {
         self.scroll_by(delta.x)
     }
 
+    pub fn reset(&self) {
+        self.offset.set(px(0.0));
+    }
+
     #[must_use]
     pub fn measure(&self) -> impl IntoElement {
         let viewport = Rc::clone(&self.viewport);
@@ -148,9 +152,13 @@ pub struct RowContext {
     pub selection: Hsla,
     pub hover: Hsla,
     pub ring: Hsla,
+    pub flash: Hsla,
+    pub search_match: Hsla,
+    pub current_match: Hsla,
     pub whitespace: Hsla,
     pub scroll_offset: Pixels,
     pub viewport_width: Pixels,
+    pub show_tint: bool,
     pub focused: bool,
 }
 
@@ -180,25 +188,36 @@ impl RowContext {
             },
             hover: theme.list_hover,
             ring: theme.ring,
+            flash: theme.accent,
+            search_match: theme.warning.opacity(0.35),
+            current_match: theme.warning.opacity(0.6),
             whitespace: theme.muted_foreground.opacity(0.4),
             scroll_offset: scroll.offset(),
             viewport_width: scroll.viewport_width(),
+            show_tint: true,
             focused,
             metrics,
         }
     }
 
     #[must_use]
-    pub fn prepare(&self, raw: &str) -> (PreparedLine, RowStyle) {
-        let line = prepare_line(raw, self.metrics.line_options);
+    pub fn prepare(&self, raw: &str) -> PreparedRow {
+        let line = prepare_line(raw, &self.metrics.line_options);
         let style = resolve_row_style(&line.text, &self.rules, &self.palette);
-        (line, style)
+        PreparedRow { line, style }
     }
 
     #[must_use]
     pub fn text_width(&self, line: &PreparedLine) -> Pixels {
         line.columns * self.metrics.char_advance + px(TEXT_PADDING)
     }
+}
+
+/// A row's text laid out for drawing, and the style its rules give it.
+#[derive(Debug)]
+pub struct PreparedRow {
+    pub line: PreparedLine,
+    pub style: RowStyle,
 }
 
 #[derive(Debug)]
@@ -209,20 +228,18 @@ pub struct RowSpec {
     pub style: RowStyle,
     pub selected: bool,
     pub cursor: bool,
+    pub flash: Option<f32>,
+    pub search: Vec<Range<usize>>,
+    pub current_search: Option<usize>,
 }
 
-fn run_colors(style: &RowStyle, background: Hsla, whitespace: Hsla) -> RunColors {
+fn token_colors(style: &RowStyle) -> Option<TokenColors> {
     let token_background = style.background.filter(|_| style.matched_only);
-    let token = (style.foreground.is_some() || token_background.is_some() || style.bold).then_some(TokenColors {
+    (style.foreground.is_some() || token_background.is_some() || style.bold).then_some(TokenColors {
         color: style.foreground,
         background: token_background,
         bold: style.bold,
-    });
-    RunColors {
-        row_background: background,
-        token,
-        whitespace,
-    }
+    })
 }
 
 fn level_stripe(color: Hsla) -> Div {
@@ -270,10 +287,18 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
         style,
         selected,
         cursor,
+        flash,
+        search,
+        current_search,
     } = spec;
     // A rule that styles only its matched text leaves the row alone.
-    let tint = style.background.filter(|_| !style.matched_only);
+    let tint = style
+        .background
+        .filter(|_| cx_row.show_tint && !style.matched_only);
     let mut background = tint.map_or(cx_row.background, |tint| cx_row.background.blend(tint));
+    if let Some(alpha) = flash {
+        background = background.blend(cx_row.flash.opacity(alpha));
+    }
     if selected {
         background = background.blend(cx_row.selection);
     }
@@ -283,8 +308,21 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
         background,
         MIN_TEXT_CONTRAST,
     );
-    let colors = run_colors(&style, background, cx_row.whitespace);
-    let highlights = build_highlights(&line, &style.tokens, &cx_row.ansi_palette, &colors);
+    let colors = RunColors {
+        row_background: background,
+        token: token_colors(&style),
+        search_match: cx_row.search_match,
+        current_match: cx_row.current_match,
+        whitespace: cx_row.whitespace,
+    };
+    let highlights = build_highlights(
+        &line,
+        &style.tokens,
+        &search,
+        current_search,
+        &cx_row.ansi_palette,
+        &colors,
+    );
     let text_width = cx_row.text_width(&line);
     let clipped = text_width - cx_row.scroll_offset > cx_row.viewport_width && cx_row.viewport_width > px(0.0);
     let full_text = line.text.clone();
@@ -303,7 +341,7 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
             line_number,
             cx_row.gutter_width,
             selected,
-            cx_row.gutter_colors,
+            &cx_row.gutter_colors,
             &cx_row.metrics,
             ROW_GROUP,
         ))
@@ -389,18 +427,14 @@ mod tests {
 
     #[test]
     fn matched_text_takes_the_rule_style() {
-        let (white, red, tint) = (
-            gpui_kit::white(),
-            gpui_kit::red(),
-            gpui_kit::yellow().opacity(0.2),
-        );
+        let (red, tint) = (gpui_kit::red(), gpui_kit::yellow().opacity(0.2));
         let row = RowStyle {
             foreground: Some(red),
             background: Some(tint),
             bold: true,
             ..RowStyle::default()
         };
-        let token = run_colors(&row, white, white).token.unwrap();
+        let token = token_colors(&row).unwrap();
         assert_eq!(
             (token.color, token.background, token.bold),
             (Some(red), None, true)
@@ -409,22 +443,14 @@ mod tests {
             matched_only: true,
             ..row
         };
-        let token = run_colors(&matched, white, white).token.unwrap();
+        let token = token_colors(&matched).unwrap();
         assert_eq!(token.background, Some(tint));
         let bold_only = RowStyle {
             bold: true,
             ..RowStyle::default()
         };
-        assert!(
-            run_colors(&bold_only, white, white)
-                .token
-                .is_some_and(|token| token.bold)
-        );
-        assert!(
-            run_colors(&RowStyle::default(), white, white)
-                .token
-                .is_none()
-        );
+        assert!(token_colors(&bold_only).is_some_and(|token| token.bold));
+        assert!(token_colors(&RowStyle::default()).is_none());
     }
 
     #[test]

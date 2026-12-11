@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use tracing::{debug, warn};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LevelColors {
     pub error: Option<Hsla>,
     pub warning: Option<Hsla>,

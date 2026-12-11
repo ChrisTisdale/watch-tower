@@ -57,7 +57,7 @@ impl SettingsView {
                     Self::render_logging_choice(
                         cx,
                         "logging-level",
-                        LOG_LEVEL,
+                        &LOG_LEVEL,
                         AppState::config(cx).logging.level,
                         vec![
                             LoggingLevel::Off,
@@ -79,7 +79,7 @@ impl SettingsView {
                     Self::render_logging_choice(
                         cx,
                         "logging-rotation",
-                        LOG_ROTATION,
+                        &LOG_ROTATION,
                         AppState::config(cx).logging.rotation,
                         RotationType::ALL.to_vec(),
                         |config, value| config.rotation = value,
@@ -100,7 +100,7 @@ impl SettingsView {
                     Self::render_logging_choice(
                         cx,
                         "logging-retention",
-                        LOG_RETENTION,
+                        &LOG_RETENTION,
                         current,
                         options,
                         |config, value| config.max_log_files = value,
@@ -121,7 +121,7 @@ impl SettingsView {
                     Self::render_logging_choice(
                         cx,
                         "logging-format",
-                        LOG_FORMAT,
+                        &LOG_FORMAT,
                         AppState::config(cx).logging.format,
                         LoggingFormat::ALL.to_vec(),
                         |config, value| config.format = value,
@@ -195,7 +195,7 @@ impl SettingsView {
     fn render_logging_choice<T>(
         cx: &App,
         id: &'static str,
-        def: SettingDef,
+        def: &SettingDef,
         current: T,
         options: Vec<T>,
         update: fn(&mut watch_tower_config::LoggingConfig, T),

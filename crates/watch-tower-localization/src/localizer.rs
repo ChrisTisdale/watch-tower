@@ -246,7 +246,7 @@ fn format_in(locale: &icu::locale::Locale, value: i64) -> String {
 }
 
 /// Which locale formats numbers such as line and match counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NumberFormat<'a> {
     /// Format numbers like the display language.
     MatchLanguage,
@@ -256,8 +256,8 @@ pub enum NumberFormat<'a> {
     Locale(&'a str),
 }
 
-fn number_locale<'a>(format: NumberFormat<'a>, language: &'a str, system: Option<&'a str>) -> &'a str {
-    match format {
+fn number_locale<'a>(format: &NumberFormat<'a>, language: &'a str, system: Option<&'a str>) -> &'a str {
+    match *format {
         NumberFormat::MatchLanguage => language,
         NumberFormat::System => system
             .filter(|locale| !locale.trim().is_empty())
@@ -327,7 +327,7 @@ fn initialize(locale: Option<&str>) {
 
 /// Applies the display language (`None` follows the system), the number
 /// format, and whether line numbers use digit grouping.
-pub fn configure(language: Option<&str>, number_format: NumberFormat<'_>, group_line_numbers: bool) {
+pub fn configure(language: Option<&str>, number_format: &NumberFormat<'_>, group_line_numbers: bool) {
     initialize(language);
     let system = sys_locale::get_locale();
     let language = effective_locale(language, system.as_deref());
@@ -508,7 +508,7 @@ mod tests {
         #[case] system: Option<&str>,
         #[case] expected: &str,
     ) {
-        assert_eq!(number_locale(format, "de", system), expected);
+        assert_eq!(number_locale(&format, "de", system), expected);
     }
 
     #[test]

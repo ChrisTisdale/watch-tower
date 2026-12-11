@@ -1,0 +1,26 @@
+[package]
+name = "watch-tower-search"
+version = { workspace = true }
+description = "Streaming search of log files for Watch Tower, without the UI."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+grep = { workspace = true }
+memchr = { workspace = true }
+snafu = { workspace = true }
+tracing = { workspace = true }
+watch-tower-config = { workspace = true }
+watch-tower-tail = { workspace = true }
+watch-tower-text = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

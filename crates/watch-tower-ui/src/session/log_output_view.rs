@@ -23,7 +23,7 @@ use crate::commands::actions::{
 };
 use crate::commands::registry::LOG_VIEW_CONTEXT;
 use crate::controls::{display_file_name, focus_outline};
-use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
+use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast, match_ranges};
 use crate::session::clipboard::finish_copy;
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::line_gutter::gutter_width;
@@ -45,11 +45,16 @@ use gpui_kit::{
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, trace, warn};
 use watch_tower_localization::{isolate, translate};
+use watch_tower_search::RegexMatcher;
 use watch_tower_tail::{MAX_COPY_BYTES, ReadProblem};
 
 const ESTIMATED_LINE_BYTES: u64 = 80;
+const FLASH_DURATION: Duration = Duration::from_millis(900);
+const FLASH_OPACITY: f32 = 0.35;
 
 pub const fn follow_target(follow: bool, line_count: usize) -> Option<usize> {
     if follow {
@@ -112,10 +117,29 @@ const fn follow_after_user_scroll(following: bool, stopped_by_scroll: bool, at_e
 enum Jump {
     Top,
     Bottom,
+    Line,
 }
 
 const fn follows_after_jump(jump: Jump) -> bool {
     matches!(jump, Jump::Bottom)
+}
+
+/// A row briefly highlighted after a jump to it.
+#[derive(Debug, Clone)]
+struct RowFlash {
+    row: usize,
+    started: Instant,
+}
+
+/// How strongly a flashing row is drawn in this frame.
+#[derive(Debug, Clone)]
+struct FlashFrame {
+    row: usize,
+    opacity: f32,
+}
+
+fn flash_opacity(elapsed: Duration) -> Option<f32> {
+    (elapsed < FLASH_DURATION).then(|| FLASH_OPACITY * (1.0 - elapsed.as_secs_f32() / FLASH_DURATION.as_secs_f32()))
 }
 
 /// The log's vertical scroll bar handle. It records when the user drags the
@@ -155,6 +179,13 @@ fn friendly_error(problem: Option<ReadProblem>, raw: &str) -> String {
     }
 }
 
+pub type SearchMatcher = Arc<RegexMatcher>;
+
+#[must_use]
+pub fn search_ranges(matcher: Option<&SearchMatcher>, text: &str) -> Vec<Range<usize>> {
+    matcher.map_or_else(Vec::new, |matcher| match_ranges(matcher, text))
+}
+
 #[derive(Debug)]
 pub struct LogOutputView {
     buffer: Entity<FileBufferModel>,
@@ -163,11 +194,13 @@ pub struct LogOutputView {
     focus_handle: FocusHandle,
     selection: RowSelection,
     content_generation: u64,
+    flash_row: Option<RowFlash>,
     follow_tail: bool,
     paused_at: Option<usize>,
     first_index_done: bool,
     stopped_by_scroll: bool,
     scrollbar_moved: Rc<Cell<bool>>,
+    search_matcher: Option<SearchMatcher>,
     copy_task: Option<Task<()>>,
 }
 
@@ -187,12 +220,13 @@ impl LogOutputView {
         cx.observe(&buffer, |this, buf, cx| {
             let len = buf.read(cx).len();
             // A truncated or replaced file has different lines under the same
-            // numbers, so a selection would point at other content.
+            // numbers, so a selection or flash would point at other content.
             let generation = buf.read(cx).content_generation();
             if generation != this.content_generation {
                 debug!(generation, "File content replaced; clearing the selection");
                 this.content_generation = generation;
                 this.selection.clear();
+                this.flash_row = None;
             }
             let first_index_done = this.first_index_done;
             this.paused_at = this
@@ -217,18 +251,30 @@ impl LogOutputView {
             focus_handle: cx.focus_handle(),
             selection: RowSelection::default(),
             content_generation,
+            flash_row: None,
             follow_tail,
             paused_at: (!follow_tail).then_some(count),
             first_index_done,
             stopped_by_scroll: false,
             scrollbar_moved: Rc::default(),
+            search_matcher: None,
             copy_task: None,
         }
     }
 
     #[must_use]
+    pub const fn buffer(&self) -> &Entity<FileBufferModel> {
+        &self.buffer
+    }
+
+    #[must_use]
     pub const fn is_following(&self) -> bool {
         self.follow_tail
+    }
+
+    pub fn set_search_matcher(&mut self, matcher: Option<SearchMatcher>, cx: &mut Context<Self>) {
+        self.search_matcher = matcher;
+        cx.notify();
     }
 
     pub fn set_follow_tail(&mut self, follow: bool, cx: &mut Context<Self>) {
@@ -303,6 +349,19 @@ impl LogOutputView {
         cx.notify();
     }
 
+    pub fn jump_to_line(&mut self, line_index: usize, cx: &mut Context<Self>) {
+        info!(line_index, "Jumping to line in LogOutputView");
+        self.set_follow_tail(follows_after_jump(Jump::Line), cx);
+        self.selection.select_only(line_index);
+        self.flash_row = Some(RowFlash {
+            row: line_index,
+            started: Instant::now(),
+        });
+        self.scroll_handle
+            .scroll_to_item(line_index, ScrollStrategy::Center);
+        cx.notify();
+    }
+
     pub fn copy_selection(&mut self, window: &Window, cx: &Context<Self>) {
         if self.selection.is_empty() {
             warn!("Copy selection invoked with empty selection; nothing to copy");
@@ -338,6 +397,7 @@ impl LogOutputView {
     fn handle_row_click(&mut self, row_ix: usize, shift: bool, cmd_or_ctrl: bool, cx: &mut Context<Self>) {
         trace!(row_ix, shift, cmd_or_ctrl, "LogOutputView row clicked");
         self.selection.click(row_ix, shift, cmd_or_ctrl);
+        self.flash_row = None;
         cx.notify();
     }
 
@@ -371,6 +431,7 @@ impl LogOutputView {
             if self.follow_tail && !matches!(movement, Movement::Last) {
                 self.set_follow_tail(false, cx);
             }
+            self.flash_row = None;
             self.scroll_handle
                 .scroll_to_item(row, ScrollStrategy::Nearest);
             cx.notify();
@@ -572,12 +633,30 @@ impl Focusable for LogOutputView {
 }
 
 impl LogOutputView {
+    fn current_flash(&mut self, window: &Window) -> Option<FlashFrame> {
+        let flash = self.flash_row.as_ref().and_then(|flash| {
+            let opacity = flash_opacity(flash.started.elapsed());
+            if opacity.is_some() {
+                window.request_animation_frame();
+            }
+            opacity.map(|opacity| FlashFrame {
+                row: flash.row,
+                opacity,
+            })
+        });
+        if flash.is_none() {
+            self.flash_row = None;
+        }
+        flash
+    }
+
     fn render_list(
         &self,
         line_count: usize,
         metrics: ContentMetrics,
         gutter: Pixels,
         focused: bool,
+        flash: Option<FlashFrame>,
         cx: &Context<Self>,
     ) -> UniformList {
         let h_scroll = self.h_scroll.clone();
@@ -608,15 +687,21 @@ impl LogOutputView {
                     .zip(lines)
                     .map(|(ix, raw)| {
                         let shown = raw.as_ref().map(|raw| shown_text(&raw.text, raw.truncated));
-                        let (line, style) = row_cx.prepare(shown.as_deref().unwrap_or_default());
-                        widest = widest.max(row_cx.text_width(&line));
+                        let row = row_cx.prepare(shown.as_deref().unwrap_or_default());
+                        widest = widest.max(row_cx.text_width(&row.line));
+                        let search = search_ranges(view.search_matcher.as_ref(), &row.line.text);
                         let spec = RowSpec {
                             id: ("log-row", ix).into(),
                             line_number: ix + 1,
-                            line,
-                            style,
+                            line: row.line,
+                            style: row.style,
                             selected: view.selection.contains(ix),
                             cursor: view.selection.cursor == Some(ix),
+                            flash: flash
+                                .as_ref()
+                                .and_then(|frame| (frame.row == ix).then_some(frame.opacity)),
+                            search,
+                            current_search: None,
                         };
                         render_row(spec, &row_cx).on_mouse_down(
                             MouseButton::Left,
@@ -667,7 +752,8 @@ impl Render for LogOutputView {
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
         let focused = self.focus_handle.contains_focused(window, cx);
-        let list = self.render_list(line_count, metrics, gutter, focused, cx);
+        let flash = self.current_flash(window);
+        let list = self.render_list(line_count, metrics, gutter, focused, flash, cx);
 
         self.container(cx).child(
             div()
@@ -721,6 +807,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_navigation_flash_fades_out() {
+        assert_eq!(flash_opacity(Duration::ZERO), Some(FLASH_OPACITY));
+        let half = flash_opacity(FLASH_DURATION / 2).expect("still flashing");
+        assert!((half - FLASH_OPACITY / 2.0).abs() < 0.01);
+        assert_eq!(flash_opacity(FLASH_DURATION), None);
+    }
+
+    #[test]
+    fn search_ranges_mark_every_match() {
+        let matcher = Arc::new(
+            watch_tower_search::build_matcher(&watch_tower_config::MatchOptions::default(), "error").expect("matcher"),
+        );
+        assert_eq!(
+            search_ranges(Some(&matcher), "ERROR then error"),
+            [0..5, 11..16]
+        );
+        assert_eq!(search_ranges(None, "ERROR"), Vec::<Range<usize>>::new());
+    }
+
+    #[test]
     fn following_targets_the_last_line_on_open_and_after_appends() {
         assert_eq!(follow_target(true, 0), None);
         assert_eq!(follow_target(true, 1), Some(0));
@@ -764,6 +870,7 @@ mod tests {
     #[rstest::rstest]
     #[case::bottom_follows(Jump::Bottom, true)]
     #[case::top_stops_following(Jump::Top, false)]
+    #[case::line_stops_following(Jump::Line, false)]
     fn jumps_set_following(#[case] jump: Jump, #[case] expected: bool) {
         assert_eq!(follows_after_jump(jump), expected);
     }

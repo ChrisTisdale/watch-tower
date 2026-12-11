@@ -45,7 +45,7 @@ struct VersionedState<'a> {
     state: &'a SessionState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowGeometry {
     pub x: f32,
     pub y: f32,
@@ -101,6 +101,8 @@ pub struct SessionState {
     pub recent_files: Vec<PathBuf>,
     #[serde(default)]
     pub window: Option<WindowGeometry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_pane_height: Option<f32>,
 }
 
 impl SessionState {
@@ -265,15 +267,15 @@ mod tests {
         let zoomed = geometry(0.0, 2056.0, true);
         let fallback = geometry(100.0, 900.0, false);
         assert_eq!(
-            zoomed.remembered(Some(windowed), fallback),
+            zoomed.clone().remembered(Some(windowed), fallback.clone()),
             geometry(10.0, 1200.0, true)
         );
         assert_eq!(
-            zoomed.remembered(None, fallback),
+            zoomed.clone().remembered(None, fallback.clone()),
             geometry(100.0, 900.0, true)
         );
         let moved = geometry(30.0, 1000.0, false);
-        assert_eq!(moved.remembered(Some(zoomed), fallback), moved);
+        assert_eq!(moved.clone().remembered(Some(zoomed), fallback), moved);
     }
 
     #[test]
@@ -289,6 +291,7 @@ mod tests {
             height: 800.0,
             maximized: false,
         });
+        state.search_pane_height = Some(310.0);
         state.save_to(&dir);
         let text = std::fs::read_to_string(dir.join(STATE_FILE)).unwrap();
         assert!(text.starts_with("version = 1\n"), "{text}");
@@ -303,6 +306,7 @@ mod tests {
         let expected = SessionState {
             recent_files: vec![PathBuf::from("/logs/app.log")],
             window: None,
+            search_pane_height: None,
         };
         assert_eq!(
             SessionState::parse(&format!("version = 1\n{recent}")),

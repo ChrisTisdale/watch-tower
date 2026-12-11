@@ -17,6 +17,7 @@
  */
 
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
+use crate::search::pane::mode_text;
 use crate::session::file_session_panel::FileSessionPanel;
 use crate::style::{STATUS_BAR_HEIGHT, VERY_NARROW_WINDOW_WIDTH};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
@@ -93,9 +94,9 @@ pub fn render_status_bar(session: Option<&FileSessionPanel>, window: &Window, cx
             translate!("status-version", { "version" => env!("CARGO_PKG_VERSION") }),
         )),
         Some(panel) => {
-            let (size, modified) = panel.file_facts(cx);
+            let facts = panel.file_facts(cx);
             if panel.is_indexing(cx) {
-                let text = size.map_or_else(
+                let text = facts.size.map_or_else(
                     || translate!("status-indexing"),
                     |size| translate!("status-indexing-size", { "size" => size_label(size) }),
                 );
@@ -105,11 +106,19 @@ pub fn render_status_bar(session: Option<&FileSessionPanel>, window: &Window, cx
                     translate!("status-lines", { "count" => panel.line_count(cx) }),
                 ));
             }
-            if let Some(size) = size {
+            if let Some(size) = facts.size {
                 left.push(separator(cx));
                 left.push(item(size_label(size)));
             }
-            if let Some(updated) = updated_label(modified) {
+            if let Some(options) = panel.search_mode(cx) {
+                right.push(item(
+                    translate!("status-search", { "mode" => mode_text(options) }),
+                ));
+            }
+            if let Some(updated) = updated_label(facts.modified) {
+                if !right.is_empty() {
+                    right.push(separator(cx));
+                }
                 right.push(item(updated));
             }
         }

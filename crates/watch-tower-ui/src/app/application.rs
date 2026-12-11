@@ -24,19 +24,20 @@ use crate::commands::actions::{
     RemoveRecentFile,
 };
 use crate::controls::{display_file_name, display_path};
-use crate::session::file_session_panel::FileSessionPanel;
-use crate::session::tab_bar::{WatchTowerSkin, window_drag_region};
+use crate::session::file_session_panel::{FileSessionPanel, SearchPaneResized, search_pane_height};
+use crate::session::tab_bar::WatchTowerSkin;
 use crate::session_state::{RecentFile, SessionState, WindowGeometry};
 use crate::state::AppState;
 use crate::style::{CONFIG_NOTIFICATION_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, default_window_bounds};
 use crate::theme;
+use crate::window_frame::{TitleBarSide, tab_strip_is_title_bar, window_buttons, window_drag_region};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{
     DockArea, DockEvent, DockPlacement, DockSkin, PaneRef, PaneTree, PanelId, PanelStyle, panel_handle,
 };
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme, Selectable as _, Sizable as _, ThemeMode, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Selectable as _, Sizable as _, ThemeMode, h_flex, v_flex, window_corner_radii};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle,
@@ -54,7 +55,7 @@ use watch_tower_localization::{isolate, translate};
 /// geometry is saved, so a drag writes the session file once, not every frame.
 const SAVE_BOUNDS_DEBOUNCE: Duration = Duration::from_millis(500);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct PendingGeometry {
     geometry: WindowGeometry,
     fallback: WindowGeometry,
@@ -78,6 +79,7 @@ pub struct WatchTower {
     _bounds_subscription: Subscription,
     _release_subscription: Subscription,
     _quit_subscription: Subscription,
+    _button_layout_subscription: Subscription,
 }
 
 // The dock skin is a gpui-kit type without `Debug`.
@@ -90,18 +92,21 @@ impl std::fmt::Debug for WatchTower {
     }
 }
 
-fn displayed_panels(groups: &[(Vec<PanelId>, usize)]) -> Vec<PanelId> {
+/// The tabs of one pane, and which of them is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TabGroup {
+    panels: Vec<PanelId>,
+    active_ix: usize,
+}
+
+fn displayed_panels(groups: &[TabGroup]) -> Vec<PanelId> {
     groups
         .iter()
-        .filter_map(|(panels, active_ix)| panels.get(*active_ix).copied())
+        .filter_map(|group| group.panels.get(group.active_ix).copied())
         .collect()
 }
 
-fn choose_active_panel(
-    groups: &[(Vec<PanelId>, usize)],
-    focused: Option<PanelId>,
-    previous: Option<PanelId>,
-) -> Option<PanelId> {
+fn choose_active_panel(groups: &[TabGroup], focused: Option<PanelId>, previous: Option<PanelId>) -> Option<PanelId> {
     let displayed = displayed_panels(groups);
     focused
         .filter(|panel| displayed.contains(panel))
@@ -131,11 +136,14 @@ pub const fn target_tab(target: TabTarget, current: usize, count: usize) -> Opti
     }
 }
 
-fn tab_groups(tree: &PaneTree) -> Vec<(Vec<PanelId>, usize)> {
+fn tab_groups(tree: &PaneTree) -> Vec<TabGroup> {
     let mut groups = Vec::new();
     tree.root().walk(&mut |node| {
         if let PaneRef::Tabs { panels, active_ix } = node.kind() {
-            groups.push((panels.to_vec(), active_ix));
+            groups.push(TabGroup {
+                panels: panels.to_vec(),
+                active_ix,
+            });
         }
     });
     groups
@@ -201,6 +209,8 @@ impl WatchTower {
             this.save_pending_geometry();
             std::future::ready(())
         });
+        // The tab bars draw the window buttons in the order the desktop sets.
+        let button_layout_subscription = cx.observe_button_layout_changed(window, |_, window, _| window.refresh());
 
         let mut this = Self {
             dock_area,
@@ -220,6 +230,7 @@ impl WatchTower {
             _bounds_subscription: bounds_subscription,
             _release_subscription: release_subscription,
             _quit_subscription: quit_subscription,
+            _button_layout_subscription: button_layout_subscription,
         };
         this.check_recent_files(cx);
         this
@@ -258,7 +269,7 @@ impl WatchTower {
                 let alive = this.update(cx, |this, cx| {
                     let age = this
                         .active_session()
-                        .and_then(|session| updated_label(session.read(cx).file_facts(cx).1));
+                        .and_then(|session| updated_label(session.read(cx).file_facts(cx).modified));
                     if age != this.status_age {
                         this.status_age = age;
                         cx.notify();
@@ -294,7 +305,7 @@ impl WatchTower {
         let Some(PendingGeometry { geometry, fallback }) = self.pending_geometry.take() else {
             return;
         };
-        self.session_state.window = Some(geometry.remembered(self.session_state.window, fallback));
+        self.session_state.window = Some(geometry.remembered(self.session_state.window.take(), fallback));
         self.session_state.save();
     }
 
@@ -420,7 +431,14 @@ impl WatchTower {
         info!(path = %logged_path, "Opening new file session tab");
         self.session_state.add_recent(&path);
         self.session_state.save();
-        let session = cx.new(|cx| FileSessionPanel::new(path, cx));
+        let height = search_pane_height(self.session_state.search_pane_height);
+        let session = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
+        // Tabs opened later start at the height the search pane was last dragged to.
+        cx.subscribe(&session, |this, _, event: &SearchPaneResized, _| {
+            this.session_state.search_pane_height = Some(f32::from(event.0));
+            this.session_state.save();
+        })
+        .detach();
         self.file_keys.insert(session.entity_id(), key);
         self.open_sessions.push(session.clone());
 
@@ -507,18 +525,18 @@ impl WatchTower {
             .map_or_else(Vec::new, tab_groups);
         let group = groups
             .iter()
-            .find(|(panels, _)| {
+            .find(|group| {
                 self.active_panel
-                    .is_some_and(|active| panels.contains(&active))
+                    .is_some_and(|active| group.panels.contains(&active))
             })
             .or_else(|| groups.first());
-        let Some((panels, active_ix)) = group else {
+        let Some(group) = group else {
             return;
         };
-        let Some(ix) = target_tab(target, *active_ix, panels.len()) else {
+        let Some(ix) = target_tab(target, group.active_ix, group.panels.len()) else {
             return;
         };
-        let panel = panels[ix];
+        let panel = group.panels[ix];
         self.dock_area
             .update(cx, |area, cx| area.select_panel(panel, window, cx));
         self.refresh_active_panel(window, cx);
@@ -581,16 +599,24 @@ impl WatchTower {
         let theme = cx.theme();
         v_flex()
             .size_full()
-            .child(window_drag_region(
-                div()
-                    .id("empty-title-bar")
-                    .w_full()
-                    .h(TAB_BAR_HEIGHT)
-                    .flex_shrink_0()
-                    .bg(theme.title_bar)
-                    .border_b_1()
-                    .border_color(theme.title_bar_border),
-            ))
+            // With no tabs, this bar stands in for the title bar.
+            .when(tab_strip_is_title_bar(window), |content| {
+                let radii = window_corner_radii(window, cx);
+                content.child(
+                    h_flex()
+                        .w_full()
+                        .h(TAB_BAR_HEIGHT)
+                        .flex_shrink_0()
+                        .bg(theme.title_bar)
+                        .border_b_1()
+                        .border_color(theme.title_bar_border)
+                        .rounded_tl(radii.top_left)
+                        .rounded_tr(radii.top_right)
+                        .children(window_buttons(TitleBarSide::Left, window, cx))
+                        .child(window_drag_region(div().id("empty-title-bar").h_full().flex_1()))
+                        .children(window_buttons(TitleBarSide::Right, window, cx)),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -688,7 +714,7 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
 
 #[cfg(test)]
 mod tests {
-    use super::{TabTarget, choose_active_panel, displayed_panels, file_key, target_tab};
+    use super::{TabGroup, TabTarget, choose_active_panel, displayed_panels, file_key, target_tab};
     use rstest::rstest;
     use std::path::Path;
 
@@ -723,6 +749,10 @@ mod tests {
         raw.iter().copied().map(PanelId::from_u64).collect()
     }
 
+    fn group(panels: Vec<PanelId>, active_ix: usize) -> TabGroup {
+        TabGroup { panels, active_ix }
+    }
+
     #[rstest]
     #[case(TabTarget::Next, 2, 3, Some(0))]
     #[case(TabTarget::Previous, 0, 3, Some(2))]
@@ -741,12 +771,12 @@ mod tests {
 
     #[test]
     fn the_displayed_tab_is_active_not_the_first_opened() {
-        let groups = vec![(ids(&[1, 2, 3]), 2)];
+        let groups = vec![group(ids(&[1, 2, 3]), 2)];
         assert_eq!(
             choose_active_panel(&groups, None, None),
             Some(PanelId::from_u64(3))
         );
-        let groups = vec![(ids(&[1, 2, 3]), 1)];
+        let groups = vec![group(ids(&[1, 2, 3]), 1)];
         assert_eq!(
             choose_active_panel(&groups, None, Some(PanelId::from_u64(3))),
             Some(PanelId::from_u64(2))
@@ -755,7 +785,7 @@ mod tests {
 
     #[test]
     fn a_focused_group_wins_over_the_previous_active_tab() {
-        let groups = vec![(ids(&[1, 2]), 0), (ids(&[3, 4]), 1)];
+        let groups = vec![group(ids(&[1, 2]), 0), group(ids(&[3, 4]), 1)];
         assert_eq!(displayed_panels(&groups), ids(&[1, 4]));
         assert_eq!(
             choose_active_panel(
@@ -781,7 +811,7 @@ mod tests {
             choose_active_panel(&[], None, Some(PanelId::from_u64(1))),
             None
         );
-        let groups = vec![(ids(&[1, 3]), 1)];
+        let groups = vec![group(ids(&[1, 3]), 1)];
         assert_eq!(
             choose_active_panel(&groups, None, Some(PanelId::from_u64(2))),
             Some(PanelId::from_u64(3))

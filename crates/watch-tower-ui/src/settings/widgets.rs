@@ -55,7 +55,7 @@ pub(super) const PREVIEW_FORMATTED: &str =
     "2026-12-04T09:00:33Z INFO  [job]\tstatus=\u{1b}[32mok\u{1b}[0m\tduration=\u{1b}[1;33m42ms\u{1b}[0m";
 pub(super) const PREVIEW_SAMPLES: [&str; 4] = [PREVIEW_SAMPLE, PREVIEW_WARNING, PREVIEW_BEFORE, PREVIEW_AFTER];
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct SettingDef {
     title_key: &'static str,
     description_key: &'static str,
@@ -69,15 +69,15 @@ impl SettingDef {
         }
     }
 
-    pub(super) fn title(self) -> String {
+    pub(super) fn title(&self) -> String {
         watch_tower_localization::translate(self.title_key, None)
     }
 
-    pub(super) fn description(self) -> String {
+    pub(super) fn description(&self) -> String {
         watch_tower_localization::translate(self.description_key, None)
     }
 
-    pub(super) fn terms(self, context: &[String]) -> Vec<String> {
+    pub(super) fn terms(&self, context: &[String]) -> Vec<String> {
         let mut terms = context.to_vec();
         terms.extend([self.title(), self.description()]);
         terms
@@ -109,7 +109,7 @@ pub(super) fn setting_row(cx: &App, title: String, description: String, control:
 pub(super) fn switch_row(
     cx: &App,
     id: &'static str,
-    def: SettingDef,
+    def: &SettingDef,
     checked: bool,
     toggle: impl Fn(bool, &mut App) + 'static,
 ) -> AnyElement {
@@ -193,7 +193,7 @@ where
 pub(super) fn render_log_view_choice<T>(
     cx: &App,
     id: &'static str,
-    def: SettingDef,
+    def: &SettingDef,
     current: T,
     options: Vec<T>,
     update: fn(&mut LogViewConfig, T),
@@ -239,15 +239,18 @@ pub(super) fn render_preview(
         .iter()
         .enumerate()
         .map(|(ix, text)| {
-            let (line, style) = row_cx.prepare(text);
+            let row = row_cx.prepare(text);
             render_row(
                 RowSpec {
                     id: ("preview-row", ix).into(),
                     line_number: first_line + ix,
-                    line,
-                    style,
+                    line: row.line,
+                    style: row.style,
                     selected: false,
                     cursor: false,
+                    flash: None,
+                    search: Vec::new(),
+                    current_search: None,
                 },
                 &row_cx,
             )

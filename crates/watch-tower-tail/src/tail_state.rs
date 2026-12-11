@@ -46,7 +46,7 @@ enum ScanState {
 }
 
 /// What finishing a scan means for the caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct ScanFinish {
     /// What is shown changed: lines, the error, or the end of indexing.
@@ -124,6 +124,15 @@ impl PageJob {
             result,
         }
     }
+}
+
+/// What [`TailState::display_lines`] has for a range of lines.
+#[derive(Debug)]
+pub struct DisplayLines {
+    /// The display lines that are cached, `None` for the rest.
+    pub lines: Vec<Option<DisplayLine>>,
+    /// A job reading the pages still missing, when any are not being read.
+    pub job: Option<PageJob>,
 }
 
 /// The outcome of a [`PageJob`], for [`TailState::finish_page_load`].
@@ -319,18 +328,24 @@ impl TailState {
     /// The display lines of `range` that are cached, `None` for the rest,
     /// and a job reading the missing pages and `PREFETCH_PAGES` on each
     /// side that are not already being read.
-    pub fn display_lines(&mut self, range: Range<usize>) -> (Vec<Option<DisplayLine>>, Option<PageJob>) {
-        let (lines, mut wanted) = self.index.cached_range(range.clone());
+    pub fn display_lines(&mut self, range: Range<usize>) -> DisplayLines {
+        let mut cached = self.index.cached_range(range.clone());
         let first = PagedFileIndex::page_of(range.start).saturating_sub(PREFETCH_PAGES);
         let last = PagedFileIndex::page_of(range.end.saturating_sub(1)) + PREFETCH_PAGES;
-        wanted.extend((first..=last).filter(|&page_ix| !self.index.is_cached(page_ix)));
+        cached
+            .missing_pages
+            .extend((first..=last).filter(|&page_ix| !self.index.is_cached(page_ix)));
         let page_count = self.index.page_count();
-        let pages: HashSet<usize> = wanted
+        let pages: HashSet<usize> = cached
+            .missing_pages
             .into_iter()
             .filter(|&page_ix| page_ix < page_count && self.loading_pages.insert(page_ix))
             .collect();
         if pages.is_empty() {
-            return (lines, None);
+            return DisplayLines {
+                lines: cached.lines,
+                job: None,
+            };
         }
         trace!(path = %self.path().display(), pages = ?pages, "Loading display pages");
         let job = PageJob {
@@ -338,7 +353,10 @@ impl TailState {
             pages,
             file: Arc::clone(&self.page_file),
         };
-        (lines, Some(job))
+        DisplayLines {
+            lines: cached.lines,
+            job: Some(job),
+        }
     }
 
     /// Puts pages read by a [`PageJob`] in the cache. Returns whether to draw
@@ -386,13 +404,13 @@ mod tests {
     }
 
     fn lines(state: &mut TailState, range: Range<usize>) -> Vec<String> {
-        let (_, job) = state.display_lines(range.clone());
-        if let Some(job) = job {
+        if let Some(job) = state.display_lines(range.clone()).job {
             assert!(state.finish_page_load(job.read()));
         }
-        let (lines, job) = state.display_lines(range);
-        assert!(job.is_none(), "the pages are cached");
-        lines
+        let display = state.display_lines(range);
+        assert!(display.job.is_none(), "the pages are cached");
+        display
+            .lines
             .into_iter()
             .map(|line| line.expect("cached").text)
             .collect()
@@ -439,15 +457,20 @@ mod tests {
             .collect();
         assert_eq!(state.len(), expected.len());
         let shown = tail(&state);
-        let (cached, job) = state.display_lines(shown.clone());
-        let cached: Vec<String> = cached
+        let display = state.display_lines(shown.clone());
+        let cached: Vec<String> = display
+            .lines
             .into_iter()
             .map(|line| line.expect("the row keeps its text").text)
             .collect();
         assert_eq!(cached, expected[shown]);
         // Only prefetch pages before the tail may still be read.
         let first_shown = PagedFileIndex::page_of(tail(&state).start);
-        assert!(job.is_none_or(|job| job.pages().iter().all(|&page| page < first_shown)));
+        assert!(
+            display
+                .job
+                .is_none_or(|job| job.pages().iter().all(|&page| page < first_shown))
+        );
     }
 
     #[test]
@@ -459,9 +482,9 @@ mod tests {
         assert!(scan(&mut state).changed);
         append(&path, &numbered(10..20));
         assert!(scan(&mut state).changed);
-        let (cached, job) = state.display_lines(15..20);
-        assert!(cached.iter().all(Option::is_none));
-        assert!(job.is_some());
+        let display = state.display_lines(15..20);
+        assert!(display.lines.iter().all(Option::is_none));
+        assert!(display.job.is_some());
     }
 
     #[test]
@@ -477,8 +500,9 @@ mod tests {
         std::fs::write(&path, "fresh\nstart\n").expect("truncate");
         assert!(scan(&mut state).changed);
         assert_ne!(state.content_generation(), generation);
-        let (cached, _) = state.display_lines(0..2);
-        let cached: Vec<_> = cached
+        let cached: Vec<_> = state
+            .display_lines(0..2)
+            .lines
             .into_iter()
             .map(|line| line.map(|line| line.text))
             .collect();
@@ -571,11 +595,14 @@ mod tests {
         std::fs::write(&path, "one\n").expect("write file");
         let mut state = TailState::new(path);
         assert!(scan(&mut state).changed);
-        let (first, job) = state.display_lines(0..1);
-        assert_eq!(first, [None]);
-        let job = job.expect("page 0 is read");
+        let display = state.display_lines(0..1);
+        assert_eq!(display.lines, [None]);
+        let job = display.job.expect("page 0 is read");
         assert_eq!(job.pages(), &HashSet::from([0]));
-        assert!(state.display_lines(0..1).1.is_none(), "already being read");
+        assert!(
+            state.display_lines(0..1).job.is_none(),
+            "already being read"
+        );
         assert!(state.finish_page_load(job.read()));
         assert_eq!(lines(&mut state, 0..1), ["one"]);
     }

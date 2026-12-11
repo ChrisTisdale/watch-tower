@@ -23,13 +23,19 @@ use gpui_kit::{App, Menu, MenuItem};
 use tracing::debug;
 use watch_tower_localization::translate;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum MenuEntry {
     Separator,
     Command(&'static ShortcutDef, &'static MenuSlot),
 }
 
-fn menu_layout(os: ShortcutOs) -> Vec<(MenuName, Vec<MenuEntry>)> {
+/// One application menu and what it holds, in order.
+struct MenuLayout {
+    name: MenuName,
+    entries: Vec<MenuEntry>,
+}
+
+fn menu_layout(os: ShortcutOs) -> Vec<MenuLayout> {
     MenuName::ALL
         .into_iter()
         .filter(|menu| menu.is_available(os))
@@ -49,9 +55,12 @@ fn menu_layout(os: ShortcutOs) -> Vec<(MenuName, Vec<MenuEntry>)> {
                         .chain([MenuEntry::Command(def, slot)])
                 })
                 .collect();
-            (menu, entries)
+            MenuLayout {
+                name: menu,
+                entries,
+            }
         })
-        .filter(|(_, entries): &(MenuName, Vec<MenuEntry>)| !entries.is_empty())
+        .filter(|layout| !layout.entries.is_empty())
         .collect()
 }
 
@@ -59,7 +68,7 @@ pub fn rebuild(cx: &App) {
     debug!("Setting the application menus");
     let menus: Vec<Menu> = menu_layout(ShortcutOs::current())
         .into_iter()
-        .map(|(menu, entries)| Menu::new(translate!(menu.label_key())).items(items(&entries)))
+        .map(|layout| Menu::new(translate!(layout.name.label_key())).items(items(&layout.entries)))
         .collect();
     cx.set_menus(menus);
 }
@@ -92,32 +101,50 @@ fn items(entries: &[MenuEntry]) -> Vec<MenuItem> {
 mod tests {
     use super::*;
 
-    fn outline(os: ShortcutOs) -> Vec<(&'static str, Vec<String>)> {
+    /// A menu's title and items as label keys, `-` for a separator.
+    #[derive(Debug, PartialEq, Eq)]
+    struct MenuOutline {
+        title: &'static str,
+        items: Vec<String>,
+    }
+
+    fn outline(os: ShortcutOs) -> Vec<MenuOutline> {
         menu_layout(os)
             .into_iter()
-            .map(|(menu, entries)| {
-                let items = entries
+            .map(|layout| {
+                let items = layout
+                    .entries
                     .iter()
                     .map(|entry| match entry {
                         MenuEntry::Separator => "-".to_owned(),
                         MenuEntry::Command(_, slot) => slot.label_key.to_owned(),
                     })
                     .collect();
-                (menu.label_key(), items)
+                MenuOutline {
+                    title: layout.name.label_key(),
+                    items,
+                }
             })
             .collect()
     }
 
-    fn menu(title: &'static str, items: &[&str]) -> (&'static str, Vec<String>) {
-        (title, items.iter().map(|item| (*item).to_owned()).collect())
+    fn menu(title: &'static str, items: &[&str]) -> MenuOutline {
+        MenuOutline {
+            title,
+            items: items.iter().map(|item| (*item).to_owned()).collect(),
+        }
     }
 
-    fn shared_menus() -> Vec<(&'static str, Vec<String>)> {
+    fn shared_menus() -> Vec<MenuOutline> {
         vec![
-            menu("menu-edit", &["menu-copy", "menu-select-all"]),
+            menu(
+                "menu-edit",
+                &["menu-copy", "menu-select-all", "-", "menu-find"],
+            ),
             menu(
                 "menu-view",
                 &[
+                    "menu-toggle-search",
                     "menu-toggle-tailing",
                     "-",
                     "menu-zoom-in",
@@ -125,7 +152,16 @@ mod tests {
                     "menu-reset-zoom",
                 ],
             ),
-            menu("menu-go", &["menu-jump-top", "menu-jump-bottom"]),
+            menu(
+                "menu-go",
+                &[
+                    "menu-jump-top",
+                    "menu-jump-bottom",
+                    "-",
+                    "menu-next-match",
+                    "menu-previous-match",
+                ],
+            ),
         ]
     }
 

@@ -39,11 +39,11 @@
 
 use crate::rule_color::{HighlightPalette, RuleColor, parse_rule_color};
 use gpui_kit::{Hsla, Rgba};
-use regex::{Regex, RegexBuilder};
-use snafu::{ResultExt as _, Snafu};
+use snafu::Snafu;
 use std::ops::Range;
 use tracing::{debug, trace, warn};
 use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions};
+use watch_tower_search::{Matcher as _, RegexMatcher, SearchError, build_matcher};
 
 /// Minimum contrast ratio for highlighted text, the WCAG AA level for normal
 /// text ([Success Criterion 1.4.3]).
@@ -141,8 +141,17 @@ fn gamma(c: f32) -> f32 {
     }
 }
 
+/// A color in the OKLCH space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Oklch {
+    pub lightness: f32,
+    pub chroma: f32,
+    /// The hue angle, in radians.
+    pub hue: f32,
+}
+
 #[must_use]
-pub fn to_oklch(color: Hsla) -> (f32, f32, f32) {
+pub fn to_oklch(color: Hsla) -> Oklch {
     let rgb = color.to_rgb();
     let lms = mat_mul(
         &LINEAR_SRGB_TO_LMS,
@@ -150,11 +159,19 @@ pub fn to_oklch(color: Hsla) -> (f32, f32, f32) {
     )
     .map(f32::cbrt);
     let [lightness, a, b] = mat_mul(&LMS_TO_OKLAB, lms);
-    (lightness, a.hypot(b), b.atan2(a))
+    Oklch {
+        lightness,
+        chroma: a.hypot(b),
+        hue: b.atan2(a),
+    }
 }
 
-fn from_oklch(lightness: f32, chroma: f32, hue: f32) -> Option<Rgba> {
-    let lab = [lightness, chroma * hue.cos(), chroma * hue.sin()];
+fn from_oklch(color: &Oklch) -> Option<Rgba> {
+    let lab = [
+        color.lightness,
+        color.chroma * color.hue.cos(),
+        color.chroma * color.hue.sin(),
+    ];
     let lms = mat_mul(&OKLAB_TO_LMS, lab).map(|c| c.powi(3));
     let [red, green, blue] = mat_mul(&LMS_TO_LINEAR_SRGB, lms);
     let in_gamut = |c: f32| (-GAMUT_TOLERANCE..=1.0 + GAMUT_TOLERANCE).contains(&c);
@@ -166,15 +183,14 @@ fn from_oklch(lightness: f32, chroma: f32, hue: f32) -> Option<Rgba> {
     })
 }
 
-fn oklch_in_gamut(lightness: f32, chroma: f32, hue: f32) -> Hsla {
-    let mut chroma = chroma;
+fn oklch_in_gamut(mut color: Oklch) -> Hsla {
     loop {
-        if let Some(rgb) = from_oklch(lightness, chroma, hue) {
+        if let Some(rgb) = from_oklch(&color) {
             return rgb.into();
         }
-        if chroma < MIN_CHROMA {
+        if color.chroma < MIN_CHROMA {
             // With no chroma, every cone response is lightness cubed.
-            let gray = gamma(lightness.clamp(0.0, 1.0).powi(3));
+            let gray = gamma(color.lightness.clamp(0.0, 1.0).powi(3));
             return Rgba {
                 r: gray,
                 g: gray,
@@ -183,7 +199,7 @@ fn oklch_in_gamut(lightness: f32, chroma: f32, hue: f32) -> Hsla {
             }
             .into();
         }
-        chroma *= CHROMA_REDUCTION;
+        color.chroma *= CHROMA_REDUCTION;
     }
 }
 
@@ -202,14 +218,17 @@ pub fn ensure_contrast(foreground: Hsla, background: Hsla, min_ratio: f32) -> Hs
     } else {
         LIGHTNESS_STEP
     };
-    let (lightness, chroma, hue) = to_oklch(color);
+    let oklch = to_oklch(color);
     let mut candidate = color;
     for n in 1..=MAX_LIGHTNESS_STEPS {
-        let target = f32::from(n).mul_add(step, lightness);
+        let target = f32::from(n).mul_add(step, oklch.lightness);
         if !(0.0..=1.0).contains(&target) {
             break;
         }
-        candidate = oklch_in_gamut(target, chroma, hue);
+        candidate = oklch_in_gamut(Oklch {
+            lightness: target,
+            ..oklch
+        });
         if contrast_ratio(candidate, background) >= min_ratio {
             return candidate;
         }
@@ -232,44 +251,46 @@ pub struct RowStyle {
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(display("invalid highlight rule pattern: {}", short_message(source)))]
+#[snafu(display("invalid highlight rule pattern: {message}"))]
 pub struct PatternError {
-    source: regex::Error,
+    message: String,
 }
 
 impl PatternError {
     #[must_use]
     pub fn message(&self) -> String {
-        short_message(&self.source)
+        self.message.clone()
     }
 }
 
-fn short_message(err: &regex::Error) -> String {
-    let raw = err.to_string();
-    raw.lines()
-        .find_map(|line| line.trim().strip_prefix("error: "))
-        .map_or_else(
-            || raw.lines().last().unwrap_or_default().trim().to_owned(),
-            str::to_owned,
-        )
+fn build_rule_matcher(options: &MatchOptions, pattern: &str) -> Result<RegexMatcher, PatternError> {
+    build_matcher(options, pattern).map_err(|err| PatternError {
+        message: match err {
+            SearchError::InvalidPattern { message, .. } => message,
+            other => other.to_string(),
+        },
+    })
 }
 
-pub fn build_regex(options: MatchOptions, pattern: &str) -> Result<Regex, PatternError> {
-    let pattern = if options.is_regex {
-        std::borrow::Cow::Borrowed(pattern)
-    } else {
-        std::borrow::Cow::Owned(regex::escape(pattern))
-    };
-    RegexBuilder::new(&pattern)
-        .case_insensitive(!options.case_sensitive)
-        .build()
-        .context(PatternSnafu)
+#[must_use]
+pub fn match_ranges(matcher: &RegexMatcher, text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let found = matcher.find_iter(text.as_bytes(), |m| {
+        if !m.is_empty() && text.is_char_boundary(m.start()) && text.is_char_boundary(m.end()) {
+            ranges.push(m.start()..m.end());
+        }
+        ranges.len() < MAX_TOKENS_PER_LINE
+    });
+    if let Err(err) = found {
+        trace!(error = %err, "Matcher failed on a row");
+    }
+    ranges
 }
 
 #[derive(Debug, Clone)]
 pub struct CompiledHighlightRule {
     pub config: HighlightRuleConfig,
-    regex: Option<Regex>,
+    matcher: Option<RegexMatcher>,
     foreground: Option<RuleColor>,
     background: Option<RuleColor>,
 }
@@ -282,8 +303,8 @@ impl CompiledHighlightRule {
             is_regex = config.match_options.is_regex,
             "Compiling highlight rule"
         );
-        let regex = if config.enabled && !config.pattern.is_empty() {
-            Some(build_regex(config.match_options, &config.pattern)?)
+        let matcher = if config.enabled && !config.pattern.is_empty() {
+            Some(build_rule_matcher(&config.match_options, &config.pattern)?)
         } else {
             None
         };
@@ -291,7 +312,7 @@ impl CompiledHighlightRule {
         let background = config.background.as_deref().and_then(parse_rule_color);
         Ok(Self {
             config,
-            regex,
+            matcher,
             foreground,
             background,
         })
@@ -299,21 +320,16 @@ impl CompiledHighlightRule {
 
     #[must_use]
     pub fn matches(&self, line: &str) -> bool {
-        self.regex
+        self.matcher
             .as_ref()
-            .is_some_and(|regex| regex.is_match(line))
+            .is_some_and(|matcher| matcher.is_match(line.as_bytes()).unwrap_or(false))
     }
 
     #[must_use]
     pub fn match_ranges(&self, line: &str) -> Vec<Range<usize>> {
-        self.regex.as_ref().map_or_else(Vec::new, |regex| {
-            regex
-                .find_iter(line)
-                .filter(|found| !found.is_empty())
-                .take(MAX_TOKENS_PER_LINE)
-                .map(|found| found.range())
-                .collect()
-        })
+        self.matcher
+            .as_ref()
+            .map_or_else(Vec::new, |matcher| match_ranges(matcher, line))
     }
 
     #[must_use]
@@ -592,15 +608,19 @@ mod tests {
         let base = hex("#EFF1F5");
         let adjusted = ensure_contrast(warning, base, MIN_TEXT_CONTRAST);
         assert!(contrast_ratio(adjusted, base) >= MIN_TEXT_CONTRAST);
-        let (_, chroma_before, hue_before) = to_oklch(warning);
-        let (_, chroma_after, hue_after) = to_oklch(adjusted);
+        let before = to_oklch(warning);
+        let after = to_oklch(adjusted);
         assert!(
-            (hue_before - hue_after).abs() < 0.2,
-            "hue moved from {hue_before} to {hue_after}"
+            (before.hue - after.hue).abs() < 0.2,
+            "hue moved from {} to {}",
+            before.hue,
+            after.hue
         );
         assert!(
-            chroma_after > chroma_before * 0.6,
-            "chroma fell from {chroma_before} to {chroma_after}"
+            after.chroma > before.chroma * 0.6,
+            "chroma fell from {} to {}",
+            before.chroma,
+            after.chroma
         );
         let dark = hex("#1A1B26");
         let lifted = ensure_contrast(hex("#7D2F0D"), dark, MIN_TEXT_CONTRAST);
@@ -610,8 +630,7 @@ mod tests {
     #[rstest]
     fn oklch_round_trips(#[values("#FF0000", "#DF8E1D", "#1E66F5", "#808080")] raw: &str) {
         let color = hex(raw);
-        let (l, c, h) = to_oklch(color);
-        let back: Rgba = from_oklch(l, c, h).unwrap();
+        let back: Rgba = from_oklch(&to_oklch(color)).unwrap();
         let original = color.to_rgb();
         assert!((back.r - original.r).abs() < 0.01, "{raw}");
         assert!((back.g - original.g).abs() < 0.01, "{raw}");

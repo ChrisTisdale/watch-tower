@@ -29,10 +29,11 @@ use crate::commands::actions::{CloseActiveTab, CloseSettings};
 use crate::commands::recorder::ShortcutRecorder;
 use crate::commands::registry::SETTINGS_WINDOW_CONTEXT;
 use crate::state::AppState;
+use crate::window_frame::draws_window_buttons;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::setting::{Settings, SettingsState};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, Entity, IntoElement, Render, TitlebarOptions, Window, WindowBounds,
@@ -67,7 +68,18 @@ struct SettingsWindow {
 }
 
 impl Render for SettingsWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Where the desktop leaves the title bar to the application, draw one.
+        let title_bar = draws_window_buttons(window).then(|| {
+            TitleBar::new().child(
+                div()
+                    .flex_1()
+                    .text_center()
+                    .text_sm()
+                    .font_semibold()
+                    .child(translate!("settings-title")),
+            )
+        });
         let theme = cx.theme();
         v_flex()
             .id("settings-window")
@@ -77,6 +89,7 @@ impl Render for SettingsWindow {
             .text_color(theme.foreground)
             .on_action(|_: &CloseSettings, window, _| window.remove_window())
             .on_action(|_: &CloseActiveTab, window, _| window.remove_window())
+            .children(title_bar)
             .child(div().flex_1().min_h_0().p_4().child(self.view.clone()))
             .child(
                 h_flex()

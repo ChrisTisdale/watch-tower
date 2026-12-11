@@ -25,7 +25,7 @@
 
 mod line;
 
-pub use line::{AnsiColor, AnsiMode, AnsiStyle, LineOptions, PreparedLine, is_wide, prepare_line};
+pub use line::{AnsiColor, AnsiMode, AnsiStyle, LineOptions, PreparedLine, is_wide, prepare_line, strip_ansi};
 use std::borrow::Cow;
 
 const fn needs_escape(c: char) -> bool {
