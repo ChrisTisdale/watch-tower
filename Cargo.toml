@@ -36,6 +36,7 @@ tracing-appender = { version = "0.2.5" }
 tracing-log = { version = "0.2.0" }
 tracing-subscriber = { version = "0.3.23", features = ["json"] }
 unic-langid = { version = "0.9.6" }
+winapi-util = { version = "0.1.11" }
 
 objc2 = { version = "0.6.5" }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }

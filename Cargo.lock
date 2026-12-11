@@ -8690,6 +8690,7 @@ dependencies = [
  "snafu",
  "tempfile",
  "tracing",
+ "winapi-util",
 ]
 
 [[package]]

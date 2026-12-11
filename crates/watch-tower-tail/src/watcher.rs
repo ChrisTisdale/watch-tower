@@ -29,9 +29,16 @@ use tracing::{debug, error, info, warn};
 /// The directory of `path` is watched and, when `path` is a symbolic link,
 /// the directory of the file it points to, because change events name the
 /// file that was written. Any event for either name, and any watcher
-/// error, marks the file `dirty`. A `retry` logs failures only at the
-/// debug level, because it repeats about every second.
-pub fn start_watcher(path: &Path, dirty: &Arc<AtomicBool>, retry: bool) -> Option<RecommendedWatcher> {
+/// error, marks the file `dirty`. A watcher error also sets `failed`, because
+/// on Windows it ends the watch for good and the caller must start a new one.
+/// A `retry` logs failures only at the debug level, because it repeats about
+/// every second.
+pub fn start_watcher(
+    path: &Path,
+    dirty: &Arc<AtomicBool>,
+    failed: &Arc<AtomicBool>,
+    retry: bool,
+) -> Option<RecommendedWatcher> {
     let mut targets = vec![path.to_path_buf()];
     if let Ok(resolved) = std::fs::canonicalize(path)
         && resolved != path
@@ -51,13 +58,15 @@ pub fn start_watcher(path: &Path, dirty: &Arc<AtomicBool>, retry: bool) -> Optio
         .filter_map(|target| target.file_name().map(std::ffi::OsStr::to_os_string))
         .collect();
     let dirty_flag = Arc::clone(dirty);
+    let failed_flag = Arc::clone(failed);
 
     let watcher_res = notify::recommended_watcher(move |res: notify::Result<Event>| {
         let event = match res {
             Ok(event) => event,
             Err(err) => {
                 // Events may have been lost, for example on overflow: rescan.
-                warn!(error = %err, "Filesystem watcher error; rescanning the file");
+                warn!(error = %err, "Filesystem watcher error; rescanning the file and restarting the watcher");
+                failed_flag.store(true, Ordering::Release);
                 dirty_flag.store(true, Ordering::Release);
                 return;
             }

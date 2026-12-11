@@ -32,16 +32,26 @@ const LINES_PER_PAGE: usize = 64;
 const MAX_CACHED_PAGES: usize = 32;
 const FINGERPRINT_BYTES: usize = 4096;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 type FileIdentity = (u64, u64);
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileIdentity;
 
 #[cfg(unix)]
-fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
+#[allow(clippy::unnecessary_wraps, reason = "reading it can fail on Windows")]
+fn file_identity(_file: &File, metadata: &std::fs::Metadata) -> Option<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
-    (metadata.dev(), metadata.ino())
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn file_identity(file: &File, _metadata: &std::fs::Metadata) -> Option<FileIdentity> {
+    // Without it, a replacement that is not shorter and matches the old fingerprint goes unnoticed.
+    winapi_util::file::information(file)
+        .inspect_err(|err| debug!(error = %err, "Failed to read the file's identity"))
+        .ok()
+        .map(|info| (info.volume_serial_number(), info.file_index()))
 }
 
 pub(super) fn read_line_capped<R: BufRead>(
@@ -83,9 +93,10 @@ pub(super) fn read_line_capped<R: BufRead>(
     Ok(Some(truncated))
 }
 
-#[cfg(not(unix))]
-const fn file_identity(_metadata: &std::fs::Metadata) -> FileIdentity {
-    FileIdentity
+#[cfg(not(any(unix, windows)))]
+#[allow(clippy::unnecessary_wraps, reason = "reading it can fail on Windows")]
+const fn file_identity(_file: &File, _metadata: &std::fs::Metadata) -> Option<FileIdentity> {
+    Some(FileIdentity)
 }
 
 /// Where an index's last scan ended: everything a scan needs, so it can run
@@ -402,11 +413,11 @@ impl PagedFileIndex {
         let path = &cursor.path;
         trace!(path = %path.display(), indexed_bytes = cursor.indexed_bytes, "Scanning for new file bytes");
         let mut file = super::open_regular_file(path)
-            .inspect_err(|err| error!(path = %path.display(), error = %err, "Failed to open file during scan"))?;
+            .inspect_err(|err| debug!(path = %path.display(), error = %err, "Failed to open file during scan"))?;
 
         let metadata = file.metadata()?;
         let file_len = metadata.len();
-        let identity = Some(file_identity(&metadata));
+        let identity = file_identity(&file, &metadata);
         let mut rewritten = file_len < cursor.indexed_bytes || cursor.identity != identity;
         if !rewritten && !cursor.fingerprint.is_empty() {
             file.seek(SeekFrom::Start(
