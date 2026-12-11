@@ -115,7 +115,7 @@ impl SettingsView {
         switch_row(
             cx,
             "switch-theme-override",
-            THEME_OVERRIDE,
+            &THEME_OVERRIDE,
             AppState::config(cx).appearance.theme.theme_override,
             |checked, cx| {
                 AppState::update(cx, Changed::THEME, |config| {
@@ -200,7 +200,7 @@ impl SettingsView {
             render_log_view_choice(
                 cx,
                 "tab-width",
-                TAB_WIDTH,
+                &TAB_WIDTH,
                 TabWidth(current),
                 options.into_iter().map(TabWidth).collect(),
                 |log_view, width| log_view.tab_width = width.0,
@@ -213,7 +213,7 @@ impl SettingsView {
             switch_row(
                 cx,
                 "switch-show-whitespace",
-                SHOW_WHITESPACE,
+                &SHOW_WHITESPACE,
                 AppState::log_view(cx).show_whitespace,
                 |checked, cx| {
                     AppState::update(cx, Changed::empty(), |config| {
@@ -269,7 +269,7 @@ impl SettingsView {
                     render_log_view_choice(
                         cx,
                         "content-font-size",
-                        CONTENT_FONT_SIZE,
+                        &CONTENT_FONT_SIZE,
                         FontSize(AppState::log_view(cx).clamped_font_size()),
                         (MIN_CONTENT_FONT_SIZE..=MAX_CONTENT_FONT_SIZE)
                             .map(FontSize)
@@ -287,7 +287,7 @@ impl SettingsView {
                     render_log_view_choice(
                         cx,
                         "row-density",
-                        ROW_DENSITY,
+                        &ROW_DENSITY,
                         AppState::log_view(cx).row_density,
                         vec![RowDensity::Compact, RowDensity::Normal, RowDensity::Relaxed],
                         |log_view, density| log_view.row_density = density,
@@ -301,7 +301,7 @@ impl SettingsView {
                     render_log_view_choice(
                         cx,
                         "ansi-mode",
-                        ANSI,
+                        &ANSI,
                         AppState::log_view(cx).ansi,
                         vec![AnsiMode::Render, AnsiMode::Strip],
                         |log_view, mode| log_view.ansi = mode,

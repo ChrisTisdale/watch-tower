@@ -202,7 +202,7 @@ impl RowContext {
 
     #[must_use]
     pub fn prepare(&self, raw: &str) -> PreparedRow {
-        let line = prepare_line(raw, self.metrics.line_options);
+        let line = prepare_line(raw, &self.metrics.line_options);
         let style = resolve_row_style(&line.text, &self.rules, &self.palette);
         PreparedRow { line, style }
     }
@@ -341,7 +341,7 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
             line_number,
             cx_row.gutter_width,
             selected,
-            cx_row.gutter_colors,
+            &cx_row.gutter_colors,
             &cx_row.metrics,
             ROW_GROUP,
         ))

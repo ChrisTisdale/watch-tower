@@ -34,7 +34,7 @@ pub fn trim_line_ending(raw: &[u8]) -> &[u8] {
 }
 
 /// A line's raw bytes cut to at most [`MAX_DISPLAY_LINE_BYTES`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CappedLine<'a> {
     /// The bytes kept, at most [`MAX_DISPLAY_LINE_BYTES`].
     pub bytes: &'a [u8],

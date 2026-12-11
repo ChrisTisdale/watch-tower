@@ -125,14 +125,14 @@ const fn follows_after_jump(jump: Jump) -> bool {
 }
 
 /// A row briefly highlighted after a jump to it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct RowFlash {
     row: usize,
     started: Instant,
 }
 
 /// How strongly a flashing row is drawn in this frame.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct FlashFrame {
     row: usize,
     opacity: f32,
@@ -634,7 +634,7 @@ impl Focusable for LogOutputView {
 
 impl LogOutputView {
     fn current_flash(&mut self, window: &Window) -> Option<FlashFrame> {
-        let flash = self.flash_row.and_then(|flash| {
+        let flash = self.flash_row.as_ref().and_then(|flash| {
             let opacity = flash_opacity(flash.started.elapsed());
             if opacity.is_some() {
                 window.request_animation_frame();
@@ -697,7 +697,9 @@ impl LogOutputView {
                             style: row.style,
                             selected: view.selection.contains(ix),
                             cursor: view.selection.cursor == Some(ix),
-                            flash: flash.and_then(|frame| (frame.row == ix).then_some(frame.opacity)),
+                            flash: flash
+                                .as_ref()
+                                .and_then(|frame| (frame.row == ix).then_some(frame.opacity)),
                             search,
                             current_search: None,
                         };
@@ -815,7 +817,7 @@ mod tests {
     #[test]
     fn search_ranges_mark_every_match() {
         let matcher = Arc::new(
-            watch_tower_search::build_matcher(watch_tower_config::MatchOptions::default(), "error").expect("matcher"),
+            watch_tower_search::build_matcher(&watch_tower_config::MatchOptions::default(), "error").expect("matcher"),
         );
         assert_eq!(
             search_ranges(Some(&matcher), "ERROR then error"),

@@ -70,7 +70,7 @@ impl SearchError {
 ///
 /// # Errors
 /// Returns [`SearchError::InvalidPattern`] if `pattern` is not a valid regular expression.
-pub fn build_matcher(options: MatchOptions, pattern: &str) -> Result<RegexMatcher, SearchError> {
+pub fn build_matcher(options: &MatchOptions, pattern: &str) -> Result<RegexMatcher, SearchError> {
     matcher_builder(options).build(pattern).map_err(|err| {
         warn!(error = %err, "Failed to compile regex matcher");
         let error = parse_pattern_error(&err.to_string(), pattern);
@@ -81,7 +81,7 @@ pub fn build_matcher(options: MatchOptions, pattern: &str) -> Result<RegexMatche
     })
 }
 
-fn matcher_builder(options: MatchOptions) -> RegexMatcherBuilder {
+fn matcher_builder(options: &MatchOptions) -> RegexMatcherBuilder {
     let mut builder = RegexMatcherBuilder::new();
     builder
         .fixed_strings(!options.is_regex)
@@ -158,7 +158,7 @@ fn unclosed_group(pattern: &str) -> Option<usize> {
 }
 
 /// Where a search starts in a file: the start of a line, and that line's index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchStart {
     /// Byte offset of the first line to search.
     pub byte: u64,
@@ -269,8 +269,8 @@ impl Sink for LossyLineSink<'_> {
 pub fn search_file_from(
     path: &Path,
     query: &str,
-    options: MatchOptions,
-    start: SearchStart,
+    options: &MatchOptions,
+    start: &SearchStart,
     limit: usize,
     cancel: &AtomicBool,
 ) -> Result<SearchProgress, SearchError> {
@@ -377,8 +377,8 @@ mod tests {
         search_file_from(
             path,
             query,
-            options,
-            SearchStart::BEGINNING,
+            &options,
+            &SearchStart::BEGINNING,
             MAX_SEARCH_RESULTS,
             &AtomicBool::new(false),
         )
@@ -389,8 +389,8 @@ mod tests {
         search_file_from(
             path,
             query,
-            MatchOptions::default(),
-            SearchStart { byte, line },
+            &MatchOptions::default(),
+            &SearchStart { byte, line },
             MAX_SEARCH_RESULTS,
             &AtomicBool::new(false),
         )
@@ -544,8 +544,8 @@ mod tests {
         let result = search_file_from(
             &temp.path,
             "error",
-            MatchOptions::default(),
-            SearchStart::BEGINNING,
+            &MatchOptions::default(),
+            &SearchStart::BEGINNING,
             MAX_SEARCH_RESULTS,
             &AtomicBool::new(true),
         );
@@ -559,8 +559,8 @@ mod tests {
         let result = search_file_from(
             &temp.path,
             "error",
-            MatchOptions::default(),
-            SearchStart::BEGINNING,
+            &MatchOptions::default(),
+            &SearchStart::BEGINNING,
             2,
             &AtomicBool::new(false),
         )

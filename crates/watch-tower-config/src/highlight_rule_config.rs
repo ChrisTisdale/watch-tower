@@ -24,7 +24,7 @@ const fn default_true() -> bool {
 }
 
 /// How a pattern matches text.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Hash, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash, Default)]
 pub struct MatchOptions {
     /// The pattern is a regular expression rather than plain text.
     #[serde(default)]

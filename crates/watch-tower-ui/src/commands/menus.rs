@@ -23,7 +23,7 @@ use gpui_kit::{App, Menu, MenuItem};
 use tracing::debug;
 use watch_tower_localization::translate;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum MenuEntry {
     Separator,
     Command(&'static ShortcutDef, &'static MenuSlot),

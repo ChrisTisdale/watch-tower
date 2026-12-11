@@ -95,7 +95,7 @@ pub fn parse_rule_color(raw: &str) -> Option<RuleColor> {
     Some(RuleColor::Theme { token, percent })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HighlightPalette {
     pub is_light: bool,
     pub background: Hsla,

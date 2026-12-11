@@ -140,7 +140,7 @@ impl Group {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Defaults {
     All(&'static [&'static str]),
     MacOther(&'static [&'static str], &'static [&'static str]),
@@ -149,7 +149,7 @@ pub enum Defaults {
 
 impl Defaults {
     #[must_use]
-    pub const fn on(self, os: ShortcutOs) -> &'static [&'static str] {
+    pub const fn on(&self, os: ShortcutOs) -> &'static [&'static str] {
         match self {
             Self::MacOther(mac, _) if matches!(os, ShortcutOs::Mac) => mac,
             Self::MacOther(_, other) => other,

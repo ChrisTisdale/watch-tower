@@ -51,7 +51,7 @@ const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const NEW_MATCHES_VISIBLE: Duration = Duration::from_secs(3);
 const NEW_MATCHES_FADE_IN: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SearchCursor {
     content_generation: u64,
     end_byte: u64,
@@ -61,12 +61,20 @@ struct SearchCursor {
     file_len: Option<u64>,
 }
 
+/// Where a search that extends the last one starts.
+#[derive(Debug)]
+struct SearchResume {
+    start: SearchStart,
+    match_count: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FileChangeAction {
     Nothing,
     MarkOutOfDate,
     Defer,
-    Extend(SearchCursor),
+    /// Search the lines added after the current cursor.
+    Extend,
     Rerun,
 }
 
@@ -76,7 +84,7 @@ fn file_change_action(
     live: bool,
     has_query: bool,
     running: bool,
-    cursor: Option<SearchCursor>,
+    cursor: Option<&SearchCursor>,
     content_generation: u64,
     file_len: Option<u64>,
 ) -> FileChangeAction {
@@ -100,7 +108,7 @@ fn file_change_action(
             if cursor.limit_reached {
                 FileChangeAction::Nothing
             } else {
-                FileChangeAction::Extend(cursor)
+                FileChangeAction::Extend
             }
         }
         Some(_) => FileChangeAction::Rerun,
@@ -130,7 +138,7 @@ enum QueryError {
 }
 
 #[must_use]
-pub fn mode_text(options: MatchOptions) -> String {
+pub fn mode_text(options: &MatchOptions) -> String {
     let kind = if options.is_regex {
         translate!("search-scope-regex")
     } else {
@@ -312,7 +320,7 @@ impl SearchPane {
     ) -> Self {
         let file_path = buffer.read(cx).path().to_path_buf();
         let file_name: SharedString = display_file_name(&file_path).into();
-        let defaults = AppState::search(cx);
+        let defaults = AppState::search(cx).clone();
 
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for(defaults.regex)));
         let results_view = cx.new(|cx| SearchResultsView::new(log_view.clone(), cx));
@@ -392,8 +400,8 @@ impl SearchPane {
     }
 
     #[must_use]
-    pub const fn options(&self) -> MatchOptions {
-        self.options
+    pub const fn options(&self) -> &MatchOptions {
+        &self.options
     }
 
     #[must_use]
@@ -467,7 +475,7 @@ impl SearchPane {
             self.is_live(),
             self.has_query(cx),
             self.running.is_some(),
-            self.cursor,
+            self.cursor.as_ref(),
             self.content_generation(cx),
             self.file_len(cx),
         );
@@ -480,7 +488,16 @@ impl SearchPane {
                 }
             }
             FileChangeAction::Defer => self.refresh_pending = true,
-            FileChangeAction::Extend(cursor) => self.launch(Some(cursor), None, cx),
+            FileChangeAction::Extend => {
+                let resume = self.cursor.as_ref().map(|c| SearchResume {
+                    start: SearchStart {
+                        byte: c.end_byte,
+                        line: c.end_line,
+                    },
+                    match_count: c.match_count,
+                });
+                self.launch(resume, None, cx);
+            }
             FileChangeAction::Rerun => self.start_search(None, cx),
         }
     }
@@ -504,7 +521,7 @@ impl SearchPane {
 
     /// With a cursor only the lines after it are searched and their matches
     /// appended; otherwise the results are replaced.
-    fn launch(&mut self, from: Option<SearchCursor>, delay: Option<Duration>, cx: &mut Context<Self>) {
+    fn launch(&mut self, resume: Option<SearchResume>, delay: Option<Duration>, cx: &mut Context<Self>) {
         let query = self.query_input.read(cx).value().to_string();
         self.search_generation += 1;
         let generation = self.search_generation;
@@ -522,7 +539,7 @@ impl SearchPane {
         }
 
         if let Err(SearchError::InvalidPattern { message, column }) =
-            watch_tower_search::build_matcher(self.options, &query)
+            watch_tower_search::build_matcher(&self.options, &query)
         {
             self.set_error(QueryError::Pattern { message, column }, cx);
             cx.notify();
@@ -530,16 +547,16 @@ impl SearchPane {
         }
 
         let path = self.file_path.clone();
-        let options = self.options;
+        // The background search needs its own copy.
+        let options = self.options.clone();
         let content_generation = self.content_generation(cx);
         let file_len = self.file_len(cx);
-        let start = from
-            .as_ref()
-            .map_or(SearchStart::BEGINNING, |c| SearchStart {
-                byte: c.end_byte,
-                line: c.end_line,
-            });
-        let match_count = from.as_ref().map_or(0, |c| c.match_count);
+        let appending = resume.is_some();
+        // Split up, as the start goes to the search and the count to its result.
+        let SearchResume { start, match_count } = resume.unwrap_or(SearchResume {
+            start: SearchStart::BEGINNING,
+            match_count: 0,
+        });
         let limit = MAX_SEARCH_RESULTS.saturating_sub(match_count);
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = Arc::clone(&cancel);
@@ -553,7 +570,7 @@ impl SearchPane {
             let search_query = query.clone();
             let outcome = cx
                 .background_executor()
-                .spawn(async move { search_file_from(&path, &search_query, options, start, limit, &task_cancel) })
+                .spawn(async move { search_file_from(&path, &search_query, &options, &start, limit, &task_cancel) })
                 .await;
 
             let updated = this.update(cx, |pane, cx| {
@@ -565,7 +582,7 @@ impl SearchPane {
                 pane.apply_outcome(
                     outcome,
                     &query,
-                    from,
+                    appending,
                     (content_generation, file_len),
                     match_count,
                     cx,
@@ -600,14 +617,14 @@ impl SearchPane {
         &mut self,
         outcome: Result<SearchProgress, SearchError>,
         query: &str,
-        from: Option<SearchCursor>,
+        appending: bool,
         (content_generation, file_len): (u64, Option<u64>),
         previous_count: usize,
         cx: &mut Context<Self>,
     ) {
         match outcome {
             Ok(progress) => {
-                debug!(path = %self.file_path.display(), match_count = progress.matches.len(), appended = from.is_some(), "Search results updated");
+                debug!(path = %self.file_path.display(), match_count = progress.matches.len(), appended = appending, "Search results updated");
                 self.error = None;
                 self.searched_query = Some(query.to_owned());
                 self.cursor = Some(SearchCursor {
@@ -618,14 +635,14 @@ impl SearchPane {
                     limit_reached: progress.limit_reached,
                     file_len,
                 });
-                if from.is_some() {
+                if appending {
                     if !progress.matches.is_empty() {
                         self.note_new_matches(progress.matches.len(), cx);
                         self.results_view
                             .update(cx, |view, cx| view.append_matches(progress.matches, cx));
                     }
                 } else {
-                    let matcher = watch_tower_search::build_matcher(self.options, query)
+                    let matcher = watch_tower_search::build_matcher(&self.options, query)
                         .ok()
                         .map(Arc::new);
                     self.results_view.update(cx, |view, cx| {
@@ -712,7 +729,7 @@ impl SearchPane {
             self.running.is_some(),
             results.len(),
             results.current(),
-            self.cursor.is_some_and(|c| c.limit_reached),
+            self.cursor.as_ref().is_some_and(|c| c.limit_reached),
         );
         let label_text = label.text().unwrap_or_default();
         let label_color = match label.tone() {
@@ -846,7 +863,7 @@ impl SearchPane {
             self.freshness,
             self.running.is_none(),
             results.len(),
-            self.cursor.is_some_and(|c| c.limit_reached),
+            self.cursor.as_ref().is_some_and(|c| c.limit_reached),
         );
         let (text, color) = match status {
             StatusLine::Error(error) => (error, theme.danger),
@@ -902,7 +919,7 @@ impl SearchPane {
         format!(
             "{} · {}",
             translate!("search-scope", { "file" => isolate(&self.file_name) }),
-            mode_text(self.options)
+            mode_text(&self.options)
         )
     }
 }
@@ -951,23 +968,23 @@ mod tests {
     fn live_search_extends_results_when_lines_arrive() {
         let c = cursor(1, 100, false);
         assert_eq!(
-            file_change_action(true, true, false, Some(c), 1, Some(150)),
-            FileChangeAction::Extend(c)
+            file_change_action(true, true, false, Some(&c), 1, Some(150)),
+            FileChangeAction::Extend
         );
         assert_eq!(
-            file_change_action(true, true, true, Some(c), 1, Some(150)),
+            file_change_action(true, true, true, Some(&c), 1, Some(150)),
             FileChangeAction::Defer
         );
         assert_eq!(
-            file_change_action(true, true, false, Some(c), 2, Some(10)),
+            file_change_action(true, true, false, Some(&c), 2, Some(10)),
             FileChangeAction::Rerun
         );
         assert_eq!(
-            file_change_action(true, true, false, Some(cursor(1, 100, true)), 1, Some(150)),
+            file_change_action(true, true, false, Some(&cursor(1, 100, true)), 1, Some(150)),
             FileChangeAction::Nothing
         );
         assert_eq!(
-            file_change_action(true, false, false, Some(c), 1, Some(150)),
+            file_change_action(true, false, false, Some(&c), 1, Some(150)),
             FileChangeAction::Nothing
         );
     }
@@ -976,19 +993,19 @@ mod tests {
     fn with_live_search_off_results_stay_and_are_marked_out_of_date() {
         let c = cursor(1, 100, false);
         assert_eq!(
-            file_change_action(false, true, false, Some(c), 1, Some(100)),
+            file_change_action(false, true, false, Some(&c), 1, Some(100)),
             FileChangeAction::Nothing
         );
         assert_eq!(
-            file_change_action(false, true, false, Some(c), 1, Some(150)),
+            file_change_action(false, true, false, Some(&c), 1, Some(150)),
             FileChangeAction::MarkOutOfDate
         );
         assert_eq!(
-            file_change_action(false, true, false, Some(c), 2, Some(10)),
+            file_change_action(false, true, false, Some(&c), 2, Some(10)),
             FileChangeAction::MarkOutOfDate
         );
         assert_eq!(
-            file_change_action(false, true, true, Some(c), 1, Some(150)),
+            file_change_action(false, true, true, Some(&c), 1, Some(150)),
             FileChangeAction::Nothing
         );
     }
@@ -1000,12 +1017,12 @@ mod tests {
             for live in [false, true] {
                 assert_eq!(follow_target(follow, 120).is_some(), follow);
                 let expected = if live {
-                    FileChangeAction::Extend(c)
+                    FileChangeAction::Extend
                 } else {
                     FileChangeAction::MarkOutOfDate
                 };
                 assert_eq!(
-                    file_change_action(live, true, false, Some(c), 1, Some(150)),
+                    file_change_action(live, true, false, Some(&c), 1, Some(150)),
                     expected,
                     "follow={follow}"
                 );

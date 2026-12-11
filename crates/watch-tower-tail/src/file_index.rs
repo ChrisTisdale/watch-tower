@@ -35,7 +35,7 @@ const FINGERPRINT_BYTES: usize = 4096;
 #[cfg(unix)]
 type FileIdentity = (u64, u64);
 #[cfg(not(unix))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FileIdentity;
 
 #[cfg(unix)]
@@ -219,7 +219,7 @@ pub struct PageLoad {
     stamp: PageStamp,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PageStamp {
     generation: u64,
     scans: u64,
@@ -260,7 +260,7 @@ impl PageRequest {
         }
         Ok(PageLoad {
             pages,
-            stamp: self.stamp,
+            stamp: self.stamp.clone(),
         })
     }
 }

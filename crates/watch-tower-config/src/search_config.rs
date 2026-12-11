@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 /// How a new tab's search starts, the `[search]` table of the configuration
 /// file.
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Hash)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
 #[serde(default)]
 pub struct SearchConfig {
     /// Whether lines added to the file are searched as they arrive. Separate

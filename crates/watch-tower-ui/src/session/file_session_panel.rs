@@ -49,7 +49,7 @@ use watch_tower_localization::translate;
 pub struct SearchPaneResized(pub Pixels);
 
 /// What is known about the open file, for the status bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileFacts {
     /// Its size in bytes, when known.
     pub size: Option<u64>,
@@ -152,7 +152,7 @@ impl FileSessionPanel {
     }
 
     #[must_use]
-    pub fn search_mode(&self, cx: &App) -> Option<MatchOptions> {
+    pub fn search_mode<'a>(&self, cx: &'a App) -> Option<&'a MatchOptions> {
         let pane = self.search_pane.read(cx);
         pane.has_query(cx).then(|| pane.options())
     }

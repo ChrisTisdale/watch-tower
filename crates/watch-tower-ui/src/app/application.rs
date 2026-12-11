@@ -54,7 +54,7 @@ use watch_tower_localization::{isolate, translate};
 /// geometry is saved, so a drag writes the session file once, not every frame.
 const SAVE_BOUNDS_DEBOUNCE: Duration = Duration::from_millis(500);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct PendingGeometry {
     geometry: WindowGeometry,
     fallback: WindowGeometry,
@@ -300,7 +300,7 @@ impl WatchTower {
         let Some(PendingGeometry { geometry, fallback }) = self.pending_geometry.take() else {
             return;
         };
-        self.session_state.window = Some(geometry.remembered(self.session_state.window, fallback));
+        self.session_state.window = Some(geometry.remembered(self.session_state.window.take(), fallback));
         self.session_state.save();
     }
 

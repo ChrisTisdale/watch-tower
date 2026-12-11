@@ -22,7 +22,7 @@ use std::marker::PhantomData;
 use std::str::FromStr;
 
 /// A Serde visitor for a value written either as a name or as a number.
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Clone)]
 pub struct StringOrI64Visitor<T: TryFrom<i64> + FromStr>
 where
     <T as FromStr>::Err: Display,

@@ -103,8 +103,8 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn search(cx: &App) -> SearchConfig {
-        cx.global::<Self>().config.config().search
+    pub fn search(cx: &App) -> &SearchConfig {
+        &cx.global::<Self>().config.config().search
     }
 
     #[must_use]
@@ -113,13 +113,13 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn level_colors(cx: &App) -> LevelColors {
-        cx.global::<Self>().level_colors
+    pub fn level_colors(cx: &App) -> &LevelColors {
+        &cx.global::<Self>().level_colors
     }
 
     #[must_use]
     pub fn highlight_palette(cx: &App) -> HighlightPalette {
-        HighlightPalette::new(cx.theme(), Self::level_colors(cx))
+        HighlightPalette::new(cx.theme(), Self::level_colors(cx).clone())
     }
 
     #[must_use]
@@ -160,7 +160,7 @@ impl AppState {
             info!(?locale, "Applying locale settings");
             watch_tower_localization::configure(
                 locale.locale.as_deref(),
-                locale.number_format(),
+                &locale.number_format(),
                 locale.group_line_numbers,
             );
         }

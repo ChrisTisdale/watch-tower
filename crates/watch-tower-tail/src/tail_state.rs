@@ -46,7 +46,7 @@ enum ScanState {
 }
 
 /// What finishing a scan means for the caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct ScanFinish {
     /// What is shown changed: lines, the error, or the end of indexing.

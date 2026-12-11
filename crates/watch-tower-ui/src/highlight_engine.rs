@@ -142,7 +142,7 @@ fn gamma(c: f32) -> f32 {
 }
 
 /// A color in the OKLCH space.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Oklch {
     pub lightness: f32,
     pub chroma: f32,
@@ -166,7 +166,7 @@ pub fn to_oklch(color: Hsla) -> Oklch {
     }
 }
 
-fn from_oklch(color: Oklch) -> Option<Rgba> {
+fn from_oklch(color: &Oklch) -> Option<Rgba> {
     let lab = [
         color.lightness,
         color.chroma * color.hue.cos(),
@@ -185,7 +185,7 @@ fn from_oklch(color: Oklch) -> Option<Rgba> {
 
 fn oklch_in_gamut(mut color: Oklch) -> Hsla {
     loop {
-        if let Some(rgb) = from_oklch(color) {
+        if let Some(rgb) = from_oklch(&color) {
             return rgb.into();
         }
         if color.chroma < MIN_CHROMA {
@@ -263,7 +263,7 @@ impl PatternError {
     }
 }
 
-fn build_rule_matcher(options: MatchOptions, pattern: &str) -> Result<RegexMatcher, PatternError> {
+fn build_rule_matcher(options: &MatchOptions, pattern: &str) -> Result<RegexMatcher, PatternError> {
     build_matcher(options, pattern).map_err(|err| PatternError {
         message: match err {
             SearchError::InvalidPattern { message, .. } => message,
@@ -304,7 +304,7 @@ impl CompiledHighlightRule {
             "Compiling highlight rule"
         );
         let matcher = if config.enabled && !config.pattern.is_empty() {
-            Some(build_rule_matcher(config.match_options, &config.pattern)?)
+            Some(build_rule_matcher(&config.match_options, &config.pattern)?)
         } else {
             None
         };
@@ -630,7 +630,7 @@ mod tests {
     #[rstest]
     fn oklch_round_trips(#[values("#FF0000", "#DF8E1D", "#1E66F5", "#808080")] raw: &str) {
         let color = hex(raw);
-        let back: Rgba = from_oklch(to_oklch(color)).unwrap();
+        let back: Rgba = from_oklch(&to_oklch(color)).unwrap();
         let original = color.to_rgb();
         assert!((back.r - original.r).abs() < 0.01, "{raw}");
         assert!((back.g - original.g).abs() < 0.01, "{raw}");

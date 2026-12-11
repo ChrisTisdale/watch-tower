@@ -51,7 +51,7 @@ impl MenuName {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct MenuSlot {
     pub menu: MenuName,
     pub order: u8,

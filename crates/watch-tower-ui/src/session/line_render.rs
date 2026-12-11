@@ -35,7 +35,7 @@ pub fn shown_text(text: &str, truncated: bool) -> Cow<'_, str> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnsiPalette {
     colors: [Hsla; 16],
 }
@@ -66,7 +66,7 @@ impl AnsiPalette {
     }
 
     #[must_use]
-    pub fn resolve(&self, color: AnsiColor) -> Hsla {
+    pub fn resolve(&self, color: &AnsiColor) -> Hsla {
         let rgb = |r: u8, g: u8, b: u8| -> Hsla {
             Rgba {
                 r: f32::from(r) / 255.0,
@@ -76,7 +76,7 @@ impl AnsiPalette {
             }
             .into()
         };
-        match color {
+        match *color {
             AnsiColor::Indexed(ix @ 0..=15) => self.colors[usize::from(ix)],
             AnsiColor::Indexed(ix @ 16..=231) => {
                 let level = |n: u8| if n == 0 { 0 } else { 55 + n * 40 };
@@ -92,14 +92,14 @@ impl AnsiPalette {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenColors {
     pub color: Option<Hsla>,
     pub background: Option<Hsla>,
     pub bold: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RunColors {
     pub row_background: Hsla,
     pub token: Option<TokenColors>,
@@ -127,13 +127,13 @@ fn apply_layer(
 ) {
     match layer {
         Layer::Ansi(ix) => {
-            let ansi = line.ansi[ix].1;
-            if let Some(bg) = ansi.background {
+            let ansi = &line.ansi[ix].1;
+            if let Some(bg) = &ansi.background {
                 let bg = ansi_palette.resolve(bg);
                 *background = background.blend(bg);
                 style.background_color = Some(bg);
             }
-            if let Some(fg) = ansi.foreground {
+            if let Some(fg) = &ansi.foreground {
                 style.color = Some(ansi_palette.resolve(fg));
             }
             if ansi.bold {
@@ -148,7 +148,7 @@ fn apply_layer(
             }
         }
         Layer::Token => {
-            if let Some(token) = colors.token {
+            if let Some(token) = &colors.token {
                 if let Some(color) = token.color {
                     style.color = Some(color);
                 }
@@ -270,7 +270,7 @@ mod tests {
     use watch_tower_text::{LineOptions, prepare_line};
 
     fn render(raw: &str) -> PreparedLine {
-        prepare_line(raw, LineOptions::default())
+        prepare_line(raw, &LineOptions::default())
     }
 
     #[test]
@@ -278,9 +278,9 @@ mod tests {
         let palette = AnsiPalette {
             colors: [Hsla::default(); 16],
         };
-        let red: Rgba = palette.resolve(AnsiColor::Indexed(196)).into();
+        let red: Rgba = palette.resolve(&AnsiColor::Indexed(196)).into();
         assert!((red.r - 1.0).abs() < 0.01 && red.g < 0.01 && red.b < 0.01);
-        let gray: Rgba = palette.resolve(AnsiColor::Indexed(244)).into();
+        let gray: Rgba = palette.resolve(&AnsiColor::Indexed(244)).into();
         assert!((gray.r - 128.0 / 255.0).abs() < 0.01);
     }
 
@@ -288,7 +288,7 @@ mod tests {
     fn highlights_are_sorted_and_do_not_overlap() {
         let line = prepare_line(
             "\x1b[32mok\x1b[0m\tERROR \x1b[1;31mfound\x1b[0m",
-            LineOptions {
+            &LineOptions {
                 show_whitespace: true,
                 ..LineOptions::default()
             },
@@ -318,7 +318,7 @@ mod tests {
     fn rule_tokens_layer_between_ansi_and_whitespace() {
         let line = prepare_line(
             "\x1b[32mok\x1b[0m ERROR\tfound ERROR",
-            LineOptions {
+            &LineOptions {
                 show_whitespace: true,
                 ..LineOptions::default()
             },

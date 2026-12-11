@@ -45,7 +45,7 @@ struct VersionedState<'a> {
     state: &'a SessionState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowGeometry {
     pub x: f32,
     pub y: f32,
@@ -267,15 +267,15 @@ mod tests {
         let zoomed = geometry(0.0, 2056.0, true);
         let fallback = geometry(100.0, 900.0, false);
         assert_eq!(
-            zoomed.remembered(Some(windowed), fallback),
+            zoomed.clone().remembered(Some(windowed), fallback.clone()),
             geometry(10.0, 1200.0, true)
         );
         assert_eq!(
-            zoomed.remembered(None, fallback),
+            zoomed.clone().remembered(None, fallback.clone()),
             geometry(100.0, 900.0, true)
         );
         let moved = geometry(30.0, 1000.0, false);
-        assert_eq!(moved.remembered(Some(zoomed), fallback), moved);
+        assert_eq!(moved.clone().remembered(Some(zoomed), fallback), moved);
     }
 
     #[test]

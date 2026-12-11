@@ -94,7 +94,7 @@ impl ShortcutsConfig {
 }
 
 /// One shortcut's stored accelerators, from [`ShortcutsConfig::iter`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShortcutOverride<'a> {
     /// The shortcut's id.
     pub id: &'a str,

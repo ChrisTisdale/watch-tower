@@ -57,7 +57,7 @@ impl SettingsView {
         switch_row(
             cx,
             "switch-follow-tail",
-            FOLLOW_TAIL,
+            &FOLLOW_TAIL,
             AppState::log_view(cx).follow_tail,
             |checked, cx| {
                 debug!(
@@ -75,7 +75,7 @@ impl SettingsView {
         switch_row(
             cx,
             "switch-live-search",
-            LIVE_SEARCH,
+            &LIVE_SEARCH,
             AppState::search(cx).live,
             |checked, cx| {
                 debug!(live = checked, "Updating default live search setting");
@@ -88,7 +88,7 @@ impl SettingsView {
         switch_row(
             cx,
             "switch-regex-search",
-            REGEX_DEFAULT,
+            &REGEX_DEFAULT,
             AppState::search(cx).regex,
             |checked, cx| {
                 debug!(regex = checked, "Updating default regex search setting");

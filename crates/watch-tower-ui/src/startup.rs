@@ -98,7 +98,7 @@ pub fn run(app_config: AppConfig, files: Vec<PathBuf>) {
     let locale = &app_config.config().locale;
     localization::configure(
         locale.locale.as_deref(),
-        locale.number_format(),
+        &locale.number_format(),
         locale.group_line_numbers,
     );
     gpui_kit::application()

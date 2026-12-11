@@ -24,7 +24,7 @@ use std::io;
 use std::path::Path;
 
 /// The error inside the [`io::Error`] for a path that is not a regular file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Snafu)]
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
 #[snafu(display("not a regular file"))]
 pub struct NotRegularFile;
 
