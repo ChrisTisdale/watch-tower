@@ -21,7 +21,7 @@ use crate::commands::actions::register_global_actions;
 use crate::commands::recorder::ShortcutRecorder;
 use crate::commands::shortcuts;
 use crate::state::AppState;
-use crate::style::{TRAFFIC_LIGHT_POSITION, WINDOW_MIN_SIZE, default_window_bounds};
+use crate::style::{TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_POSITION, WINDOW_MIN_SIZE, default_window_bounds};
 use crate::theme;
 use crate::{natural_sort, session_state};
 use gpui_kit::{App, AppContext, QuitMode, TitlebarOptions, WindowBounds, WindowOptions};
@@ -54,17 +54,17 @@ fn on_run(config: AppConfig, mut files: Vec<PathBuf>, cx: &mut App) {
         Some(g) => WindowBounds::Windowed(g.bounds()),
         None => WindowBounds::Windowed(default_window_bounds(None, cx)),
     };
-    // The tab strip is the title bar: the window draws it, and moves itself
-    // from its empty space.
+    // On macOS the tab strip is the title bar: the window draws it, and moves
+    // itself from its empty space. Elsewhere the system draws the title bar.
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
         window_min_size: Some(WINDOW_MIN_SIZE),
         titlebar: Some(TitlebarOptions {
             title: Some(translate!("app-title").into()),
-            appears_transparent: true,
-            traffic_light_position: Some(TRAFFIC_LIGHT_POSITION),
+            appears_transparent: TAB_STRIP_IS_TITLE_BAR,
+            traffic_light_position: TAB_STRIP_IS_TITLE_BAR.then_some(TRAFFIC_LIGHT_POSITION),
         }),
-        app_owns_titlebar_drag: true,
+        app_owns_titlebar_drag: TAB_STRIP_IS_TITLE_BAR,
         app_id: Some(app_icon::APP_ID.to_owned()),
         icon: app_icon::window_icon(),
         ..Default::default()

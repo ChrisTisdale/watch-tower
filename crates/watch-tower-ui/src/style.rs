@@ -40,6 +40,10 @@ pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1200.0), px(800.0));
 pub fn default_window_bounds(display: Option<DisplayId>, cx: &App) -> Bounds<Pixels> {
     Bounds::centered(display, DEFAULT_WINDOW_SIZE, cx)
 }
+/// Whether the tab strip stands in for the system title bar. Only macOS hides
+/// it: it keeps drawing the window buttons over the strip. Windows and Linux
+/// would leave the window with no buttons and nothing to move it by.
+pub const TAB_STRIP_IS_TITLE_BAR: bool = cfg!(target_os = "macos");
 /// Where the macOS window buttons sit, from the window's top-left corner.
 /// `TRAFFIC_LIGHT_INSET` must leave room for them, so change the two together.
 pub const TRAFFIC_LIGHT_POSITION: Point<Pixels> = point(px(12.0), px(11.0));

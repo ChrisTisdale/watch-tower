@@ -28,7 +28,9 @@ use crate::session::file_session_panel::{FileSessionPanel, SearchPaneResized, se
 use crate::session::tab_bar::{WatchTowerSkin, window_drag_region};
 use crate::session_state::{RecentFile, SessionState, WindowGeometry};
 use crate::state::AppState;
-use crate::style::{CONFIG_NOTIFICATION_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, default_window_bounds};
+use crate::style::{
+    CONFIG_NOTIFICATION_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_STRIP_IS_TITLE_BAR, default_window_bounds,
+};
 use crate::theme;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -594,16 +596,19 @@ impl WatchTower {
         let theme = cx.theme();
         v_flex()
             .size_full()
-            .child(window_drag_region(
-                div()
-                    .id("empty-title-bar")
-                    .w_full()
-                    .h(TAB_BAR_HEIGHT)
-                    .flex_shrink_0()
-                    .bg(theme.title_bar)
-                    .border_b_1()
-                    .border_color(theme.title_bar_border),
-            ))
+            // With no tabs, this bar stands in for the hidden title bar.
+            .when(TAB_STRIP_IS_TITLE_BAR, |content| {
+                content.child(window_drag_region(
+                    div()
+                        .id("empty-title-bar")
+                        .w_full()
+                        .h(TAB_BAR_HEIGHT)
+                        .flex_shrink_0()
+                        .bg(theme.title_bar)
+                        .border_b_1()
+                        .border_color(theme.title_bar_border),
+                ))
+            })
             .child(
                 div()
                     .flex_1()

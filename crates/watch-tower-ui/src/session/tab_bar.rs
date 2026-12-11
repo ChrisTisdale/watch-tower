@@ -21,7 +21,7 @@ use crate::controls::middle_ellipsis;
 use crate::controls::{display_file_name, display_path};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::session::file_session_panel::FileSessionPanel;
-use crate::style::{TAB_BAR_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TRAFFIC_LIGHT_INSET};
+use crate::style::{TAB_BAR_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_INSET};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{
     AnyDrag, BasePanelView, DockAreaRenderer, DockContext, DockPlacement, DockSkin, DragPanel, DropIndicator, NodeId,
@@ -86,8 +86,14 @@ thread_local! {
     static DRAG_PRESSED: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Makes `element` move the window when dragged, and zoom it when double
+/// clicked, where the tab strip is the title bar. Elsewhere the system title
+/// bar does that, and `element` is returned as it is.
 #[must_use]
 pub fn window_drag_region(element: Stateful<Div>) -> Stateful<Div> {
+    if !TAB_STRIP_IS_TITLE_BAR {
+        return element;
+    }
     element
         .on_double_click(|_, window, _| window.titlebar_double_click())
         .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -653,12 +659,13 @@ impl TabGroupRenderer for SessionTabs {
         let theme = cx.theme().clone();
         let bar = theme.title_bar;
 
-        // Leave room for the window buttons when this group's bar is at the
-        // window's top-left corner (or hasn't been laid out yet).
-        let inset = state
-            .bounds
-            .get()
-            .is_none_or(|b| b.origin.x < TRAFFIC_LIGHT_INSET && b.origin.y < TOP_EDGE_TOLERANCE);
+        // Leave room for the macOS window buttons when this group's bar is at
+        // the window's top-left corner (or hasn't been laid out yet).
+        let inset = TAB_STRIP_IS_TITLE_BAR
+            && state
+                .bounds
+                .get()
+                .is_none_or(|b| b.origin.x < TRAFFIC_LIGHT_INSET && b.origin.y < TOP_EDGE_TOLERANCE);
         let active_ix = group.active_ix();
         if state.shown_ix.replace(Some(active_ix)) != Some(active_ix) {
             state.scroll.scroll_to_item(active_ix);
