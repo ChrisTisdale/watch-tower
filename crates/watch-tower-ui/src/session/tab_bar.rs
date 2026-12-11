@@ -22,6 +22,7 @@ use crate::controls::{display_file_name, display_path};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::session::file_session_panel::FileSessionPanel;
 use crate::style::{TAB_BAR_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_INSET};
+use crate::window_frame::{CornerButtons, window_drag_region};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{
     AnyDrag, BasePanelView, DockAreaRenderer, DockContext, DockPlacement, DockSkin, DragPanel, DropIndicator, NodeId,
@@ -30,11 +31,11 @@ use gpui_kit::component::dock::{
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, IconName, InteractiveElementExt as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex, window_corner_radii};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyView, App, Axis, Bounds, Context, Div, Entity, Hsla, IntoElement, MouseButton, MouseMoveEvent,
-    Pixels, Render, ScrollHandle, SharedString, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, px,
+    AnyElement, AnyView, App, Axis, Bounds, Context, Div, Entity, Hsla, IntoElement, Pixels, Render, ScrollHandle,
+    SharedString, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, px,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -77,36 +78,6 @@ pub fn tab_labels(paths: &[PathBuf]) -> Vec<TabLabel> {
             }
         })
         .collect()
-}
-
-thread_local! {
-    /// Whether the left button went down on a drag region and the window
-    /// hasn't started moving yet. It lives outside the element because a
-    /// press re-renders the window, and the rebuilt element must still see it.
-    static DRAG_PRESSED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Makes `element` move the window when dragged, and zoom it when double
-/// clicked, where the tab strip is the title bar. Elsewhere the system title
-/// bar does that, and `element` is returned as it is.
-#[must_use]
-pub fn window_drag_region(element: Stateful<Div>) -> Stateful<Div> {
-    if !TAB_STRIP_IS_TITLE_BAR {
-        return element;
-    }
-    element
-        .on_double_click(|_, window, _| window.titlebar_double_click())
-        .on_mouse_down(MouseButton::Left, |_, window, _| {
-            DRAG_PRESSED.set(!window.default_prevented());
-        })
-        .on_mouse_up(MouseButton::Left, |_, _, _| DRAG_PRESSED.set(false))
-        .on_mouse_move(|event: &MouseMoveEvent, window, _| {
-            if event.pressed_button != Some(MouseButton::Left) {
-                DRAG_PRESSED.set(false);
-            } else if DRAG_PRESSED.replace(false) {
-                window.start_window_move();
-            }
-        })
 }
 
 pub struct WatchTowerSkin {
@@ -659,13 +630,19 @@ impl TabGroupRenderer for SessionTabs {
         let theme = cx.theme().clone();
         let bar = theme.title_bar;
 
+        let bounds = state.bounds.get();
         // Leave room for the macOS window buttons when this group's bar is at
         // the window's top-left corner (or hasn't been laid out yet).
         let inset = TAB_STRIP_IS_TITLE_BAR
-            && state
-                .bounds
-                .get()
-                .is_none_or(|b| b.origin.x < TRAFFIC_LIGHT_INSET && b.origin.y < TOP_EDGE_TOLERANCE);
+            && bounds.is_none_or(|b| b.origin.x < TRAFFIC_LIGHT_INSET && b.origin.y < TOP_EDGE_TOLERANCE);
+        // Where the application draws the title bar, the bars in the window's
+        // top corners carry the window buttons and round with the window.
+        let CornerButtons {
+            corners,
+            left,
+            right,
+        } = CornerButtons::of(bounds, window, cx);
+        let radii = window_corner_radii(window, cx);
         let active_ix = group.active_ix();
         if state.shown_ix.replace(Some(active_ix)) != Some(active_ix) {
             state.scroll.scroll_to_item(active_ix);
@@ -692,6 +669,8 @@ impl TabGroupRenderer for SessionTabs {
             .bg(bar)
             .border_b_1()
             .border_color(theme.title_bar_border)
+            .when(corners.left, |bar_el| bar_el.rounded_tl(radii.top_left))
+            .when(corners.right, |bar_el| bar_el.rounded_tr(radii.top_right))
             .child(
                 canvas(
                     move |bounds, _, _| bounds_state.bounds.set(Some(bounds)),
@@ -709,6 +688,7 @@ impl TabGroupRenderer for SessionTabs {
                         .flex_shrink_0(),
                 ))
             })
+            .children(left)
             .child(
                 div()
                     .relative()
@@ -749,6 +729,7 @@ impl TabGroupRenderer for SessionTabs {
                 }
             })
             .children(menu.map(|menu| div().px_1().flex_shrink_0().child(menu)))
+            .children(right)
             .into_any_element()
     }
 }

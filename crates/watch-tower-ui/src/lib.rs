@@ -40,5 +40,6 @@ mod style;
 mod theme;
 #[cfg(test)]
 mod translation_keys;
+mod window_frame;
 
 pub use startup::run;

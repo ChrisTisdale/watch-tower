@@ -25,20 +25,19 @@ use crate::commands::actions::{
 };
 use crate::controls::{display_file_name, display_path};
 use crate::session::file_session_panel::{FileSessionPanel, SearchPaneResized, search_pane_height};
-use crate::session::tab_bar::{WatchTowerSkin, window_drag_region};
+use crate::session::tab_bar::WatchTowerSkin;
 use crate::session_state::{RecentFile, SessionState, WindowGeometry};
 use crate::state::AppState;
-use crate::style::{
-    CONFIG_NOTIFICATION_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_STRIP_IS_TITLE_BAR, default_window_bounds,
-};
+use crate::style::{CONFIG_NOTIFICATION_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, default_window_bounds};
 use crate::theme;
+use crate::window_frame::{TitleBarSide, tab_strip_is_title_bar, window_buttons, window_drag_region};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{
     DockArea, DockEvent, DockPlacement, DockSkin, PaneRef, PaneTree, PanelId, PanelStyle, panel_handle,
 };
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme, Selectable as _, Sizable as _, ThemeMode, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Selectable as _, Sizable as _, ThemeMode, h_flex, v_flex, window_corner_radii};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle,
@@ -80,6 +79,7 @@ pub struct WatchTower {
     _bounds_subscription: Subscription,
     _release_subscription: Subscription,
     _quit_subscription: Subscription,
+    _button_layout_subscription: Subscription,
 }
 
 // The dock skin is a gpui-kit type without `Debug`.
@@ -209,6 +209,8 @@ impl WatchTower {
             this.save_pending_geometry();
             std::future::ready(())
         });
+        // The tab bars draw the window buttons in the order the desktop sets.
+        let button_layout_subscription = cx.observe_button_layout_changed(window, |_, window, _| window.refresh());
 
         let mut this = Self {
             dock_area,
@@ -228,6 +230,7 @@ impl WatchTower {
             _bounds_subscription: bounds_subscription,
             _release_subscription: release_subscription,
             _quit_subscription: quit_subscription,
+            _button_layout_subscription: button_layout_subscription,
         };
         this.check_recent_files(cx);
         this
@@ -596,18 +599,23 @@ impl WatchTower {
         let theme = cx.theme();
         v_flex()
             .size_full()
-            // With no tabs, this bar stands in for the hidden title bar.
-            .when(TAB_STRIP_IS_TITLE_BAR, |content| {
-                content.child(window_drag_region(
-                    div()
-                        .id("empty-title-bar")
+            // With no tabs, this bar stands in for the title bar.
+            .when(tab_strip_is_title_bar(window), |content| {
+                let radii = window_corner_radii(window, cx);
+                content.child(
+                    h_flex()
                         .w_full()
                         .h(TAB_BAR_HEIGHT)
                         .flex_shrink_0()
                         .bg(theme.title_bar)
                         .border_b_1()
-                        .border_color(theme.title_bar_border),
-                ))
+                        .border_color(theme.title_bar_border)
+                        .rounded_tl(radii.top_left)
+                        .rounded_tr(radii.top_right)
+                        .children(window_buttons(TitleBarSide::Left, window, cx))
+                        .child(window_drag_region(div().id("empty-title-bar").h_full().flex_1()))
+                        .children(window_buttons(TitleBarSide::Right, window, cx)),
+                )
             })
             .child(
                 div()
