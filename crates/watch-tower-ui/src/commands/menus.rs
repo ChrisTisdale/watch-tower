@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn menu_labels_are_translated() {
-        let catalog = include_str!("../../../../crates/watch-tower-localization/locales/en-US.ftl");
+        let catalog = include_str!("../../../../crates/watch-tower-localization/locales/en.ftl");
         let keys = MenuName::ALL.iter().map(|menu| menu.label_key()).chain(
             SHORTCUTS
                 .iter()

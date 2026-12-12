@@ -16,6 +16,9 @@
 
 -product-name = Watch Tower
 
+# The name of this catalog's language, in that language.
+language-name = English
+
 app-title = { -product-name }
 app-name = { -product-name }
 test-count = { $count } results
@@ -152,6 +155,20 @@ settings-number-format-description = Used for line and match counts. Example: { 
 settings-number-format-language = Match display language
 settings-number-format-system = System region ({ $region })
 settings-unknown = unknown
+# Languages and regions whose number format can be chosen.
+number-format-en-US = English (United States)
+number-format-en-GB = English (United Kingdom)
+number-format-en-IN = English (India)
+number-format-de-DE = German (Germany)
+number-format-de-CH = German (Switzerland)
+number-format-es-ES = Spanish (Spain)
+number-format-es-MX = Spanish (Mexico)
+number-format-fr-FR = French (France)
+number-format-fr-CH = French (Switzerland)
+number-format-it-IT = Italian (Italy)
+number-format-ja-JP = Japanese (Japan)
+number-format-pt-BR = Portuguese (Brazil)
+number-format-sv-SE = Swedish (Sweden)
 settings-group-line-numbers = Group digits in line numbers
 settings-group-line-numbers-description = Show 1,234,567 instead of 1234567 in the line number gutter.
 

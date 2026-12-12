@@ -776,7 +776,7 @@ mod tests {
 
     #[test]
     fn every_label_is_translated() {
-        let english = include_str!("../../../../crates/watch-tower-localization/locales/en-US.ftl");
+        let english = include_str!("../../../../crates/watch-tower-localization/locales/en.ftl");
         let defined = |key: &str| {
             english
                 .lines()
