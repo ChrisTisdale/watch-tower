@@ -23,16 +23,19 @@
 
 use crate::file_index::{PageLoad, PageRequest, ScanCursor, ScanDelta};
 use crate::{DisplayLine, LineCopy, PagedFileIndex, ReadProblem};
-use std::collections::HashSet;
-use std::fs::{File, Metadata};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::fs::Metadata;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 use tracing::{debug, trace, warn};
 
 const PREFETCH_PAGES: usize = 1;
+
+/// A read from a network share that has gone away can block for minutes, or for good.
+const STALLED_AFTER: Duration = Duration::from_secs(20);
 
 /// The most pages a scan reads back after it, the last ones it changed: more
 /// rows than a tall window shows, even when the last page has only one line.
@@ -41,12 +44,11 @@ const SCAN_TAIL_PAGES: usize = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScanState {
     Idle,
-    Running,
-    RunningWithRescan,
+    Running { since: Instant, rescan: bool },
 }
 
 /// What finishing a scan means for the caller.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[must_use]
 pub struct ScanFinish {
     /// What is shown changed: lines, the error, or the end of indexing.
@@ -57,11 +59,14 @@ pub struct ScanFinish {
 
 /// A scan to run off the UI thread with [`ScanJob::run`], made by
 /// [`TailState::begin_scan`].
+///
+/// No handle is kept between reads: on Windows a deleted file that is still
+/// open keeps its name, which stops it from being created again.
 #[derive(Debug)]
 pub struct ScanJob {
+    id: u64,
     cursor: ScanCursor,
     tail_pages: usize,
-    file: Arc<Mutex<Option<File>>>,
 }
 
 impl ScanJob {
@@ -72,16 +77,11 @@ impl ScanJob {
         let result = PagedFileIndex::scan(&self.cursor);
         let pages = result.as_ref().ok().and_then(|delta| {
             let request = delta.changed_pages(self.cursor.path(), self.tail_pages)?;
-            if delta.is_reset() {
-                // The shared handle may still be the replaced file's.
-                Some(request.read(&mut None))
-            } else {
-                let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-                Some(request.read(&mut file))
-            }
+            Some(request.read(&mut None))
         });
         let metadata = std::fs::metadata(self.cursor.path()).ok();
         ScanRun {
+            id: self.id,
             result,
             pages,
             metadata,
@@ -92,6 +92,7 @@ impl ScanJob {
 /// The outcome of a [`ScanJob`], for [`TailState::finish_scan`].
 #[derive(Debug)]
 pub struct ScanRun {
+    id: u64,
     result: io::Result<ScanDelta>,
     pages: Option<io::Result<PageLoad>>,
     metadata: Option<Metadata>,
@@ -102,7 +103,6 @@ pub struct ScanRun {
 pub struct PageJob {
     request: PageRequest,
     pages: HashSet<usize>,
-    file: Arc<Mutex<Option<File>>>,
 }
 
 impl PageJob {
@@ -112,13 +112,10 @@ impl PageJob {
         &self.pages
     }
 
-    /// Reads the pages through the shared file handle.
+    /// Opens the file, reads the pages and closes it again.
     #[must_use]
     pub fn read(self) -> PagesRead {
-        let result = {
-            let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-            self.request.read(&mut file)
-        };
+        let result = self.request.read(&mut None);
         PagesRead {
             pages: self.pages,
             result,
@@ -153,9 +150,9 @@ pub struct TailState {
     modified: Option<SystemTime>,
     is_tailing: bool,
     scan: ScanState,
+    scan_id: u64,
     indexing: bool,
-    loading_pages: HashSet<usize>,
-    page_file: Arc<Mutex<Option<File>>>,
+    loading_pages: HashMap<usize, Instant>,
 }
 
 impl TailState {
@@ -170,9 +167,9 @@ impl TailState {
             modified: None,
             is_tailing: true,
             scan: ScanState::Idle,
+            scan_id: 0,
             indexing: true,
-            loading_pages: HashSet::new(),
-            page_file: Arc::new(Mutex::new(None)),
+            loading_pages: HashMap::new(),
         }
     }
 
@@ -247,9 +244,16 @@ impl TailState {
         self.is_tailing = tailing;
     }
 
+    /// Whether a scan is running.
+    #[must_use]
+    pub const fn is_scanning(&self) -> bool {
+        matches!(self.scan, ScanState::Running { .. })
+    }
+
     /// Starts a scan for appended bytes, returning the job to run with
     /// [`ScanJob::run`]. While one is running it returns `None` and asks for
-    /// another scan once that one finishes.
+    /// another scan once that one finishes, unless the running one has
+    /// stalled: then it is given up, its result ignored, and a new one starts.
     ///
     /// When the last page is cached, someone has been looking at the end of
     /// the file, so the job also reads the last pages the scan changes. They
@@ -257,30 +261,49 @@ impl TailState {
     /// otherwise rows at the tail would draw empty until a page read after
     /// the scan arrives, every time the file grows.
     pub fn begin_scan(&mut self) -> Option<ScanJob> {
-        if self.scan != ScanState::Idle {
-            self.scan = ScanState::RunningWithRescan;
-            return None;
+        self.begin_scan_at(Instant::now())
+    }
+
+    fn begin_scan_at(&mut self, now: Instant) -> Option<ScanJob> {
+        if let ScanState::Running { since, rescan } = &mut self.scan {
+            if now.saturating_duration_since(*since) < STALLED_AFTER {
+                *rescan = true;
+                return None;
+            }
+            warn!(path = %self.path().display(), "A scan of the file has not finished; starting another");
         }
         trace!(path = %self.path().display(), "Checking disk for appended bytes");
-        self.scan = ScanState::Running;
+        self.scan_id += 1;
+        self.scan = ScanState::Running {
+            since: now,
+            rescan: false,
+        };
         let tail_shown = self
             .index
             .is_cached(self.index.page_count().saturating_sub(1));
         Some(ScanJob {
+            id: self.scan_id,
             cursor: self.index.scan_cursor(),
             tail_pages: if tail_shown { SCAN_TAIL_PAGES } else { 0 },
-            file: Arc::clone(&self.page_file),
         })
     }
 
     /// Applies the result of the scan [`Self::begin_scan`] started.
     pub fn finish_scan(&mut self, run: ScanRun) -> ScanFinish {
         let ScanRun {
+            id,
             result,
             pages,
             metadata,
         } = run;
-        let rescan = self.scan == ScanState::RunningWithRescan;
+        let ScanState::Running { rescan, .. } = self.scan else {
+            return ScanFinish::default();
+        };
+        if id != self.scan_id {
+            // It started from a cursor the index may since have moved past.
+            debug!(path = %self.path().display(), "A scan given up as stalled finished; ignoring it");
+            return ScanFinish::default();
+        }
         self.scan = ScanState::Idle;
         let was_indexing = std::mem::replace(&mut self.indexing, false);
         let generation = self.index.generation();
@@ -292,9 +315,14 @@ impl TailState {
                 self.index.apply_scan(delta) || had_error
             }
             Err(err) => {
-                warn!(path = %self.path().display(), error = %err, "Error scanning new bytes from disk");
                 let message = err.to_string();
                 let changed = self.last_error.as_ref() != Some(&message);
+                // A missing file is scanned every second.
+                if changed {
+                    warn!(path = %self.path().display(), error = %err, "Error scanning new bytes from disk");
+                } else {
+                    trace!(path = %self.path().display(), error = %err, "Still unable to scan the file");
+                }
                 self.last_error = Some(message);
                 self.last_problem = Some(ReadProblem::of(&err));
                 changed
@@ -302,9 +330,8 @@ impl TailState {
         };
 
         if self.index.generation() != generation {
-            // A read stuck on a network share may hold the old handle's lock,
-            // so replace the handle instead of waiting on it from the UI thread.
-            self.page_file = Arc::new(Mutex::new(None));
+            // Reads in flight are of the replaced file and will be dropped.
+            self.loading_pages.clear();
         }
         match pages {
             Some(Ok(load)) => {
@@ -329,6 +356,10 @@ impl TailState {
     /// and a job reading the missing pages and `PREFETCH_PAGES` on each
     /// side that are not already being read.
     pub fn display_lines(&mut self, range: Range<usize>) -> DisplayLines {
+        self.display_lines_at(range, Instant::now())
+    }
+
+    fn display_lines_at(&mut self, range: Range<usize>, now: Instant) -> DisplayLines {
         let mut cached = self.index.cached_range(range.clone());
         let first = PagedFileIndex::page_of(range.start).saturating_sub(PREFETCH_PAGES);
         let last = PagedFileIndex::page_of(range.end.saturating_sub(1)) + PREFETCH_PAGES;
@@ -339,7 +370,18 @@ impl TailState {
         let pages: HashSet<usize> = cached
             .missing_pages
             .into_iter()
-            .filter(|&page_ix| page_ix < page_count && self.loading_pages.insert(page_ix))
+            .filter(|&page_ix| page_ix < page_count)
+            .filter(|&page_ix| match self.loading_pages.entry(page_ix) {
+                Entry::Vacant(entry) => {
+                    entry.insert(now);
+                    true
+                }
+                Entry::Occupied(mut entry) if now.saturating_duration_since(*entry.get()) >= STALLED_AFTER => {
+                    entry.insert(now);
+                    true
+                }
+                Entry::Occupied(_) => false,
+            })
             .collect();
         if pages.is_empty() {
             return DisplayLines {
@@ -351,7 +393,6 @@ impl TailState {
         let job = PageJob {
             request: self.index.page_request(pages.iter().copied()),
             pages,
-            file: Arc::clone(&self.page_file),
         };
         DisplayLines {
             lines: cached.lines,
@@ -363,7 +404,7 @@ impl TailState {
     /// again; even stale pages are worth a redraw, which asks for them again.
     pub fn finish_page_load(&mut self, read: PagesRead) -> bool {
         self.loading_pages
-            .retain(|page_ix| !read.pages.contains(page_ix));
+            .retain(|page_ix, _| !read.pages.contains(page_ix));
         match read.result {
             Ok(load) => {
                 self.index.insert_pages(load);
@@ -381,14 +422,6 @@ impl TailState {
     #[must_use]
     pub fn line_copy(&self, ranges: impl IntoIterator<Item = Range<usize>>) -> LineCopy {
         self.index.line_copy(ranges)
-    }
-
-    /// Whether the file's size or modification time differs from the last scan.
-    #[must_use]
-    pub fn metadata_changed(&self, metadata: Option<&Metadata>) -> bool {
-        let len = metadata.map(Metadata::len);
-        let modified = metadata.and_then(|metadata| metadata.modified().ok());
-        len != self.file_len || modified != self.modified
     }
 }
 
@@ -567,25 +600,118 @@ mod tests {
     }
 
     #[test]
-    fn appends_change_the_metadata_and_add_lines() {
+    fn appends_update_the_size_and_add_lines() {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let path = tmp.path().join("app.log");
         std::fs::write(&path, "one\n").expect("write file");
         let mut state = TailState::new(path.clone());
         assert!(scan(&mut state).changed);
-        let metadata = std::fs::metadata(&path).ok();
-        assert!(!state.metadata_changed(metadata.as_ref()));
+        assert_eq!(state.file_len(), Some(4));
 
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .expect("open");
-        file.write_all(b"two\n").expect("append");
-        let metadata = std::fs::metadata(&path).ok();
-        assert!(state.metadata_changed(metadata.as_ref()));
+        append(&path, "two\n");
         assert!(scan(&mut state).changed);
+        assert_eq!(state.file_len(), Some(8));
         assert_eq!(lines(&mut state, 0..2), ["one", "two"]);
-        assert!(state.metadata_changed(None), "a missing file differs");
+    }
+
+    #[test]
+    fn a_deleted_file_created_again_is_read_from_the_start() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, numbered(0..100)).expect("write file");
+        let mut state = TailState::new(path.clone());
+        assert!(scan(&mut state).changed);
+        // On Windows a handle left open by the page reads would make the delete pending.
+        lines(&mut state, 50..100);
+
+        std::fs::remove_file(&path).expect("delete file");
+        assert!(scan(&mut state).changed);
+        assert_eq!(state.last_problem(), Some(ReadProblem::NotFound));
+
+        std::fs::write(&path, format!("again\n{}", numbered(0..200))).expect("create file again");
+        assert!(scan(&mut state).changed);
+        assert_eq!(state.last_problem(), None);
+        assert_eq!(state.len(), 201);
+        assert_eq!(lines(&mut state, 0..2), ["again", "line 0"]);
+        assert_eq!(lines(&mut state, 199..201), ["line 198", "line 199"]);
+    }
+
+    #[test]
+    fn a_file_replaced_by_a_longer_one_with_the_same_tail_is_read_again() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        let filler = "a\n".repeat(3000);
+        std::fs::write(&path, format!("old\n{filler}")).expect("write file");
+        let mut state = TailState::new(path.clone());
+        assert!(scan(&mut state).changed);
+
+        // Only the file's identity tells the two apart.
+        let replacement = tmp.path().join("app.log.new");
+        std::fs::write(&replacement, format!("new\n{filler}more\n")).expect("write replacement");
+        std::fs::rename(&replacement, &path).expect("replace file");
+        let generation = state.content_generation();
+        assert!(scan(&mut state).changed);
+        assert_ne!(state.content_generation(), generation);
+        assert_eq!(lines(&mut state, 0..1), ["new"]);
+        assert_eq!(state.len(), 3002);
+    }
+
+    #[test]
+    fn a_stalled_scan_is_given_up_and_its_result_ignored() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write file");
+        let mut state = TailState::new(path.clone());
+        let start = Instant::now();
+        let stalled = state.begin_scan_at(start).expect("first scan starts");
+        assert!(state.is_scanning());
+        assert!(
+            state.begin_scan_at(start + STALLED_AFTER / 2).is_none(),
+            "still running"
+        );
+
+        let retry = state
+            .begin_scan_at(start + STALLED_AFTER)
+            .expect("a stalled scan is given up");
+        assert!(state.finish_scan(retry.run()).changed);
+        assert_eq!(state.len(), 1);
+
+        append(&path, "two\n");
+        assert_eq!(state.finish_scan(stalled.run()), ScanFinish::default());
+        assert_eq!(state.len(), 1, "the late result is ignored");
+        assert!(!state.is_scanning());
+        assert!(scan(&mut state).changed);
+        assert_eq!(state.len(), 2);
+    }
+
+    #[test]
+    fn a_stalled_page_read_is_given_up() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write file");
+        let mut state = TailState::new(path);
+        assert!(scan(&mut state).changed);
+        let start = Instant::now();
+        let stalled = state
+            .display_lines_at(0..1, start)
+            .job
+            .expect("page 0 is read");
+        assert!(
+            state
+                .display_lines_at(0..1, start + STALLED_AFTER / 2)
+                .job
+                .is_none()
+        );
+        let retry = state
+            .display_lines_at(0..1, start + STALLED_AFTER)
+            .job
+            .expect("a stalled read is given up");
+        assert!(state.finish_page_load(retry.read()));
+        assert!(
+            state.finish_page_load(stalled.read()),
+            "a late read is still valid"
+        );
+        assert_eq!(lines(&mut state, 0..1), ["one"]);
     }
 
     #[test]

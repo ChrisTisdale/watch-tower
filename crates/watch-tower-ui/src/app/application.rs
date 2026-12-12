@@ -17,6 +17,7 @@
  */
 
 use crate::app::empty_state::EmptyStateView;
+use crate::app::menu_bar::MenuBar;
 use crate::app::status_bar::{render_status_bar, updated_label};
 use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
@@ -28,7 +29,9 @@ use crate::session::file_session_panel::{FileSessionPanel, SearchPaneResized, se
 use crate::session::tab_bar::WatchTowerSkin;
 use crate::session_state::{RecentFile, SessionState, WindowGeometry};
 use crate::state::AppState;
-use crate::style::{CONFIG_NOTIFICATION_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, default_window_bounds};
+use crate::style::{
+    CONFIG_NOTIFICATION_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, WINDOW_HAS_MENU_BAR, default_window_bounds,
+};
 use crate::theme;
 use crate::window_frame::{TitleBarSide, tab_strip_is_title_bar, window_buttons, window_drag_region};
 use gpui_kit::component::WindowExt as _;
@@ -63,6 +66,7 @@ struct PendingGeometry {
 
 pub struct WatchTower {
     dock_area: Entity<DockArea>,
+    menu_bar: Option<MenuBar>,
     _dock_skin: Option<Rc<DockSkin>>,
     focus_handle: FocusHandle,
     open_sessions: Vec<Entity<FileSessionPanel>>,
@@ -212,8 +216,11 @@ impl WatchTower {
         // The tab bars draw the window buttons in the order the desktop sets.
         let button_layout_subscription = cx.observe_button_layout_changed(window, |_, window, _| window.refresh());
 
+        let menu_bar = WINDOW_HAS_MENU_BAR.then(|| MenuBar::new(cx));
+
         let mut this = Self {
             dock_area,
+            menu_bar,
             _dock_skin: skin,
             focus_handle,
             open_sessions: Vec::new(),
@@ -424,6 +431,7 @@ impl WatchTower {
             self.dock_area.update(cx, |area, cx| {
                 area.select_panel(panel_id, window, cx);
             });
+            self.focus_tab(panel_id, window, cx);
             return;
         }
 
@@ -443,11 +451,12 @@ impl WatchTower {
         self.open_sessions.push(session.clone());
 
         debug!(path = %logged_path, total_open_tabs = self.open_sessions.len(), "Adding session panel to dock area");
+        let panel_id = PanelId::from(session.entity_id());
         let view = panel_handle(session);
         self.dock_area.update(cx, |area, cx| {
             area.add_panel_view(view, DockPlacement::Center, None, window, cx);
         });
-        self.refresh_active_panel(window, cx);
+        self.focus_tab(panel_id, window, cx);
         cx.notify();
     }
 
@@ -539,8 +548,23 @@ impl WatchTower {
         let panel = group.panels[ix];
         self.dock_area
             .update(cx, |area, cx| area.select_panel(panel, window, cx));
-        self.refresh_active_panel(window, cx);
+        self.focus_tab(panel, window, cx);
         cx.notify();
+    }
+
+    /// Moves the focus to a tab that was just shown, as clicking it does, and
+    /// makes it the active one. An open dialog keeps the focus.
+    fn focus_tab(&mut self, panel: PanelId, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self
+            .open_sessions
+            .iter()
+            .find(|session| PanelId::from(session.entity_id()) == panel);
+        if let Some(session) = session
+            && !window.has_active_dialog(cx)
+        {
+            session.focus_handle(cx).focus(window, cx);
+        }
+        self.refresh_active_panel(window, cx);
     }
 
     fn active_session(&self) -> Option<&Entity<FileSessionPanel>> {
@@ -664,6 +688,7 @@ impl Render for WatchTower {
                 cx.notify();
             }));
         Self::on_tab_actions(root, cx)
+            .children(self.menu_bar.as_ref().map(|bar| bar.render(window, cx)))
             .child(
                 div()
                     .flex_1()

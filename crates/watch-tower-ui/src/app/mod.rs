@@ -19,5 +19,7 @@
 pub mod about_dialog;
 pub mod application;
 pub mod empty_state;
+pub mod license_dialog;
+pub mod menu_bar;
 pub mod single_window;
 pub mod status_bar;

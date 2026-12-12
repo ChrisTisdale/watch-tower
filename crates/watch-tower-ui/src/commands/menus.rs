@@ -19,7 +19,8 @@
 use crate::commands::accelerator::ShortcutOs;
 use crate::commands::placement::{MenuName, MenuSlot};
 use crate::commands::registry::{SHORTCUTS, ShortcutDef};
-use gpui_kit::{App, Menu, MenuItem};
+use gpui_kit::component::GlobalState;
+use gpui_kit::{App, Global, Menu, MenuItem};
 use tracing::debug;
 use watch_tower_localization::translate;
 
@@ -64,13 +65,27 @@ fn menu_layout(os: ShortcutOs) -> Vec<MenuLayout> {
         .collect()
 }
 
-pub fn rebuild(cx: &App) {
+/// Bumped on every rebuild so window menu bars know to reload. A global of its
+/// own, because the one the menu bar reads changes on every mouse press.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MenuRevision(u64);
+
+impl Global for MenuRevision {}
+
+pub fn rebuild(cx: &mut App) {
     debug!("Setting the application menus");
-    let menus: Vec<Menu> = menu_layout(ShortcutOs::current())
+    // Only macOS shows these in a system menu bar. Elsewhere each window
+    // draws its own from the copy kept here.
+    GlobalState::global_mut(cx).set_app_menus(build().into_iter().map(Menu::owned).collect());
+    cx.set_menus(build());
+    cx.default_global::<MenuRevision>().0 += 1;
+}
+
+fn build() -> Vec<Menu> {
+    menu_layout(ShortcutOs::current())
         .into_iter()
         .map(|layout| Menu::new(translate!(layout.name.label_key())).items(items(&layout.entries)))
-        .collect();
-    cx.set_menus(menus);
+        .collect()
 }
 
 fn items(entries: &[MenuEntry]) -> Vec<MenuItem> {
@@ -200,7 +215,7 @@ mod tests {
 
     #[test]
     fn menu_labels_are_translated() {
-        let catalog = include_str!("../../../../crates/watch-tower-localization/locales/en-US.ftl");
+        let catalog = include_str!("../../../../crates/watch-tower-localization/locales/en.ftl");
         let keys = MenuName::ALL.iter().map(|menu| menu.label_key()).chain(
             SHORTCUTS
                 .iter()

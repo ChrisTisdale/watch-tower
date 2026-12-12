@@ -29,13 +29,15 @@ use watch_tower_tail::watcher::start_watcher;
 use watch_tower_tail::{DisplayLine, LineCopy, ReadProblem};
 
 const POLL_COALESCE_INTERVAL: Duration = Duration::from_millis(100);
-const METADATA_CHECK_TICKS: u32 = 10;
+/// Network shares send few change events or none, so the file is also scanned on this beat.
+const RECHECK_TICKS: u32 = 10;
 
 #[derive(Debug)]
 pub struct FileBufferModel {
     state: TailState,
     watcher: Option<RecommendedWatcher>,
     watcher_starting: bool,
+    watcher_failed: Arc<AtomicBool>,
     dirty: Arc<AtomicBool>,
     _poll_task: Option<Task<()>>,
 }
@@ -44,15 +46,12 @@ impl FileBufferModel {
     pub fn open(path: PathBuf, cx: &mut Context<Self>) -> Self {
         info!(path = %path.display(), "Opening file buffer model and starting live tail watcher");
         let dirty = Arc::new(AtomicBool::new(false));
-        let poll_task = Some(Self::start_coalesce_loop(
-            Arc::clone(&dirty),
-            path.clone(),
-            cx,
-        ));
+        let poll_task = Some(Self::start_coalesce_loop(Arc::clone(&dirty), cx));
         let mut model = Self {
             state: TailState::new(path),
             watcher: None,
             watcher_starting: false,
+            watcher_failed: Arc::new(AtomicBool::new(false)),
             dirty,
             _poll_task: poll_task,
         };
@@ -179,36 +178,26 @@ impl FileBufferModel {
         .detach();
     }
 
-    fn start_coalesce_loop(dirty: Arc<AtomicBool>, path: PathBuf, cx: &Context<Self>) -> Task<()> {
+    fn start_coalesce_loop(dirty: Arc<AtomicBool>, cx: &Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let mut tick = 0_u32;
             loop {
                 cx.background_executor().timer(POLL_COALESCE_INTERVAL).await;
-                tick = (tick + 1) % METADATA_CHECK_TICKS;
+                tick = (tick + 1) % RECHECK_TICKS;
                 let event = dirty.swap(false, Ordering::AcqRel);
-                let metadata = if tick == 0 {
-                    let path = path.clone();
-                    Some(
-                        cx.background_executor()
-                            .spawn(async move { std::fs::metadata(path).ok() })
-                            .await,
-                    )
-                } else {
-                    None
-                };
-                if !event && metadata.is_none() {
+                let recheck = tick == 0;
+                if !event && !recheck {
                     continue;
                 }
+                // Never wait on the disk here: a dead network share can block a read for minutes.
                 let ok = this
                     .update(cx, |model, cx| {
-                        if metadata.is_some() && model.watcher.is_none() {
-                            model.start_watcher(true, cx);
+                        if recheck {
+                            model.check_watcher(cx);
                         }
-                        let changed = metadata
-                            .as_ref()
-                            .is_some_and(|metadata| model.state.metadata_changed(metadata.as_ref()));
-                        if (event || changed) && model.state.is_tailing() {
-                            trace!(event, changed, "Rescanning file after a change");
+                        // Scan rather than compare size and time, which a network client may serve from its cache.
+                        if model.state.is_tailing() {
+                            trace!(event, "Rescanning file");
                             model.refresh_from_disk(cx);
                         }
                     })
@@ -220,6 +209,24 @@ impl FileBufferModel {
         })
     }
 
+    fn check_watcher(&mut self, cx: &Context<Self>) {
+        if self.watcher_starting {
+            return;
+        }
+        if self.watcher_failed.swap(false, Ordering::AcqRel)
+            && let Some(watcher) = self.watcher.take()
+        {
+            debug!(path = %self.path().display(), "Replacing a failed filesystem watcher");
+            // Stopping a watch on Windows can block on a network share.
+            cx.background_executor()
+                .spawn(async move { drop(watcher) })
+                .detach();
+        }
+        if self.watcher.is_none() {
+            self.start_watcher(true, cx);
+        }
+    }
+
     fn start_watcher(&mut self, retry: bool, cx: &Context<Self>) {
         if self.watcher_starting {
             return;
@@ -227,10 +234,11 @@ impl FileBufferModel {
         self.watcher_starting = true;
         let path = self.state.path().to_path_buf();
         let dirty = Arc::clone(&self.dirty);
+        let failed = Arc::clone(&self.watcher_failed);
         cx.spawn(async move |this, cx| {
             let watcher = cx
                 .background_executor()
-                .spawn(async move { start_watcher(&path, &dirty, retry) })
+                .spawn(async move { start_watcher(&path, &dirty, &failed, retry) })
                 .await;
             let updated = this.update(cx, |model, _| {
                 model.watcher_starting = false;
@@ -267,17 +275,16 @@ mod tests {
             (1, false)
         );
 
-        // The periodic size check finds the append even without a change event.
         append(&path, "two\n");
         cx.executor()
-            .advance_clock(POLL_COALESCE_INTERVAL * METADATA_CHECK_TICKS);
+            .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
         cx.run_until_parked();
         assert_eq!(model.read_with(cx, |model, _| model.len()), 2);
 
         model.update(cx, |model, cx| model.set_tailing(false, cx));
         append(&path, "three\n");
         cx.executor()
-            .advance_clock(POLL_COALESCE_INTERVAL * METADATA_CHECK_TICKS * 2);
+            .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS * 2);
         cx.run_until_parked();
         assert_eq!(model.read_with(cx, |model, _| model.len()), 2, "paused");
 
@@ -299,11 +306,80 @@ mod tests {
 
         std::fs::write(&path, "here\n").unwrap();
         cx.executor()
-            .advance_clock(POLL_COALESCE_INTERVAL * METADATA_CHECK_TICKS);
+            .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
         cx.run_until_parked();
         model.read_with(cx, |model, _| {
             assert_eq!(model.last_error(), None);
             assert_eq!(model.len(), 1);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_deleted_file_is_followed_again_once_it_is_created_again(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let model = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
+            model.display_lines(0..3, cx);
+        });
+        cx.run_until_parked();
+
+        std::fs::remove_file(&path).unwrap();
+        cx.executor()
+            .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
+        cx.run_until_parked();
+        assert_eq!(
+            model.read_with(cx, |model, _| model.last_problem()),
+            Some(ReadProblem::NotFound)
+        );
+
+        std::fs::write(&path, "alpha\nbeta\n").unwrap();
+        cx.executor()
+            .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
+        cx.run_until_parked();
+        append(&path, "gamma\n");
+        cx.executor()
+            .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
+            model.display_lines(0..3, cx);
+        });
+        cx.run_until_parked();
+        let lines = model.update(cx, |model, cx| model.display_lines(0..3, cx));
+        let text: Vec<_> = lines
+            .into_iter()
+            .map(|line| line.map(|line| line.text))
+            .collect();
+        assert_eq!(
+            text,
+            ["alpha", "beta", "gamma"].map(|text| Some(text.to_string()))
+        );
+        assert_eq!(
+            model.read_with(cx, |model, _| model.last_error().map(str::to_string)),
+            None
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_watcher_is_replaced(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").unwrap();
+        let model = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
+        cx.run_until_parked();
+        assert!(model.read_with(cx, |model, _| model.watcher.is_some()));
+
+        model.update(cx, |model, _| {
+            model.watcher_failed.store(true, Ordering::Release);
+        });
+        cx.executor()
+            .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
+        cx.run_until_parked();
+        model.read_with(cx, |model, _| {
+            assert!(model.watcher.is_some(), "a new watcher started");
+            assert!(!model.watcher_failed.load(Ordering::Acquire));
         });
     }
 }

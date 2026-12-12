@@ -21,6 +21,7 @@ mod choice;
 mod diagnostics;
 mod highlighting;
 mod language;
+mod menu_button;
 mod shortcuts;
 mod tailing;
 mod widgets;
@@ -36,8 +37,8 @@ use gpui_kit::component::setting::{Settings, SettingsState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, Context, Entity, IntoElement, Render, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    AnyWindowHandle, App, Bounds, Context, DisplayId, Entity, IntoElement, Pixels, Render, Size, TitlebarOptions,
+    Window, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
 };
 use shortcuts::ShortcutsEditor;
 use tracing::{debug, info, warn};
@@ -121,6 +122,44 @@ pub fn open_window(cx: &mut App) {
     SettingsView::open_window(cx);
 }
 
+const SETTINGS_WINDOW_SIZE: Size<Pixels> = size(px(850.0), px(580.0));
+
+/// macOS keeps centering the window on the screen.
+fn settings_window_bounds(
+    parent: Option<(Bounds<Pixels>, Option<DisplayId>)>,
+    cx: &App,
+) -> (Bounds<Pixels>, Option<DisplayId>) {
+    match parent {
+        Some((parent, display_id)) if !cfg!(target_os = "macos") => {
+            let visible = display_id
+                .and_then(|id| cx.find_display(id))
+                .map(|display| display.visible_bounds());
+            (
+                centered_over(parent, SETTINGS_WINDOW_SIZE, visible),
+                display_id,
+            )
+        }
+        _ => (Bounds::centered(None, SETTINGS_WINDOW_SIZE, cx), None),
+    }
+}
+
+fn centered_over(parent: Bounds<Pixels>, size: Size<Pixels>, visible: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    let Some(visible) = visible else {
+        return Bounds::centered_at(parent.center(), size);
+    };
+    let size = size.min(&visible.size);
+    let centered = Bounds::centered_at(parent.center(), size);
+    let x = centered
+        .origin
+        .x
+        .clamp(visible.origin.x, visible.right() - size.width);
+    let y = centered
+        .origin
+        .y
+        .clamp(visible.origin.y, visible.bottom() - size.height);
+    Bounds::new(point(x, y), size)
+}
+
 #[derive(Debug)]
 pub struct SettingsView {
     search: Entity<InputState>,
@@ -130,6 +169,13 @@ pub struct SettingsView {
 
 impl SettingsView {
     fn open_window(cx: &mut App) {
+        Self::open_window_over_active(cx, true);
+    }
+
+    /// Opens the window over the active one. That window may be busy
+    /// dispatching the action that asked for this, and can't be read until it
+    /// is done: `retry` lets the opening wait for it once.
+    fn open_window_over_active(cx: &mut App, retry: bool) {
         if crate::app::single_window::bring_to_front(cx.try_global::<SettingsWindowHandle>().map(|h| h.0), cx) {
             debug!("Settings window already open; activating it");
             return;
@@ -138,14 +184,35 @@ impl SettingsView {
             debug!("Settings window is still opening");
             return;
         }
+        let parent = match cx.active_window().map(|handle| {
+            handle.update(cx, |_, window, cx| {
+                (
+                    window.bounds(),
+                    window.display(cx).map(|display| display.id()),
+                )
+            })
+        }) {
+            Some(Ok(parent)) => Some(parent),
+            Some(Err(_)) if retry => {
+                cx.defer(|cx| Self::open_window_over_active(cx, false));
+                return;
+            }
+            Some(Err(_)) | None => None,
+        };
         info!("Opening the Settings window");
         ShortcutRecorder::stop(cx);
+        let (bounds, display_id) = settings_window_bounds(parent, cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(850.0), px(580.0)),
-                cx,
-            ))),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
+            // On Linux this makes it a child of the window it was opened from,
+            // which tells the desktop to place it over that window: Wayland
+            // gives the application no say in where its windows go.
+            kind: if cfg!(target_os = "linux") {
+                WindowKind::Floating
+            } else {
+                WindowKind::Normal
+            },
             window_min_size: Some(size(px(600.0), px(400.0))),
             titlebar: Some(TitlebarOptions {
                 title: Some(translate!("settings-title").into()),
@@ -253,8 +320,8 @@ impl Render for SettingsView {
     }
 }
 
-const SIDEBAR_WIDTH: gpui_kit::Pixels = px(200.0);
-const SIDEBAR_INSET: gpui_kit::Pixels = px(12.0);
+const SIDEBAR_WIDTH: Pixels = px(200.0);
+const SIDEBAR_INSET: Pixels = px(12.0);
 
 pub fn page_header_style() -> gpui_kit::StyleRefinement {
     div()
@@ -277,5 +344,36 @@ mod search_tests {
         assert!(fuzzy_matches("clr theme", &terms));
         assert!(fuzzy_matches("FOLLOW", &terms));
         assert!(!fuzzy_matches("xyz", &terms));
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::centered_over;
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn opens_centered_over_the_parent_window() {
+        let parent = Bounds::new(point(px(1000.0), px(200.0)), size(px(1200.0), px(800.0)));
+        let visible = Bounds::new(point(px(0.0), px(0.0)), size(px(3840.0), px(2160.0)));
+        let bounds = centered_over(parent, size(px(850.0), px(580.0)), Some(visible));
+        assert_eq!(bounds.center(), parent.center());
+        assert_eq!(bounds.size, size(px(850.0), px(580.0)));
+    }
+
+    #[test]
+    fn stays_on_the_display_when_the_parent_hangs_off_it() {
+        let parent = Bounds::new(point(px(-300.0), px(-100.0)), size(px(600.0), px(400.0)));
+        let visible = Bounds::new(point(px(0.0), px(30.0)), size(px(1920.0), px(1050.0)));
+        let bounds = centered_over(parent, size(px(850.0), px(580.0)), Some(visible));
+        assert_eq!(bounds.origin, point(px(0.0), px(30.0)));
+    }
+
+    #[test]
+    fn shrinks_to_fit_a_small_display() {
+        let parent = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(500.0)));
+        let visible = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(500.0)));
+        let bounds = centered_over(parent, size(px(850.0), px(580.0)), Some(visible));
+        assert_eq!(bounds, visible);
     }
 }

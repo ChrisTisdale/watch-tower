@@ -16,22 +16,26 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use super::menu_button::MenuButton;
 use super::widgets::{PREVIEW_SAMPLES, render_preview};
 use super::{SettingsView, page_header_style};
 use crate::controls::toggle_button;
 use crate::highlight_engine::{CompiledHighlightRule, PatternError};
+use crate::press_focus::focus_on_press;
 use crate::rule_color::{HighlightPalette, RuleColor, ThemeColorToken, parse_hex_hsla, parse_rule_color};
 use crate::state::{AppState, Changed};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, Entity, Hsla, IntoElement, SharedString, Window, div, px};
+use gpui_kit::{
+    Anchor, AnyElement, App, Div, Entity, Focusable as _, Hsla, IntoElement, SharedString, Window, div, px,
+};
 use std::sync::Arc;
 use tracing::info;
 use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions, next_highlight_rule_number};
@@ -263,7 +267,7 @@ impl HighlightRulesEditor {
         window.push_notification(
             Notification::new()
                 .message(message)
-                .placement(gpui_kit::Anchor::BottomRight)
+                .placement(Anchor::BottomRight)
                 .action(move |_, _, cx| {
                     let removed = removed.clone();
                     Button::new("undo-delete-rule")
@@ -496,13 +500,15 @@ impl HighlightRulesEditor {
     }
 
     fn render_rule_menu(ix: usize, id: String, total: usize) -> impl IntoElement {
-        Button::new(("rule-menu", ix))
-            .xsmall()
-            .ghost()
-            .icon(IconName::Ellipsis)
-            .accessibility_label(translate!("settings-rule-more"))
-            .tooltip(translate!("settings-rule-more"))
-            .dropdown_menu(move |menu, _, _| {
+        MenuButton::new(
+            Button::new(("rule-menu", ix))
+                .xsmall()
+                .ghost()
+                .icon(IconName::Ellipsis)
+                .accessibility_label(translate!("settings-rule-more"))
+                .tooltip(translate!("settings-rule-more")),
+            Anchor::TopLeft,
+            move |menu, _, _| {
                 let up_id = id.clone();
                 let down_id = id.clone();
                 let delete_id = id.clone();
@@ -522,7 +528,8 @@ impl HighlightRulesEditor {
                         .danger()
                         .on_click(move |_, window, cx| Self::delete_rule(&delete_id, window, cx)),
                 )
-            })
+            },
+        )
     }
 
     fn render_rule(
@@ -851,13 +858,15 @@ impl HighlightRulesEditor {
                     .gap_2()
                     .items_center()
                     .child(
-                        ColorPicker::new(&picker)
-                            .accessibility_label(if foreground {
-                                translate!("settings-rule-foreground")
-                            } else {
-                                translate!("settings-rule-background")
-                            })
-                            .small(),
+                        focus_on_press(picker.focus_handle(cx)).child(
+                            ColorPicker::new(&picker)
+                                .accessibility_label(if foreground {
+                                    translate!("settings-rule-foreground")
+                                } else {
+                                    translate!("settings-rule-background")
+                                })
+                                .small(),
+                        ),
                     )
                     .child(div().w(px(140.0)).child(Input::new(&input).small())),
             )

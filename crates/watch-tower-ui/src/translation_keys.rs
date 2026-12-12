@@ -118,14 +118,14 @@ fn translation_keys_match_the_catalogs() {
     let root = workspace_root();
     let sources = rust_sources(&root);
     let catalogs = catalogs(&root);
-    let english_ids = message_ids(catalogs.get("en-US").expect("the English catalog"));
+    let english_ids = message_ids(catalogs.get("en").expect("the English catalog"));
     assert!(
         !english_ids.is_empty(),
         "the English catalog has no messages"
     );
     let translated: Vec<(&String, Vec<&str>)> = catalogs
         .iter()
-        .filter(|(locale, _)| *locale != "en-US")
+        .filter(|(locale, _)| *locale != "en")
         .map(|(locale, source)| (locale, message_ids(source)))
         .collect();
 
@@ -169,6 +169,10 @@ fn translation_keys_match_the_catalogs() {
         .collect();
     assert_eq!(unused, Vec::<&str>::new(), "English messages no code uses");
     for (locale, ids) in &translated {
+        assert!(
+            ids.contains(&"language-name"),
+            "{locale} does not name its language"
+        );
         for id in ids {
             assert!(
                 english_ids.contains(id),

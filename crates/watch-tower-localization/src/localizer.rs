@@ -20,16 +20,35 @@ use fluent::{FluentArgs, FluentResource, FluentValue, concurrent::FluentBundle};
 use icu::decimal::input::Decimal;
 use icu::decimal::options::{DecimalFormatterOptions, GroupingStrategy};
 use icu::decimal::{DecimalFormatter, DecimalFormatterPreferences};
-use icu::locale::names::{
-    DisplayNamesPreferences, LanguageIdentifierDisplayName, LanguageIdentifierDisplayNameOptions,
-};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
 use tracing::warn;
 use unic_langid::LanguageIdentifier;
 
-const ENGLISH: &str = include_str!("../locales/en-US.ftl");
+const ENGLISH: &str = include_str!("../locales/en.ftl");
+
+/// The ID of the built-in English catalog, used for every English region
+/// without a catalog of its own.
+const ENGLISH_ID: &str = "en";
+
+const LANGUAGE_NAME: &str = "language-name";
+
+const NUMBER_FORMATS: &[(&str, &str)] = &[
+    ("en-US", "number-format-en-US"),
+    ("en-GB", "number-format-en-GB"),
+    ("en-IN", "number-format-en-IN"),
+    ("de-DE", "number-format-de-DE"),
+    ("de-CH", "number-format-de-CH"),
+    ("es-ES", "number-format-es-ES"),
+    ("es-MX", "number-format-es-MX"),
+    ("fr-FR", "number-format-fr-FR"),
+    ("fr-CH", "number-format-fr-CH"),
+    ("it-IT", "number-format-it-IT"),
+    ("ja-JP", "number-format-ja-JP"),
+    ("pt-BR", "number-format-pt-BR"),
+    ("sv-SE", "number-format-sv-SE"),
+];
 
 type Catalogs<'a> = &'a [(&'a str, &'a str)];
 
@@ -38,43 +57,53 @@ type Catalogs<'a> = &'a [(&'a str, &'a str)];
 pub struct LocaleChoice {
     /// The locale ID, such as `de-CH`.
     pub id: String,
-    /// The name to show for it, in its own language.
+    /// The name to show for it.
     pub label: String,
 }
 
-fn native_name(id: &str) -> String {
-    let Ok(language) = id.parse::<icu::locale::LanguageIdentifier>() else {
-        return id.to_owned();
-    };
-    LanguageIdentifierDisplayName::try_new_menu_heavy(
-        DisplayNamesPreferences::from(icu::locale::Locale::from(language.clone())),
-        language,
-        LanguageIdentifierDisplayNameOptions::default(),
-    )
-    .map_or_else(|_| id.to_owned(), |name| name.as_borrowed().to_string())
+fn language_name(bundle: &FluentBundle<FluentResource>, id: &str) -> String {
+    bundle
+        .get_message(LANGUAGE_NAME)
+        .and_then(|message| message.value())
+        .map_or_else(
+            || id.to_owned(),
+            |pattern| {
+                bundle
+                    .format_pattern(pattern, None, &mut Vec::new())
+                    .into_owned()
+            },
+        )
+}
+
+fn region_name(id: &str) -> String {
+    NUMBER_FORMATS
+        .iter()
+        .find(|(region, _)| *region == id)
+        .map_or_else(|| id.to_owned(), |(_, message)| translate(message, None))
 }
 
 fn available_locales_in(catalogs: Catalogs<'_>) -> Vec<LocaleChoice> {
-    let mut ids = vec!["en-US".to_owned()];
+    let mut choices = vec![LocaleChoice {
+        id: ENGLISH_ID.to_owned(),
+        label: english_text(LANGUAGE_NAME),
+    }];
     for &(id, source) in catalogs {
         let Ok(parsed) = id.parse::<LanguageIdentifier>() else {
             continue;
         };
-        if id == "en-US" || parsed != id {
+        if id == ENGLISH_ID || parsed != id {
             continue;
         }
-        if Localization::try_bundle(id, source.to_owned()).is_some() {
-            ids.push(id.to_owned());
+        if let Some(bundle) = Localization::try_bundle(id, source.to_owned()) {
+            choices.push(LocaleChoice {
+                id: id.to_owned(),
+                label: language_name(&bundle, id),
+            });
         }
     }
-    ids.sort();
-    ids.dedup();
-    ids.into_iter()
-        .map(|id| LocaleChoice {
-            label: native_name(&id),
-            id,
-        })
-        .collect()
+    choices.sort_by(|a, b| a.id.cmp(&b.id));
+    choices.dedup_by(|a, b| a.id == b.id);
+    choices
 }
 
 /// The display languages that can be chosen, with their native names,
@@ -97,9 +126,9 @@ impl Localization {
 
     fn english_only() -> Self {
         Self {
-            english: Self::bundle("en-US", ENGLISH),
+            english: Self::bundle(ENGLISH_ID, ENGLISH),
             selected: None,
-            language: "en-US".to_owned(),
+            language: ENGLISH_ID.to_owned(),
         }
     }
 
@@ -111,11 +140,9 @@ impl Localization {
             .and_then(|id| {
                 let full = id.to_string();
                 let language = id.language.to_string();
-                if full == "en-US" {
-                    return None;
-                }
                 [full.as_str(), language.as_str()]
                     .into_iter()
+                    .take_while(|candidate| *candidate != ENGLISH_ID)
                     .find_map(|candidate| {
                         let &(_, source) = catalogs.iter().find(|(id, _)| *id == candidate)?;
                         Self::try_bundle(candidate, source.to_owned()).or_else(|| {
@@ -130,9 +157,9 @@ impl Localization {
         let language = selected
             .as_ref()
             .and_then(|bundle| bundle.locales.first())
-            .map_or_else(|| "en-US".to_owned(), ToString::to_string);
+            .map_or_else(|| ENGLISH_ID.to_owned(), ToString::to_string);
         Self {
-            english: Self::bundle("en-US", ENGLISH),
+            english: Self::bundle(ENGLISH_ID, ENGLISH),
             selected,
             language,
         }
@@ -193,7 +220,7 @@ fn effective_locale<'a>(configured: Option<&'a str>, system: Option<&'a str>) ->
     configured
         .filter(|locale| !locale.trim().is_empty())
         .or_else(|| system.filter(|locale| !locale.trim().is_empty()))
-        .unwrap_or("en-US")
+        .unwrap_or(ENGLISH_ID)
 }
 
 fn normalize_locale(locale: &str) -> String {
@@ -341,33 +368,32 @@ pub fn configure(language: Option<&str>, number_format: &NumberFormat<'_>, group
 /// The native name of the language the interface is shown in.
 #[must_use]
 pub fn current_language_name() -> String {
-    native_name(
-        &LOCALIZATION
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .language,
-    )
+    let localization = LOCALIZATION.read().unwrap_or_else(PoisonError::into_inner);
+    let bundle = localization
+        .selected
+        .as_ref()
+        .unwrap_or(&localization.english);
+    language_name(bundle, &localization.language)
 }
 
-/// The system locale's native name, if the system reports one.
+/// The system locale, if the system reports one: its name in the display
+/// language when it is one of the regions offered for number formatting, and
+/// its ID otherwise.
 #[must_use]
 pub fn system_locale_name() -> Option<String> {
-    sys_locale::get_locale().map(|locale| native_name(&normalize_locale(&locale)))
+    sys_locale::get_locale().map(|locale| region_name(&normalize_locale(&locale)))
 }
 
-/// Regions offered for number formatting, with their native names.
+/// Regions offered for number formatting, named in the display language.
 #[must_use]
 pub fn number_format_locales() -> Vec<LocaleChoice> {
-    [
-        "en-US", "en-GB", "en-IN", "de-DE", "de-CH", "es-ES", "es-MX", "fr-FR", "fr-CH", "it-IT", "ja-JP", "pt-BR",
-        "sv-SE",
-    ]
-    .into_iter()
-    .map(|id| LocaleChoice {
-        label: native_name(id),
-        id: id.to_owned(),
-    })
-    .collect()
+    NUMBER_FORMATS
+        .iter()
+        .map(|&(id, message)| LocaleChoice {
+            id: id.to_owned(),
+            label: translate(message, None),
+        })
+        .collect()
 }
 
 /// The built-in English text of a message, whatever the display language.
@@ -395,7 +421,7 @@ mod tests {
 
     #[test]
     fn messages_name_the_product_through_one_term() {
-        let english = Localization::new("en-US");
+        let english = Localization::new("en");
         assert_eq!(english.translate("app-title", None), "Watch Tower");
         assert_eq!(english.translate("menu-quit-app", None), "Quit Watch Tower");
     }
@@ -408,21 +434,21 @@ mod tests {
                 .iter()
                 .map(|choice| choice.id.as_str())
                 .collect::<Vec<_>>(),
-            ["en-US"]
+            ["en"]
         );
-        assert_eq!(choices[0].label, "English (United States)");
+        assert_eq!(choices[0].label, "English");
         assert_eq!(english_text("app-title"), "Watch Tower");
-        assert_eq!(Localization::english_only().language, "en-US");
+        assert_eq!(Localization::english_only().language, "en");
     }
 
     #[test]
     fn discovers_only_loadable_catalogs_with_native_names() {
         let catalogs: Catalogs<'_> = &[
-            ("de", "menu-file = Datei"),
+            ("de", "language-name = Deutsch\nmenu-file = Datei"),
             ("fr", "broken = {"),
             ("de-DE", "menu-file = Regional"),
             ("IT", "menu-file = wrong"),
-            ("en-US", "menu-file = wrong"),
+            ("en", "menu-file = wrong"),
             ("abc123", "menu-file = wrong"),
         ];
         let choices = available_locales_in(catalogs);
@@ -431,30 +457,39 @@ mod tests {
                 .iter()
                 .map(|choice| choice.id.as_str())
                 .collect::<Vec<_>>(),
-            ["de", "de-DE", "en-US"]
+            ["de", "de-DE", "en"]
         );
         assert_eq!(choices[0].label, "Deutsch");
+        assert_eq!(choices[1].label, "de-DE", "a catalog without a name");
         let german = Localization::from_catalogs("de", catalogs);
         assert_eq!(german.translate("menu-file", None), "Datei");
         assert_eq!(german.language, "de");
-        assert_eq!(
-            Localization::from_catalogs("fr", catalogs).language,
-            "en-US"
-        );
-        assert_eq!(native_name("not a locale"), "not a locale");
-        assert_eq!(native_name("zz"), "zz");
+        assert_eq!(Localization::from_catalogs("fr", catalogs).language, "en");
+    }
+
+    #[rstest]
+    #[case("en", "en", "File")]
+    #[case("en-US", "en", "File")]
+    #[case("en_GB.UTF-8", "en", "File")]
+    #[case("en-AU", "en-AU", "Regional")]
+    fn english_regions_share_one_catalog(#[case] locale: &str, #[case] language: &str, #[case] file: &str) {
+        let catalogs: Catalogs<'_> = &[("en", "menu-file = wrong"), ("en-AU", "menu-file = Regional")];
+        let english = Localization::from_catalogs(locale, catalogs);
+        assert_eq!(english.language, language);
+        assert_eq!(english.translate("menu-file", None), file);
     }
 
     #[test]
     fn number_format_regions_have_names() {
         let regions = number_format_locales();
-        assert!(regions.iter().any(|region| region.id == "de-CH"));
-        assert!(regions.iter().all(|region| !region.label.is_empty()));
+        assert!(regions.iter().all(|region| region.label.ends_with(')')));
+        assert_eq!(region_name("de-CH"), "German (Switzerland)");
+        assert_eq!(region_name("nl-NL"), "nl-NL");
     }
 
     #[test]
     fn unsupported_locale_falls_back_to_english() {
-        let english = Localization::new("en-US");
+        let english = Localization::new("en");
         let unsupported = Localization::new("xx-XX");
         assert_eq!(
             unsupported.translate("app-title", None),
@@ -468,7 +503,7 @@ mod tests {
         let mut args = FluentArgs::new();
         args.set("count", "3");
         assert_eq!(
-            Localization::new("en-US").translate("test-count", Some(&args)),
+            Localization::new("en").translate("test-count", Some(&args)),
             "3 results"
         );
     }
@@ -488,7 +523,7 @@ mod tests {
     #[case(1, "1 match")]
     #[case(2, "2 matches")]
     fn selects_plurals(#[case] count: usize, #[case] expected: &str) {
-        let mut localization = Localization::new("en-US");
+        let mut localization = Localization::new("en");
         localization.selected = Some(Localization::bundle(
             "en-GB",
             "matches = { $count ->\n    [one] { $count } match\n   *[other] { $count } matches\n}",

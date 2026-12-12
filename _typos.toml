@@ -2,7 +2,7 @@
 [files]
 extend-exclude = [
     "crates/watch-tower-localization/locales/*.ftl",
-    "!crates/watch-tower-localization/locales/en-US.ftl",
+    "!crates/watch-tower-localization/locales/en.ftl",
     "themes/",
     "*.icns",
     "*.ico",

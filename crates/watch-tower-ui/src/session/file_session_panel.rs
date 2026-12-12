@@ -105,10 +105,17 @@ impl FileSessionPanel {
         let search_pane = cx.new(|cx| SearchPane::new(&buffer, log_view.downgrade(), window, cx));
         cx.observe(&log_view, |_, _, cx| cx.notify()).detach();
         cx.observe(&buffer, |_, _, cx| cx.notify()).detach();
+        // Showing a tab focuses the panel, but the keys that move through the
+        // file are the log view's.
+        let focus_handle = cx.focus_handle();
+        cx.on_focus(&focus_handle, window, |this, window, cx| {
+            this.log_view.focus_handle(cx).focus(window, cx);
+        })
+        .detach();
         Self {
             path,
             title,
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             buffer,
             log_view,
             split_state,
@@ -420,9 +427,43 @@ impl Render for FileSessionPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{has_unseen_lines, search_pane_height};
+    use super::{FileSessionPanel, has_unseen_lines, search_pane_height};
+    use crate::state::AppState;
     use crate::style::{SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT};
-    use gpui_kit::px;
+    use gpui_kit::{Focusable as _, TestAppContext, px};
+    use watch_tower_config::AppConfig;
+
+    #[gpui_kit::test]
+    fn focusing_the_tab_focuses_its_log(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\ntwo\n").expect("write the log");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(AppState::new(AppConfig::default()));
+        });
+        let (panel, cx) = cx.add_window_view(|window, cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
+        let (tab, log, search) = panel.read_with(cx, |panel, cx| {
+            (
+                panel.focus_handle(cx),
+                panel.log_view.focus_handle(cx),
+                panel.search_pane.clone(),
+            )
+        });
+
+        // Focus events only reach the active window.
+        cx.update(|window, _| window.activate_window());
+        cx.update(|window, cx| tab.focus(window, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| log.is_focused(window)));
+
+        search.update_in(cx, |search, window, cx| search.focus_input(window, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, cx| tab.contains_focused(window, cx) && !log.is_focused(window)),
+            "the search field keeps the focus"
+        );
+    }
 
     #[test]
     fn saved_search_pane_height_is_kept_within_its_range() {

@@ -20,6 +20,7 @@ use crate::commands::actions::CloseActiveTab;
 use crate::controls::middle_ellipsis;
 use crate::controls::{display_file_name, display_path};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
+use crate::press_focus::focus_on_press;
 use crate::session::file_session_panel::FileSessionPanel;
 use crate::style::{TAB_BAR_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_INSET};
 use crate::window_frame::{CornerButtons, window_drag_region};
@@ -548,7 +549,7 @@ impl SessionTabs {
         let open = finder.read(cx).open;
         let on_change = finder.clone();
         let content = finder.clone();
-        Popover::new("tab-list")
+        let menu = Popover::new("tab-list")
             .anchor(gpui_kit::Anchor::TopRight)
             .open(open)
             .on_open_change(move |open: &bool, window, cx| {
@@ -572,8 +573,15 @@ impl SessionTabs {
                     .accessibility_label(translate!("tab-list-tooltip"))
                     .tooltip(translate!("tab-list-tooltip")),
             )
-            .content(move |_, _, _| content.clone())
-            .into_any_element()
+            .content(move |_, _, _| content.clone());
+        // In a split, the focus may be in another group. Choosing the file
+        // this group already shows must not hand it back there.
+        match group.panels().get(group.active_ix()) {
+            Some(panel) => focus_on_press(panel.focus_handle(cx))
+                .child(menu)
+                .into_any_element(),
+            None => menu.into_any_element(),
+        }
     }
 }
 
