@@ -55,6 +55,8 @@ use watch_tower_tail::{MAX_COPY_BYTES, ReadProblem};
 const ESTIMATED_LINE_BYTES: u64 = 80;
 const FLASH_DURATION: Duration = Duration::from_millis(900);
 const FLASH_OPACITY: f32 = 0.35;
+/// Any lower and the rows behind compete with the label in dark themes.
+const RESUME_BUTTON_OPACITY: f32 = 0.75;
 
 pub const fn follow_target(follow: bool, line_count: usize) -> Option<usize> {
     if follow {
@@ -443,6 +445,13 @@ impl LogOutputView {
             return None;
         }
         let unseen = unseen_lines(self.paused_at, line_count);
+        let theme = cx.theme();
+        let fill = theme.button_primary.opacity(RESUME_BUTTON_OPACITY);
+        let label = ensure_contrast(
+            theme.button_primary_foreground,
+            theme.background.blend(fill),
+            MIN_TEXT_CONTRAST,
+        );
         Some(
             h_flex()
                 .absolute()
@@ -457,7 +466,9 @@ impl LogOutputView {
                         .rounded_full()
                         .px_3()
                         .py_1()
-                        .shadow_md()
+                        // No shadow: it would show through the fill.
+                        .bg(fill)
+                        .text_color(label)
                         .icon(IconName::ArrowDown)
                         .label(translate!("follow-resume", { "count" => unseen }))
                         .tooltip_with_action(translate!("follow-resume-tooltip"), &ToggleTailFollow, None)

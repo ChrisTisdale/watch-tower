@@ -22,6 +22,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{App, Styled as _, prelude::*};
 use watch_tower_text::escape_controls;
 
+const FOCUS_OUTLINE_OPACITY: f32 = 0.45;
+
 #[must_use]
 pub fn toggle_button(button: Button, on: bool, cx: &App) -> Button {
     let primary = cx.theme().primary;
@@ -59,7 +61,7 @@ pub fn focus_outline(focused: bool, cx: &App) -> Option<gpui_kit::Div> {
             .left_0()
             .size_full()
             .border_1()
-            .border_color(cx.theme().ring.opacity(0.7))
+            .border_color(cx.theme().ring.opacity(FOCUS_OUTLINE_OPACITY))
     })
 }
 
