@@ -40,8 +40,6 @@ pub fn focus_on_press(target: FocusHandle) -> Div {
     })
 }
 
-/// The focus handle kept for `button` between frames, for use with
-/// [`focus_on_press`].
 pub fn button_focus(button: &mut Button, window: &mut Window, cx: &mut App) -> FocusHandle {
     let id = button
         .interactivity()
@@ -58,7 +56,6 @@ pub fn button_focus(button: &mut Button, window: &mut Window, cx: &mut App) -> F
         .clone()
 }
 
-/// A [`Button`] that takes the focus when it is pressed.
 #[derive(IntoElement)]
 pub struct FocusButton(Button);
 
@@ -83,8 +80,6 @@ mod tests {
     use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
     use gpui_kit::{Context, Entity, Focusable as _, Modifiers, Render, TestAppContext, point, px};
 
-    /// A focusable section above a button and a color picker, as in the
-    /// Settings window.
     struct TestView {
         section: FocusHandle,
         picker: Entity<ColorPickerState>,

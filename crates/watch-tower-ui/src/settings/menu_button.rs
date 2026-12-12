@@ -24,12 +24,6 @@ use gpui_kit::{Anchor, App, Context, IntoElement, Window};
 
 type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
-/// A button that opens a menu and takes the focus when it is pressed.
-///
-/// A menu hands the focus back to whatever had it before the menu opened, and
-/// a plain [`Button`] leaves the focus where it is when pressed. Choosing an
-/// item with the keyboard would then focus the settings section clicked last,
-/// so it gets highlighted and the arrow keys move through the sections.
 #[derive(IntoElement)]
 pub(super) struct MenuButton {
     button: Button,
@@ -67,7 +61,6 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    /// A focusable section next to a menu button, as in the Settings window.
     struct TestView {
         section: FocusHandle,
         chosen: Rc<Cell<bool>>,

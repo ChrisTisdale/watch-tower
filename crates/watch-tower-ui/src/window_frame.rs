@@ -130,7 +130,6 @@ pub fn draws_window_buttons(window: &Window) -> bool {
     matches!(window.window_decorations(), Decorations::Client { .. })
 }
 
-/// Whether the window's menu bar stands in for the title bar of `window`.
 #[must_use]
 pub fn menu_bar_is_title_bar(window: &Window) -> bool {
     WINDOW_HAS_MENU_BAR && draws_window_buttons(window)

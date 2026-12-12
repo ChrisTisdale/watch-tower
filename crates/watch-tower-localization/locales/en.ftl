@@ -155,7 +155,6 @@ settings-number-format-description = Used for line and match counts. Example: { 
 settings-number-format-language = Match display language
 settings-number-format-system = System region ({ $region })
 settings-unknown = unknown
-# Languages and regions whose number format can be chosen.
 number-format-en-US = English (United States)
 number-format-en-GB = English (United Kingdom)
 number-format-en-IN = English (India)

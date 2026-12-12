@@ -24,8 +24,6 @@ use watch_tower_localization::translate;
 
 const DIALOG_WIDTH: f32 = 640.0;
 const MAX_TEXT_HEIGHT: f32 = 560.0;
-/// How much of the window's height the text may take, leaving room for the
-/// dialog's title and margins in a small window.
 const WINDOW_HEIGHT_SHARE: f32 = 0.65;
 const LICENSE: &str = include_str!("../../../../LICENSE.md");
 

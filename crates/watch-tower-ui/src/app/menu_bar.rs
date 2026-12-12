@@ -32,7 +32,6 @@ use gpui_kit::{
     Subscription, Window, div, px,
 };
 
-/// A window's menu bar, kept in step with the application's menus.
 pub struct MenuBar {
     menus: Entity<AppMenuBar>,
     _revision_subscription: Subscription,

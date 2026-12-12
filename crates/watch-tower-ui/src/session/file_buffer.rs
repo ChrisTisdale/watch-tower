@@ -275,7 +275,6 @@ mod tests {
             (1, false)
         );
 
-        // The periodic scan finds the append even without a change event.
         append(&path, "two\n");
         cx.executor()
             .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);

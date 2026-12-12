@@ -32,10 +32,8 @@ const ENGLISH: &str = include_str!("../locales/en.ftl");
 /// without a catalog of its own.
 const ENGLISH_ID: &str = "en";
 
-/// The message naming a catalog's language, in that language.
 const LANGUAGE_NAME: &str = "language-name";
 
-/// Regions offered for number formatting, and the messages naming them.
 const NUMBER_FORMATS: &[(&str, &str)] = &[
     ("en-US", "number-format-en-US"),
     ("en-GB", "number-format-en-GB"),
@@ -63,7 +61,6 @@ pub struct LocaleChoice {
     pub label: String,
 }
 
-/// The name the catalog `bundle` gives its language, or `id` if it has none.
 fn language_name(bundle: &FluentBundle<FluentResource>, id: &str) -> String {
     bundle
         .get_message(LANGUAGE_NAME)
@@ -78,8 +75,6 @@ fn language_name(bundle: &FluentBundle<FluentResource>, id: &str) -> String {
         )
 }
 
-/// The name of the region `id`, or `id` itself if it is not one of the
-/// regions offered for number formatting.
 fn region_name(id: &str) -> String {
     NUMBER_FORMATS
         .iter()

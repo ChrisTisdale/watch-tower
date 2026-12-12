@@ -87,7 +87,6 @@ as_conversions = "warn"
 lto = true
 strip = true
 codegen-units = 1
-# Leaves out the code and tables for unwinding, about 4 MB.
 panic = "abort"
 
 # GPUI is slow unoptimized; optimize dependencies in debug builds so the app
