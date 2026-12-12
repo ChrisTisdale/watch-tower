@@ -32,11 +32,8 @@ const LINES_PER_PAGE: usize = 64;
 const MAX_CACHED_PAGES: usize = 32;
 const FINGERPRINT_BYTES: usize = 4096;
 
-#[cfg(any(unix, windows))]
+/// The volume (or device) a file is on and its number there.
 type FileIdentity = (u64, u64);
-#[cfg(not(any(unix, windows)))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileIdentity;
 
 #[cfg(unix)]
 #[allow(clippy::unnecessary_wraps, reason = "reading it can fail on Windows")]
@@ -91,12 +88,6 @@ pub(super) fn read_line_capped<R: BufRead>(
         raw.truncate(cap);
     }
     Ok(Some(truncated))
-}
-
-#[cfg(not(any(unix, windows)))]
-#[allow(clippy::unnecessary_wraps, reason = "reading it can fail on Windows")]
-const fn file_identity(_file: &File, _metadata: &std::fs::Metadata) -> Option<FileIdentity> {
-    Some(FileIdentity)
 }
 
 /// Where an index's last scan ended: everything a scan needs, so it can run
@@ -412,13 +403,23 @@ impl PagedFileIndex {
     pub fn scan(cursor: &ScanCursor) -> io::Result<ScanDelta> {
         let path = &cursor.path;
         trace!(path = %path.display(), indexed_bytes = cursor.indexed_bytes, "Scanning for new file bytes");
-        let mut file = super::open_regular_file(path)
+        let file = super::open_regular_file(path)
             .inspect_err(|err| debug!(path = %path.display(), error = %err, "Failed to open file during scan"))?;
 
         let metadata = file.metadata()?;
-        let file_len = metadata.len();
         let identity = file_identity(&file, &metadata);
-        let mut rewritten = file_len < cursor.indexed_bytes || cursor.identity != identity;
+        Self::scan_file(cursor, file, metadata.len(), identity)
+    }
+
+    fn scan_file(
+        cursor: &ScanCursor,
+        mut file: File,
+        file_len: u64,
+        identity: Option<FileIdentity>,
+    ) -> io::Result<ScanDelta> {
+        let path = &cursor.path;
+        let replaced = matches!((cursor.identity, identity), (Some(known), Some(current)) if known != current);
+        let mut rewritten = replaced || file_len < cursor.indexed_bytes;
         if !rewritten && !cursor.fingerprint.is_empty() {
             file.seek(SeekFrom::Start(
                 cursor.indexed_bytes - super::to_offset(cursor.fingerprint.len()),
@@ -445,7 +446,7 @@ impl PagedFileIndex {
         let mut delta = ScanDelta {
             reset: rewritten,
             has_new_data: false,
-            identity,
+            identity: identity.or(base.identity),
             first_changed_line: base.total_lines,
             page_offsets_len: base.page_offsets_len,
             new_offsets: Vec::new(),
@@ -963,6 +964,40 @@ mod tests {
             index.line_copy([0..1, 2..3]).read(MAX_COPY_BYTES).unwrap(),
             vec!["rewritten", "extra"]
         );
+    }
+
+    #[test]
+    fn an_unreadable_identity_does_not_reset_and_a_later_replacement_is_noticed() {
+        fn scan_as(index: &mut PagedFileIndex, identity: Option<FileIdentity>) -> bool {
+            let file = File::open(index.path()).unwrap();
+            let file_len = file.metadata().unwrap().len();
+            let delta = PagedFileIndex::scan_file(&index.scan_cursor(), file, file_len, identity).unwrap();
+            index.apply_scan(delta)
+        }
+
+        let temp = temp_file("unreadable-identity");
+        fs::write(&temp.path, "one\n").unwrap();
+        let mut index = PagedFileIndex::new(temp.path.clone());
+
+        assert!(scan_as(&mut index, None));
+        assert!(
+            !scan_as(&mut index, Some((1, 1))),
+            "first read of the identity"
+        );
+        assert!(!scan_as(&mut index, None), "failed read");
+        assert!(
+            !scan_as(&mut index, Some((1, 1))),
+            "same file after a failed read"
+        );
+
+        let mut file = OpenOptions::new().append(true).open(&temp.path).unwrap();
+        writeln!(file, "two").unwrap();
+        assert!(scan_as(&mut index, None), "appends are still read");
+        assert_eq!(index.read_range(0..2), vec!["one", "two"]);
+        assert_eq!(index.generation(), 0);
+
+        assert!(scan_as(&mut index, Some((1, 2))), "replaced file");
+        assert_eq!(index.generation(), 1);
     }
 
     #[test]
