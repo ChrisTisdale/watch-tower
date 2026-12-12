@@ -23,67 +23,65 @@ use gpui_kit::{App, AppContext as _};
 use tracing::{debug, info, trace, warn};
 use watch_tower_config::{DEFAULT_CONTENT_FONT_SIZE, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE};
 
-#[expect(
-    clippy::derive_partial_eq_without_eq,
-    reason = "gpui's actions! macro derives PartialEq without Eq"
-)]
-mod action_defs {
-    use gpui_kit::actions;
-
-    actions!(
-        watch_tower,
-        [
-            Quit,
-            CloseActiveTab,
-            NextTab,
-            PreviousTab,
-            ActivateTab1,
-            ActivateTab2,
-            ActivateTab3,
-            ActivateTab4,
-            ActivateTab5,
-            ActivateTab6,
-            ActivateTab7,
-            ActivateTab8,
-            ActivateLastTab,
-            CopySelection,
-            SelectAllRows,
-            OpenSelectedResult,
-            NextMatch,
-            PreviousMatch,
-            DismissSearch,
-            FocusSearch,
-            ToggleSearchPane,
-            ToggleRegex,
-            ToggleCaseSensitive,
-            ToggleLiveSearch,
-            CopyAllResults,
-            ToggleTailFollow,
-            JumpToTop,
-            JumpToBottom,
-            SelectPreviousRow,
-            SelectNextRow,
-            SelectPreviousPage,
-            SelectNextPage,
-            SelectFirstRow,
-            SelectLastRow,
-            ExtendSelectionUp,
-            ExtendSelectionDown,
-            ExtendSelectionPageUp,
-            ExtendSelectionPageDown,
-            ZoomIn,
-            ZoomOut,
-            ResetZoom,
-            OpenFile,
-            OpenSettings,
-            CloseSettings,
-            ClearRecentFiles,
-            About,
-        ]
-    );
+/// `gpui_kit::actions!` derives `PartialEq` without `Eq`, which Clippy rejects.
+macro_rules! unit_actions {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[derive(Clone, PartialEq, Eq, Default, Debug, gpui_kit::Action)]
+            #[action(namespace = watch_tower)]
+            pub struct $name;
+        )*
+    };
 }
 
-pub use action_defs::*;
+unit_actions![
+    Quit,
+    CloseActiveTab,
+    NextTab,
+    PreviousTab,
+    ActivateTab1,
+    ActivateTab2,
+    ActivateTab3,
+    ActivateTab4,
+    ActivateTab5,
+    ActivateTab6,
+    ActivateTab7,
+    ActivateTab8,
+    ActivateLastTab,
+    CopySelection,
+    SelectAllRows,
+    OpenSelectedResult,
+    NextMatch,
+    PreviousMatch,
+    DismissSearch,
+    FocusSearch,
+    ToggleSearchPane,
+    ToggleRegex,
+    ToggleCaseSensitive,
+    ToggleLiveSearch,
+    CopyAllResults,
+    ToggleTailFollow,
+    JumpToTop,
+    JumpToBottom,
+    SelectPreviousRow,
+    SelectNextRow,
+    SelectPreviousPage,
+    SelectNextPage,
+    SelectFirstRow,
+    SelectLastRow,
+    ExtendSelectionUp,
+    ExtendSelectionDown,
+    ExtendSelectionPageUp,
+    ExtendSelectionPageDown,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+    OpenFile,
+    OpenSettings,
+    CloseSettings,
+    ClearRecentFiles,
+    About,
+];
 
 #[derive(Clone, PartialEq, Eq, Debug, gpui_kit::Action)]
 #[action(namespace = watch_tower, no_json)]

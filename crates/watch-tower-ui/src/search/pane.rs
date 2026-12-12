@@ -27,6 +27,7 @@ use crate::state::AppState;
 use crate::style::{
     MATCH_COUNT_WIDTH, NARROW_MATCH_COUNT_WIDTH, NARROW_WINDOW_WIDTH, SEARCH_STATUS_HEIGHT, TOOLBAR_HEIGHT,
 };
+use crate::theme::desktop::bar_background;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::live_region::LiveRegion;
@@ -547,12 +548,10 @@ impl SearchPane {
         }
 
         let path = self.file_path.clone();
-        // The background search needs its own copy.
         let options = self.options.clone();
         let content_generation = self.content_generation(cx);
         let file_len = self.file_len(cx);
         let appending = resume.is_some();
-        // Split up, as the start goes to the search and the count to its result.
         let SearchResume { start, match_count } = resume.unwrap_or(SearchResume {
             start: SearchStart::BEGINNING,
             match_count: 0,
@@ -798,6 +797,7 @@ impl SearchPane {
         let can_step = !self.results_view.read(cx).is_empty() && self.error.is_none();
 
         h_flex()
+            .bg(bar_background(cx))
             .w_full()
             .h(TOOLBAR_HEIGHT)
             .flex_shrink_0()

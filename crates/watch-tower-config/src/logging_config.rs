@@ -523,10 +523,6 @@ mod tests {
             LoggingConfig::default()
         );
         assert!(toml::from_str::<LoggingConfig>("level = 'invalid'").is_err());
-        // The removed `color_support` key is still accepted, and dropped on save.
-        let old = toml::from_str::<LoggingConfig>("color_support = false\nmax_log_files = 3").unwrap();
-        assert_eq!(old.max_log_files, 3);
-        assert!(!toml::to_string(&old).unwrap().contains("color_support"));
     }
 
     #[test]

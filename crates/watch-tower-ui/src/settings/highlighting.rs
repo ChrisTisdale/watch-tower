@@ -629,8 +629,6 @@ impl HighlightRulesEditor {
                 div()
                     .id(("rule-preview", ix))
                     .pl(DETAIL_INDENT)
-                    // The preview is styled by this rule alone; a rule that is
-                    // off is dimmed.
                     .when(!rule.enabled, |preview| preview.opacity(0.5))
                     .child(render_preview(&[&preview], preview_rules, window, cx)),
             )

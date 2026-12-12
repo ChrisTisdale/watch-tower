@@ -156,7 +156,6 @@ fn translation_keys_match_the_catalogs() {
             "missing translation: {id}"
         );
     }
-    // Every English message is used, so unused ones get removed.
     let unused: Vec<&str> = english_ids
         .iter()
         .copied()

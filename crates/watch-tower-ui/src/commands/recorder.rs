@@ -151,7 +151,6 @@ impl ShortcutRecorder {
         let Some(recording) = cx.try_global::<Self>().and_then(|r| r.recording.as_ref()) else {
             return;
         };
-        // Read what is needed now: the recorder is changed below.
         let target_window = recording.window;
         let def = recording.def;
         let mode = recording.mode;

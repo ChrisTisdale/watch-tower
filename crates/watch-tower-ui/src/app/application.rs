@@ -86,7 +86,6 @@ pub struct WatchTower {
     _button_layout_subscription: Subscription,
 }
 
-// The dock skin is a gpui-kit type without `Debug`.
 impl std::fmt::Debug for WatchTower {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WatchTower")
@@ -96,7 +95,6 @@ impl std::fmt::Debug for WatchTower {
     }
 }
 
-/// The tabs of one pane, and which of them is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TabGroup {
     panels: Vec<PanelId>,
@@ -186,7 +184,7 @@ impl WatchTower {
                         .retain(|session| area_ref.panel(PanelId::from(session.entity_id())).is_some());
                     this.prune_file_keys();
                     if before_len > 0 && this.open_sessions.is_empty() {
-                        this.check_recent_files(cx);
+                        this.last_tab_closed(window, cx);
                     }
                     if this.open_sessions.len() != before_len {
                         debug!(
@@ -213,7 +211,6 @@ impl WatchTower {
             this.save_pending_geometry();
             std::future::ready(())
         });
-        // The tab bars draw the window buttons in the order the desktop sets.
         let button_layout_subscription = cx.observe_button_layout_changed(window, |_, window, _| window.refresh());
 
         let menu_bar = WINDOW_HAS_MENU_BAR.then(|| MenuBar::new(cx));
@@ -356,7 +353,11 @@ impl WatchTower {
                                             Button::new("config-show-in-finder")
                                                 .small()
                                                 .outline()
-                                                .label(translate!("config-load-error-reveal"))
+                                                .label(if cfg!(target_os = "macos") {
+                                                    translate!("config-load-error-reveal")
+                                                } else {
+                                                    translate!("config-load-error-reveal-folder")
+                                                })
                                                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
                                         )
                                     })
@@ -441,7 +442,6 @@ impl WatchTower {
         self.session_state.save();
         let height = search_pane_height(self.session_state.search_pane_height);
         let session = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
-        // Tabs opened later start at the height the search pane was last dragged to.
         cx.subscribe(&session, |this, _, event: &SearchPaneResized, _| {
             this.session_state.search_pane_height = Some(f32::from(event.0));
             this.session_state.save();
@@ -465,8 +465,16 @@ impl WatchTower {
         self.file_keys.retain(|id, _| open.contains(id));
     }
 
+    /// Takes the focus back from the closed tab. Actions go to the focused
+    /// element, so the empty state's buttons would do nothing without it.
+    fn last_tab_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.has_active_dialog(cx) {
+            self.focus_handle.focus(window, cx);
+        }
+        self.check_recent_files(cx);
+    }
+
     pub fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Cmd+W closes a dialog (About) first, like a window on top.
         if window.has_active_dialog(cx) {
             window.close_dialog(cx);
             return;
@@ -487,7 +495,7 @@ impl WatchTower {
             .retain(|s| s.entity_id() != session.entity_id());
         self.prune_file_keys();
         if self.open_sessions.is_empty() {
-            self.check_recent_files(cx);
+            self.last_tab_closed(window, cx);
         }
         debug!(
             remaining_tabs = self.open_sessions.len(),
@@ -623,7 +631,6 @@ impl WatchTower {
         let theme = cx.theme();
         v_flex()
             .size_full()
-            // With no tabs, this bar stands in for the title bar.
             .when(tab_strip_is_title_bar(window), |content| {
                 let radii = window_corner_radii(window, cx);
                 content.child(
@@ -637,7 +644,9 @@ impl WatchTower {
                         .rounded_tl(radii.top_left)
                         .rounded_tr(radii.top_right)
                         .children(window_buttons(TitleBarSide::Left, window, cx))
-                        .child(window_drag_region(div().id("empty-title-bar").h_full().flex_1()))
+                        .child(window_drag_region(
+                            div().id("empty-title-bar").h_full().flex_1(),
+                        ))
                         .children(window_buttons(TitleBarSide::Right, window, cx)),
                 )
             })
@@ -739,9 +748,61 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
 
 #[cfg(test)]
 mod tests {
-    use super::{TabGroup, TabTarget, choose_active_panel, displayed_panels, file_key, target_tab};
+    use super::{TabGroup, TabTarget, WatchTower, choose_active_panel, displayed_panels, file_key, target_tab};
+    use crate::commands::actions::CloseActiveTab;
+    use crate::session::file_session_panel::FileSessionPanel;
+    use crate::state::AppState;
+    use crate::style::SEARCH_PANE_HEIGHT;
+    use gpui_kit::component::Root;
+    use gpui_kit::component::dock::{DockPlacement, panel_handle};
+    use gpui_kit::{AppContext as _, TestAppContext};
     use rstest::rstest;
     use std::path::Path;
+    use watch_tower_config::AppConfig;
+
+    #[gpui_kit::test]
+    fn closing_the_last_tab_focuses_the_window(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write the log");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(AppState::new(AppConfig::default()));
+        });
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| WatchTower::new(window, cx));
+            app = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app = app.expect("the window was built");
+        cx.update(|window, _| window.activate_window());
+        // Adds the tab without `open_files`, which saves the recent files.
+        app.update_in(cx, |app, window, cx| {
+            let session = cx.new(|cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
+            let panel = PanelId::from(session.entity_id());
+            app.open_sessions.push(session.clone());
+            app.dock_area.update(cx, |area, cx| {
+                area.add_panel_view(
+                    panel_handle(session),
+                    DockPlacement::Center,
+                    None,
+                    window,
+                    cx,
+                );
+            });
+            app.focus_tab(panel, window, cx);
+        });
+        cx.run_until_parked();
+        let root = app.read_with(cx, |app, _| app.focus_handle.clone());
+        assert!(cx.update(|window, cx| root.contains_focused(window, cx) && !root.is_focused(window)));
+
+        cx.dispatch_action(CloseActiveTab);
+        cx.run_until_parked();
+
+        assert!(app.read_with(cx, |app, _| app.open_sessions.is_empty()));
+        assert!(cx.update(|window, _| root.is_focused(window)));
+    }
 
     #[test]
     fn file_keys_match_for_other_spellings_of_a_path() {

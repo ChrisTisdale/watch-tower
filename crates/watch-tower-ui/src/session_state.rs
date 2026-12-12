@@ -23,19 +23,11 @@ use tracing::{debug, warn};
 
 pub const MAX_RECENT_FILES: usize = 10;
 const STATE_FILE: &str = "session.toml";
-/// The format version written to the state file. Raise it when the format
-/// changes in a way older files can't be read as, and convert or discard the
-/// older versions in [`SessionState::parse`].
 const STATE_VERSION: u32 = 1;
 
 #[derive(Deserialize)]
 struct VersionProbe {
-    #[serde(default = "current_version")]
     version: u32,
-}
-
-const fn current_version() -> u32 {
-    STATE_VERSION
 }
 
 #[derive(Serialize)]
@@ -310,9 +302,9 @@ mod tests {
         };
         assert_eq!(
             SessionState::parse(&format!("version = 1\n{recent}")),
-            Ok(expected.clone())
+            Ok(expected)
         );
-        assert_eq!(SessionState::parse(recent), Ok(expected));
+        assert!(SessionState::parse(recent).is_err());
         assert!(SessionState::parse(&format!("version = 2\n{recent}")).is_err());
         assert!(SessionState::parse("version = \"one\"").is_err());
     }

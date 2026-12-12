@@ -61,7 +61,6 @@ pub struct MenuSlot {
     pub platforms: &'static [ShortcutOs],
 }
 
-// `OsAction` has no `Debug`; it is shown as whether there is one.
 impl std::fmt::Debug for MenuSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MenuSlot")
@@ -118,7 +117,6 @@ pub struct EmptySlot {
     pub icon: IconName,
 }
 
-// `IconName` has no `Debug`; the label key identifies the row.
 impl std::fmt::Debug for EmptySlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EmptySlot")

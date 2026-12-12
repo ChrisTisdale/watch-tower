@@ -139,7 +139,6 @@ const NAMED_KEYS: &[(&str, &str)] = &[
 
 const PUNCTUATION: &str = ",./;'[]\\`=-";
 
-/// An accelerator's modifiers and key as they apply on one OS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedKeys<'a> {
     pub modifiers: ResolvedModifiers,

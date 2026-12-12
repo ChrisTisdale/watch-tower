@@ -172,7 +172,6 @@ impl AppState {
             info!(shortcuts = ?Self::config(cx).shortcuts, "Binding changed keyboard shortcuts");
             shortcuts::apply(cx);
         } else if changed.contains(Changed::LOCALE) {
-            // The menus are built with the display language.
             crate::commands::menus::rebuild(cx);
         }
         cx.refresh_windows();
@@ -307,7 +306,6 @@ mod tests {
         assert_eq!(rules.len(), rules_before + 1);
         assert_eq!(rules[2].config.pattern, "WARN");
 
-        // An invalid pattern is kept in the settings but left out of the rules.
         cx.update(|cx| {
             AppState::update(cx, Changed::HIGHLIGHT, |config| {
                 config.highlight_rules[2].pattern = "(WARN".to_owned();

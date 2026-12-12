@@ -16,8 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Platform integration: the application ID and the application icon at
-//! runtime.
+//! Platform integration: the application ID, the application icon at
+//! runtime, and the look of the [KDE Plasma](plasma) desktop.
 //!
 //! Each platform takes the icon differently:
 //!
@@ -32,6 +32,8 @@
 //!   icon; `resources/linux/install.sh` installs both. Builds with the `x11`
 //!   feature also run under X11, where the ID becomes the window class and
 //!   the icon is set on each window as well.
+
+pub mod plasma;
 
 /// The application ID: the Wayland `app_id`, the X11 window class, and the
 /// name of the desktop entry and themed icon under `resources/linux/`.

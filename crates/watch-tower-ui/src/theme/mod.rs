@@ -16,13 +16,15 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+pub mod desktop;
 pub mod level_colors;
 
 use crate::state::AppState;
-use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, SharedString};
 use level_colors::LevelColors;
 use std::path::PathBuf;
+use std::rc::Rc;
 use tracing::{debug, error, info, trace, warn};
 use watch_tower_config::app_dirs;
 use watch_tower_localization::translate;
@@ -46,6 +48,7 @@ fn source_custom_themes_dir() -> Option<PathBuf> {
 }
 
 pub fn init_and_watch(cx: &mut App) {
+    desktop::watch(cx);
     if let Some(dir) = source_custom_themes_dir() {
         info!(themes_dir = %dir.display(), "Watching the custom source themes directory");
         if let Err(err) = ThemeRegistry::watch_dir(dir, cx, move |cx| {
@@ -79,6 +82,14 @@ pub fn apply_configured_theme(cx: &mut App) {
 
 pub fn apply_for_appearance(is_dark: bool, cx: &mut App) {
     AppState::set_system_is_dark(is_dark, cx);
+    if desktop::is_followed(cx)
+        && let Some(theme) = desktop::load(cx)
+    {
+        info!(mode = ?theme.mode, "Applying the desktop's theme");
+        AppState::set_level_colors(LevelColors::default(), cx);
+        install(Rc::new(theme), cx);
+        return;
+    }
     let name = AppState::config(cx)
         .appearance
         .effective_theme(is_dark)
@@ -96,34 +107,28 @@ pub fn apply_theme_by_name(name: &str, cx: &mut App) {
     };
 
     info!(theme = name, mode = ?theme_cfg.mode, "Applying theme");
-    // Level colors come from the user's themes folder when a file there has
-    // the theme, otherwise from the bundled files.
     let level_colors = source_custom_themes_dir()
         .and_then(|dir| LevelColors::load(&dir, name))
         .unwrap_or_else(|| LevelColors::bundled(name));
     AppState::set_level_colors(level_colors, cx);
-    let mode = theme_cfg.mode;
-    {
-        let global_theme = Theme::global_mut(cx);
-        match mode {
-            ThemeMode::Light => global_theme.light_theme = theme_cfg,
-            ThemeMode::Dark => global_theme.dark_theme = theme_cfg,
-        }
-    }
+    desktop::reset_shared_settings(cx);
+    install(theme_cfg, cx);
+}
 
-    trace!(
-        theme = name,
-        "Theme global state updated; notifying theme change"
-    );
+fn install(theme: Rc<ThemeConfig>, cx: &mut App) {
+    let mode = theme.mode;
+    let global_theme = Theme::global_mut(cx);
+    match mode {
+        ThemeMode::Light => global_theme.light_theme = theme,
+        ThemeMode::Dark => global_theme.dark_theme = theme,
+    }
+    trace!("Theme global state updated; notifying theme change");
     Theme::change(mode, None, cx);
 }
 
-/// A theme offered in the settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeOption {
-    /// The theme's name, as stored in the config.
     pub name: SharedString,
-    /// The name shown for it, with whether it is light or dark.
     pub label: SharedString,
 }
 

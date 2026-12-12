@@ -30,7 +30,6 @@ enum MenuEntry {
     Command(&'static ShortcutDef, &'static MenuSlot),
 }
 
-/// One application menu and what it holds, in order.
 struct MenuLayout {
     name: MenuName,
     entries: Vec<MenuEntry>,

@@ -370,10 +370,8 @@ const fn step_target(cursor: Option<usize>, forward: bool, count: usize) -> usiz
     }
 }
 
-/// One result row to copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CopyPiece {
-    /// The text as the row shows it.
     shown: String,
     /// The row's line in the file, when the shown text was cut and the
     /// whole line is to be read in its place.

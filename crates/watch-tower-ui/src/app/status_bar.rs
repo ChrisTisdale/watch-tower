@@ -20,6 +20,7 @@ use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::search::pane::mode_text;
 use crate::session::file_session_panel::FileSessionPanel;
 use crate::style::{STATUS_BAR_HEIGHT, VERY_NARROW_WINDOW_WIDTH};
+use crate::theme::desktop::bar_background;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, Window, div, prelude::*, px};
 use std::time::{Duration, SystemTime};
@@ -84,7 +85,8 @@ fn item(text: String) -> AnyElement {
 
 pub fn render_status_bar(session: Option<&FileSessionPanel>, window: &Window, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let muted = ensure_contrast(theme.muted_foreground, theme.background, MIN_TEXT_CONTRAST);
+    let background = bar_background(cx);
+    let muted = ensure_contrast(theme.muted_foreground, background, MIN_TEXT_CONTRAST);
     let narrow = window.viewport_size().width < VERY_NARROW_WINDOW_WIDTH;
     let mut left: Vec<AnyElement> = Vec::new();
     let mut right: Vec<AnyElement> = Vec::new();
@@ -134,6 +136,7 @@ pub fn render_status_bar(session: Option<&FileSessionPanel>, window: &Window, cx
         .justify_between()
         .border_t_1()
         .border_color(theme.border)
+        .bg(background)
         .text_xs()
         .text_color(muted)
         .child(
