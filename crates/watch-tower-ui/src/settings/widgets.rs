@@ -17,6 +17,7 @@
  */
 
 use super::choice::Choice;
+use super::menu_button::MenuButton;
 use crate::highlight_engine::CompiledHighlightRule;
 use crate::session::line_gutter::gutter_width;
 use crate::session::log_row::{HorizontalScroll, RowContext, RowSpec, render_row};
@@ -24,7 +25,7 @@ use crate::state::{AppState, Changed};
 use crate::style::{CONTROL_WIDTH, ContentMetrics};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -136,12 +137,14 @@ pub(super) fn dropdown(
             || current.clone().unwrap_or_default(),
             |(_, label)| label.clone(),
         );
-    Button::new(id)
-        .w(CONTROL_WIDTH)
-        .label(current_label)
-        .dropdown_caret(true)
-        .outline()
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+    MenuButton::new(
+        Button::new(id)
+            .w(CONTROL_WIDTH)
+            .label(current_label)
+            .dropdown_caret(true)
+            .outline(),
+        Anchor::TopRight,
+        move |menu, _, _| {
             options
                 .iter()
                 .fold(choice_menu(menu), |menu, (value, label)| {
@@ -151,7 +154,8 @@ pub(super) fn dropdown(
                             .on_click(move |_, window, cx| select(value.clone(), window, cx)),
                     )
                 })
-        })
+        },
+    )
 }
 
 pub(super) fn choice_row<T>(
@@ -172,13 +176,15 @@ where
         cx,
         title,
         description,
-        Button::new(id)
-            .w(CONTROL_WIDTH)
-            .label(current.label())
-            .accessibility_label(spoken)
-            .dropdown_caret(true)
-            .outline()
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        MenuButton::new(
+            Button::new(id)
+                .w(CONTROL_WIDTH)
+                .label(current.label())
+                .accessibility_label(spoken)
+                .dropdown_caret(true)
+                .outline(),
+            Anchor::TopRight,
+            move |menu, _, _| {
                 options.iter().fold(choice_menu(menu), |menu, &value| {
                     let apply = std::rc::Rc::clone(&apply);
                     menu.item(
@@ -186,7 +192,8 @@ where
                             .on_click(move |_, window, cx| apply(value, window, cx)),
                     )
                 })
-            }),
+            },
+        ),
     )
 }
 

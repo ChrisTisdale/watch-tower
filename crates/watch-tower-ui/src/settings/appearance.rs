@@ -17,6 +17,7 @@
  */
 
 use super::choice::{FontSize, TabWidth};
+use super::menu_button::MenuButton;
 use super::widgets::{
     PREVIEW_AFTER, PREVIEW_BEFORE, PREVIEW_FORMATTED, PREVIEW_SAMPLE, PREVIEW_WARNING, SettingDef, choice_item,
     choice_menu, render_log_view_choice, render_preview, setting_row, switch_row,
@@ -28,7 +29,6 @@ use crate::theme;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
@@ -160,13 +160,15 @@ impl SettingsView {
             cx,
             title.clone(),
             description,
-            Button::new(id)
-                .w(CONTROL_WIDTH)
-                .accessibility_label(format!("{title}: {current_label}"))
-                .label(current_label)
-                .dropdown_caret(true)
-                .outline()
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            MenuButton::new(
+                Button::new(id)
+                    .w(CONTROL_WIDTH)
+                    .accessibility_label(format!("{title}: {current_label}"))
+                    .label(current_label)
+                    .dropdown_caret(true)
+                    .outline(),
+                Anchor::TopRight,
+                move |menu, _, _| {
                     let menu = theme_options.iter().fold(menu, |menu, option| {
                         let checked = option.name.as_str() == current_theme.as_str();
                         let value = option.name.clone();
@@ -185,7 +187,8 @@ impl SettingsView {
                         )
                     });
                     choice_menu(menu)
-                }),
+                },
+            ),
         )
     }
 

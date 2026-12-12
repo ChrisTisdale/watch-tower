@@ -22,6 +22,7 @@ use crate::commands::accelerator::ShortcutOs;
 use crate::commands::conflicts::{BlockReason, Warning};
 use crate::commands::recorder::{CaptureMode, Feedback, ShortcutRecorder};
 use crate::commands::registry::{EffectiveShortcut, Group, SHORTCUTS, ShortcutDef, Source, effective_shortcuts};
+use crate::press_focus::FocusButton;
 use crate::state::{AppState, Changed};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
@@ -250,7 +251,7 @@ impl ShortcutsEditor {
             keys = keys.child(
                 h_flex()
                     .items_center()
-                    .child(
+                    .child(FocusButton::new(
                         Button::new(SharedString::from(format!("shortcut-{}-{index}", def.id)))
                             .small()
                             .outline()
@@ -263,7 +264,7 @@ impl ShortcutsEditor {
                             .on_click(move |_, window, cx| {
                                 ShortcutRecorder::start(def, CaptureMode::Replace(index), window, cx);
                             }),
-                    )
+                    ))
                     .child(
                         Button::new(SharedString::from(format!(
                             "shortcut-{}-{index}-remove",
@@ -296,7 +297,7 @@ impl ShortcutsEditor {
                     .child(translate!("shortcuts-none")),
             );
         }
-        keys.child(
+        keys.child(FocusButton::new(
             Button::new(SharedString::from(format!("shortcut-{}-add", def.id)))
                 .small()
                 .ghost()
@@ -304,7 +305,7 @@ impl ShortcutsEditor {
                 .accessibility_label(translate!("shortcuts-add"))
                 .tooltip(translate!("shortcuts-add"))
                 .on_click(move |_, window, cx| ShortcutRecorder::start(def, CaptureMode::Add, window, cx)),
-        )
+        ))
         .child(
             Button::new(SharedString::from(format!("shortcut-{}-reset", def.id)))
                 .small()

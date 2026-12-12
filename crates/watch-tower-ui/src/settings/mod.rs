@@ -21,6 +21,7 @@ mod choice;
 mod diagnostics;
 mod highlighting;
 mod language;
+mod menu_button;
 mod shortcuts;
 mod tailing;
 mod widgets;
