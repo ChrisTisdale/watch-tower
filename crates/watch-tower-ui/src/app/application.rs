@@ -431,6 +431,7 @@ impl WatchTower {
             self.dock_area.update(cx, |area, cx| {
                 area.select_panel(panel_id, window, cx);
             });
+            self.focus_tab(panel_id, window, cx);
             return;
         }
 
@@ -450,11 +451,12 @@ impl WatchTower {
         self.open_sessions.push(session.clone());
 
         debug!(path = %logged_path, total_open_tabs = self.open_sessions.len(), "Adding session panel to dock area");
+        let panel_id = PanelId::from(session.entity_id());
         let view = panel_handle(session);
         self.dock_area.update(cx, |area, cx| {
             area.add_panel_view(view, DockPlacement::Center, None, window, cx);
         });
-        self.refresh_active_panel(window, cx);
+        self.focus_tab(panel_id, window, cx);
         cx.notify();
     }
 
@@ -546,8 +548,23 @@ impl WatchTower {
         let panel = group.panels[ix];
         self.dock_area
             .update(cx, |area, cx| area.select_panel(panel, window, cx));
-        self.refresh_active_panel(window, cx);
+        self.focus_tab(panel, window, cx);
         cx.notify();
+    }
+
+    /// Moves the focus to a tab that was just shown, as clicking it does, and
+    /// makes it the active one. An open dialog keeps the focus.
+    fn focus_tab(&mut self, panel: PanelId, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self
+            .open_sessions
+            .iter()
+            .find(|session| PanelId::from(session.entity_id()) == panel);
+        if let Some(session) = session
+            && !window.has_active_dialog(cx)
+        {
+            session.focus_handle(cx).focus(window, cx);
+        }
+        self.refresh_active_panel(window, cx);
     }
 
     fn active_session(&self) -> Option<&Entity<FileSessionPanel>> {
