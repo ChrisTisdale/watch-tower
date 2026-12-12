@@ -16,8 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::app::license_dialog;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, FontWeight, Image, ImageFormat, IntoElement, ParentElement as _, Styled as _, Window, div, img, px,
 };
@@ -69,15 +70,25 @@ fn content(cx: &App) -> impl IntoElement {
                 .child(translate!("about-description")),
         )
         .child(
-            div().pt_2().child(
-                Button::new("about-report-bug")
-                    .small()
-                    .outline()
-                    .label(translate!("about-report-bug"))
-                    .on_click(|_, _, cx| {
-                        info!(url = BUG_REPORT_URL, "Opening the bug report form");
-                        cx.open_url(BUG_REPORT_URL);
-                    }),
-            ),
+            h_flex()
+                .pt_2()
+                .gap_2()
+                .child(
+                    Button::new("about-report-bug")
+                        .small()
+                        .outline()
+                        .label(translate!("about-report-bug"))
+                        .on_click(|_, _, cx| {
+                            info!(url = BUG_REPORT_URL, "Opening the bug report form");
+                            cx.open_url(BUG_REPORT_URL);
+                        }),
+                )
+                .child(
+                    Button::new("about-license")
+                        .small()
+                        .outline()
+                        .label(translate!("about-license"))
+                        .on_click(|_, window, cx| license_dialog::open(window, cx)),
+                ),
         )
 }
