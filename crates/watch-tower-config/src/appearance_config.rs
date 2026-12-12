@@ -42,13 +42,38 @@ pub struct AppearanceConfig {
     pub theme: ThemeConfig,
 }
 
+/// What decides the theme the window uses.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeSource {
+    /// The desktop's own colors and fonts. Where it has none to offer, the
+    /// same as `System`.
+    #[default]
+    Desktop,
+    /// The light or the dark theme, following the system appearance.
+    System,
+    /// Always the same theme.
+    Fixed,
+}
+
+impl ThemeSource {
+    /// The source in effect, given whether the desktop has a theme to offer.
+    #[must_use]
+    pub const fn resolve(self, desktop_has_theme: bool) -> Self {
+        match self {
+            Self::Desktop if !desktop_has_theme => Self::System,
+            source => source,
+        }
+    }
+}
+
 /// Which theme the window uses.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
 #[serde(default)]
 pub struct ThemeConfig {
-    /// Always use `theme`, instead of following the system's light or dark appearance.
-    pub theme_override: bool,
-    /// The theme used when `theme_override` is set.
+    /// What decides the theme.
+    pub mode: ThemeSource,
+    /// The theme used when `mode` is `fixed`.
     #[serde(default = "default_theme_name")]
     pub theme: String,
     /// The theme used when the system appearance is light.
@@ -62,7 +87,7 @@ pub struct ThemeConfig {
 impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
-            theme_override: false,
+            mode: ThemeSource::default(),
             theme: default_theme_name(),
             light_theme: default_light_theme_name(),
             dark_theme: default_dark_theme_name(),
@@ -71,10 +96,11 @@ impl Default for ThemeConfig {
 }
 
 impl AppearanceConfig {
-    /// The name of the theme to use, given whether the system appearance is dark.
+    /// The name of the theme to use when the desktop's own isn't, given
+    /// whether the system appearance is dark.
     #[must_use]
     pub fn effective_theme(&self, is_dark: bool) -> &str {
-        if self.theme.theme_override {
+        if self.theme.mode == ThemeSource::Fixed {
             &self.theme.theme
         } else if is_dark {
             &self.theme.dark_theme
@@ -94,7 +120,7 @@ mod tests {
         let default = AppearanceConfig::default();
         let parsed: AppearanceConfig = toml::from_str("").unwrap();
         assert_eq!(parsed, default);
-        assert!(!default.theme.theme_override);
+        assert_eq!(default.theme.mode, ThemeSource::Desktop);
         assert_eq!(default.theme.theme, DEFAULT_THEME_NAME);
         assert_eq!(default.theme.light_theme, "Catppuccin Latte");
         assert_eq!(default.theme.dark_theme, DEFAULT_THEME_NAME);
@@ -102,11 +128,24 @@ mod tests {
         assert_eq!(default.effective_theme(true), DEFAULT_THEME_NAME);
     }
 
+    #[rstest]
+    #[case(ThemeSource::Desktop, true, ThemeSource::Desktop)]
+    #[case(ThemeSource::Desktop, false, ThemeSource::System)]
+    #[case(ThemeSource::System, true, ThemeSource::System)]
+    #[case(ThemeSource::Fixed, true, ThemeSource::Fixed)]
+    #[case(ThemeSource::Fixed, false, ThemeSource::Fixed)]
+    fn desktop_mode_needs_a_desktop_theme(
+        #[case] mode: ThemeSource,
+        #[case] desktop_has_theme: bool,
+        #[case] expected: ThemeSource,
+    ) {
+        assert_eq!(mode.resolve(desktop_has_theme), expected);
+    }
+
     #[test]
-    fn override_selects_global_theme() {
-        let config: AppearanceConfig =
-            toml::from_str("[theme]\ntheme = 'Catppuccin Mocha'\ntheme_override = true").unwrap();
-        assert!(config.theme.theme_override);
+    fn fixed_mode_selects_one_theme() {
+        let config: AppearanceConfig = toml::from_str("[theme]\ntheme = 'Catppuccin Mocha'\nmode = 'fixed'").unwrap();
+        assert_eq!(config.theme.mode, ThemeSource::Fixed);
         assert_eq!(config.effective_theme(false), "Catppuccin Mocha");
         assert_eq!(config.effective_theme(true), "Catppuccin Mocha");
     }
@@ -123,9 +162,10 @@ mod tests {
     #[case("")]
     #[case("[theme]\ntheme = 'Tokyo Night'")]
     #[case(
-        "[theme]\ntheme = 'Default Light'\ntheme_override = false\nlight_theme = 'Catppuccin Latte'\ndark_theme = 'Default Dark'"
+        "[theme]\ntheme = 'Default Light'\nmode = 'system'\nlight_theme = 'Catppuccin Latte'\ndark_theme = 'Default Dark'"
     )]
-    #[case("[theme]\ntheme_override = true")]
+    #[case("[theme]\nmode = 'fixed'")]
+    #[case("[theme]\nmode = 'desktop'")]
     fn selection_survives_roundtrip(#[case] input: &str) {
         let config: AppearanceConfig = toml::from_str(input).unwrap();
         let serialized = toml::to_string(&config).unwrap();
@@ -134,7 +174,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case("[theme]\ntheme_override = 'yes'")]
+    #[case("[theme]\nmode = 'sometimes'")]
     #[case("[theme]\nlight_theme = 42")]
     fn invalid_theme_settings_are_rejected(#[case] input: &str) {
         assert!(toml::from_str::<AppearanceConfig>(input).is_err());
@@ -148,10 +188,8 @@ theme = "Catppuccin Mocha"
 "#;
         let parsed: AppearanceConfig = toml::from_str(toml_str).expect("valid TOML");
         assert_eq!(parsed.theme.theme, "Catppuccin Mocha");
-        assert!(!parsed.theme.theme_override);
+        assert_eq!(parsed.theme.mode, ThemeSource::Desktop);
         assert_eq!(parsed.theme.dark_theme, default_dark_theme_name());
         assert_eq!(parsed.theme.light_theme, default_light_theme_name());
-        let other: AppearanceConfig = toml::from_str("content_font_size = 14\n[theme]\ntheme_override = true").unwrap();
-        assert!(other.theme.theme_override);
     }
 }

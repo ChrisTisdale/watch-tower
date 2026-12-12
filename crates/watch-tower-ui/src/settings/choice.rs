@@ -16,7 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use watch_tower_config::{AnsiMode, LoggingFormat, LoggingLevel, RotationType, RowDensity, ShortcutDisplay};
+use watch_tower_config::{
+    AnsiMode, LoggingFormat, LoggingLevel, RotationType, RowDensity, ShortcutDisplay, ThemeSource,
+};
 use watch_tower_localization::translate;
 
 pub(super) trait Choice: Copy + PartialEq + 'static {
@@ -67,6 +69,16 @@ impl Choice for ShortcutDisplay {
 impl Choice for usize {
     fn label(self) -> String {
         translate!("settings-count", { "count" => self })
+    }
+}
+
+impl Choice for ThemeSource {
+    fn label(self) -> String {
+        match self {
+            Self::Desktop => translate!("settings-theme-source-desktop"),
+            Self::System => translate!("settings-theme-source-system"),
+            Self::Fixed => translate!("settings-theme-source-fixed"),
+        }
     }
 }
 

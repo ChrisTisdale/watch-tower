@@ -213,7 +213,6 @@ impl RowContext {
     }
 }
 
-/// A row's text laid out for drawing, and the style its rules give it.
 #[derive(Debug)]
 pub struct PreparedRow {
     pub line: PreparedLine,
@@ -291,7 +290,6 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
         search,
         current_search,
     } = spec;
-    // A rule that styles only its matched text leaves the row alone.
     let tint = style
         .background
         .filter(|_| cx_row.show_tint && !style.matched_only);

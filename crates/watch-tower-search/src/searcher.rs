@@ -352,7 +352,6 @@ mod tests {
     use std::path::PathBuf;
     use watch_tower_tail::line_text::MAX_DISPLAY_LINE_BYTES;
 
-    /// A log file path in a temporary folder, removed when this is dropped.
     struct TempLog {
         dir: tempfile::TempDir,
         path: PathBuf,

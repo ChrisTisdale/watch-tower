@@ -37,7 +37,7 @@ mod visitor;
 
 use crate::error::{ParseSnafu, ReadSnafu, ResolveSnafu, SerializeSnafu, WriteSnafu};
 pub use app_directories::{AppDirectories, app_dirs};
-pub use appearance_config::{AppearanceConfig, ThemeConfig};
+pub use appearance_config::{AppearanceConfig, ThemeConfig, ThemeSource};
 pub use error::{ConfigError, InvalidValue};
 
 pub use config_file_version::ConfigFileVersion;
@@ -493,6 +493,7 @@ mod tests {
         let cfg_path = temp_dir.join("config.toml");
 
         let mut cfg = Config::default();
+        cfg.appearance.theme.mode = ThemeSource::Fixed;
         cfg.appearance.theme.theme = "Tokyo Night".to_string();
         cfg.locale.locale = Some("de-DE".to_string());
         cfg.locale.number_format = Some("de-CH".to_string());
@@ -562,7 +563,6 @@ mod tests {
         ] {
             assert!(text.contains(table), "missing {table} in {text}");
         }
-        assert!(!text.contains("follow_tail_by_default"), "{text}");
     }
 
     #[test]

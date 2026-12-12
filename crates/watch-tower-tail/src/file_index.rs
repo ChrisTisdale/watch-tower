@@ -36,14 +36,16 @@ const FINGERPRINT_BYTES: usize = 4096;
 type FileIdentity = (u64, u64);
 
 #[cfg(unix)]
-#[allow(clippy::unnecessary_wraps, reason = "reading it can fail on Windows")]
-fn file_identity(_file: &File, metadata: &std::fs::Metadata) -> Option<FileIdentity> {
+fn file_identity(file: &File) -> Option<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
-    Some((metadata.dev(), metadata.ino()))
+    file.metadata()
+        .inspect_err(|err| debug!(error = %err, "Failed to read the file's identity"))
+        .ok()
+        .map(|metadata| (metadata.dev(), metadata.ino()))
 }
 
 #[cfg(windows)]
-fn file_identity(file: &File, _metadata: &std::fs::Metadata) -> Option<FileIdentity> {
+fn file_identity(file: &File) -> Option<FileIdentity> {
     // Without it, a replacement that is not shorter and matches the old fingerprint goes unnoticed.
     winapi_util::file::information(file)
         .inspect_err(|err| debug!(error = %err, "Failed to read the file's identity"))
@@ -406,9 +408,9 @@ impl PagedFileIndex {
         let file = super::open_regular_file(path)
             .inspect_err(|err| debug!(path = %path.display(), error = %err, "Failed to open file during scan"))?;
 
-        let metadata = file.metadata()?;
-        let identity = file_identity(&file, &metadata);
-        Self::scan_file(cursor, file, metadata.len(), identity)
+        let file_len = file.metadata()?.len();
+        let identity = file_identity(&file);
+        Self::scan_file(cursor, file, file_len, identity)
     }
 
     fn scan_file(
@@ -435,7 +437,6 @@ impl PagedFileIndex {
             if cursor.indexed_bytes > 0 {
                 info!(path = %path.display(), old_bytes = cursor.indexed_bytes, new_bytes = file_len, "File truncated or rotated; resetting index");
             }
-            // A reset bumps the generation only if something was indexed.
             let generation = cursor.generation + u64::from(cursor.indexed_bytes > 0);
             fresh = ScanCursor::start_of(path.clone(), generation, cursor.scans);
             &fresh
@@ -792,7 +793,6 @@ mod tests {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
 
-    /// A log file path in a temporary folder, removed when this is dropped.
     struct TempFile {
         _dir: tempfile::TempDir,
         path: PathBuf,
@@ -817,7 +817,6 @@ mod tests {
         let mut index = PagedFileIndex::open(temp.path).expect("open index");
         assert_eq!(index.len(), 2500);
 
-        // Read across >32 pages to trigger LRU eviction
         for page in 0..38 {
             let line_ix = page * LINES_PER_PAGE;
             let batch = index.read_range(line_ix..line_ix + 1);
@@ -924,7 +923,6 @@ mod tests {
             vec!["first line", "partial completed", "third line"]
         );
 
-        // Truncate file to simulate log rotation
         fs::write(&temp.path, "fresh\n").expect("truncate");
         assert!(index.scan_new_bytes().expect("rescan truncated"));
         assert_eq!(index.len(), 1);
@@ -1040,7 +1038,6 @@ mod tests {
         let mut expected = Vec::new();
         for i in 0..300 {
             let mut f = OpenOptions::new().append(true).open(&temp.path).unwrap();
-            // Write each line in two parts so scans see partial lines.
             write!(f, "line-{i:03}").unwrap();
             index.scan_new_bytes().unwrap();
             writeln!(f, " end").unwrap();

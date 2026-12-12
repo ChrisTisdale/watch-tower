@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::style::TOOLBAR_CONTROL_HEIGHT;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -26,7 +27,9 @@ const FOCUS_OUTLINE_OPACITY: f32 = 0.45;
 
 #[must_use]
 pub fn toggle_button(button: Button, on: bool, cx: &App) -> Button {
-    let primary = cx.theme().primary;
+    let theme = cx.theme();
+    let primary = theme.primary;
+    let fill = primary.opacity(0.15);
     button
         .small()
         .ghost()
@@ -37,8 +40,12 @@ pub fn toggle_button(button: Button, on: bool, cx: &App) -> Button {
         .toggled(on)
         .when(on, |button| {
             button
-                .bg(primary.opacity(0.15))
-                .text_color(primary)
+                .bg(fill)
+                .text_color(ensure_contrast(
+                    primary,
+                    theme.tab_bar.blend(fill),
+                    MIN_TEXT_CONTRAST,
+                ))
                 .border_color(primary.opacity(0.4))
         })
 }

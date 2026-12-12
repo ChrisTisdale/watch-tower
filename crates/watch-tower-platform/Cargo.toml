@@ -1,7 +1,7 @@
 [package]
 name = "watch-tower-platform"
 version = { workspace = true }
-description = "Platform integration for Watch Tower: the application ID and icon. The only crate with unsafe code."
+description = "Platform integration for Watch Tower: the application ID and icon, and the KDE Plasma color scheme. The only crate with unsafe code."
 publish = false
 authors = { workspace = true }
 rust-version = { workspace = true }
@@ -16,6 +16,9 @@ workspace = true
 [dependencies]
 image = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }

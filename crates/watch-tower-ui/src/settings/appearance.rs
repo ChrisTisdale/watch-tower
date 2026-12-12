@@ -20,7 +20,7 @@ use super::choice::{FontSize, TabWidth};
 use super::menu_button::MenuButton;
 use super::widgets::{
     PREVIEW_AFTER, PREVIEW_BEFORE, PREVIEW_FORMATTED, PREVIEW_SAMPLE, PREVIEW_WARNING, SettingDef, choice_item,
-    choice_menu, render_log_view_choice, render_preview, setting_row, switch_row,
+    choice_menu, choice_row, render_log_view_choice, render_preview, setting_row, switch_row,
 };
 use super::{SettingsView, page_header_style};
 use crate::state::{AppState, Changed};
@@ -32,14 +32,11 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, App, Entity, IntoElement, Window, div};
-use watch_tower_config::{AnsiMode, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE, RowDensity};
+use gpui_kit::{Anchor, AnyElement, App, Entity, IntoElement, SharedString, Window, div};
+use watch_tower_config::{AnsiMode, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE, RowDensity, ThemeSource};
 use watch_tower_localization::translate;
 
-const THEME_OVERRIDE: SettingDef = SettingDef::new(
-    "settings-theme-override",
-    "settings-theme-override-description",
-);
+const THEME_SOURCE: SettingDef = SettingDef::new("settings-theme-source", "settings-theme-source-description");
 const SHOW_WHITESPACE: SettingDef = SettingDef::new(
     "settings-show-whitespace",
     "settings-show-whitespace-description",
@@ -59,16 +56,13 @@ struct FontInputHolder {
 
 #[derive(Clone, Copy)]
 enum ThemeSelection {
-    Global,
+    Fixed,
     Light,
     Dark,
 }
 
 impl SettingsView {
-    pub(super) fn appearance_page(
-        keywords: &impl Fn(Vec<String>) -> Vec<&'static str>,
-        theme_override: bool,
-    ) -> SettingPage {
+    pub(super) fn appearance_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> SettingPage {
         let theme_item = |selection: ThemeSelection, title: String, description: String| {
             SettingItem::render(move |_opts, _window, cx| Self::render_theme_item(cx, selection)).keywords(keywords(
                 vec![
@@ -79,21 +73,16 @@ impl SettingsView {
                 ],
             ))
         };
-        let mut themes = SettingGroup::new()
+        let themes = SettingGroup::new()
             .title(translate!("settings-theme"))
             .item(
-                SettingItem::render(|_opts, _window, cx| Self::render_theme_override_item(cx)).keywords(keywords(
-                    THEME_OVERRIDE.terms(&[translate!("settings-appearance"), translate!("settings-theme")]),
+                SettingItem::render(|_, _, cx| Self::render_theme_source_item(cx)).keywords(keywords(
+                    THEME_SOURCE.terms(&[translate!("settings-appearance"), translate!("settings-theme")]),
                 )),
             );
-        themes = if theme_override {
-            themes.item(theme_item(
-                ThemeSelection::Global,
-                translate!("settings-color-theme"),
-                translate!("settings-color-theme-description"),
-            ))
-        } else {
-            themes
+        let themes = match theme::desktop::theme_source(cx) {
+            ThemeSource::Desktop => themes,
+            ThemeSource::System => themes
                 .item(theme_item(
                     ThemeSelection::Light,
                     translate!("settings-light-theme"),
@@ -103,7 +92,12 @@ impl SettingsView {
                     ThemeSelection::Dark,
                     translate!("settings-dark-theme"),
                     translate!("settings-dark-theme-description"),
-                ))
+                )),
+            ThemeSource::Fixed => themes.item(theme_item(
+                ThemeSelection::Fixed,
+                translate!("settings-color-theme"),
+                translate!("settings-color-theme-description"),
+            )),
         };
         SettingPage::new(translate!("settings-appearance"))
             .header_style(&page_header_style())
@@ -111,15 +105,21 @@ impl SettingsView {
             .group(Self::log_text_group(keywords))
     }
 
-    fn render_theme_override_item(cx: &App) -> AnyElement {
-        switch_row(
+    fn render_theme_source_item(cx: &App) -> AnyElement {
+        let mut options = vec![ThemeSource::System, ThemeSource::Fixed];
+        if theme::desktop::is_available() {
+            options.insert(0, ThemeSource::Desktop);
+        }
+        choice_row(
             cx,
-            "switch-theme-override",
-            &THEME_OVERRIDE,
-            AppState::config(cx).appearance.theme.theme_override,
-            |checked, cx| {
+            "theme-source",
+            THEME_SOURCE.title(),
+            THEME_SOURCE.description(),
+            theme::desktop::theme_source(cx),
+            options,
+            |mode, _, cx| {
                 AppState::update(cx, Changed::THEME, |config| {
-                    config.appearance.theme.theme_override = checked;
+                    config.appearance.theme.mode = mode;
                 });
             },
         )
@@ -129,8 +129,8 @@ impl SettingsView {
         let theme_options = theme::available_themes(cx);
         let appearance = &AppState::config(cx).appearance.theme;
         let (id, title, description, current_theme) = match selection {
-            ThemeSelection::Global => (
-                "theme-global-dropdown-btn",
+            ThemeSelection::Fixed => (
+                "theme-fixed-dropdown-btn",
                 translate!("settings-color-theme"),
                 translate!("settings-color-theme-description"),
                 appearance.theme.clone(),
@@ -177,7 +177,7 @@ impl SettingsView {
                                 AppState::update(cx, Changed::THEME, |config| {
                                     let theme = &mut config.appearance.theme;
                                     let field = match selection {
-                                        ThemeSelection::Global => &mut theme.theme,
+                                        ThemeSelection::Fixed => &mut theme.theme,
                                         ThemeSelection::Light => &mut theme.light_theme,
                                         ThemeSelection::Dark => &mut theme.dark_theme,
                                     };
@@ -325,7 +325,9 @@ impl SettingsView {
             .clone()
             .unwrap_or_default();
         let default_font = cx.theme().mono_font_family.to_string();
-        let holder = window.use_keyed_state("content-font-input", cx, {
+        // A new default makes a new input, to show it as the placeholder.
+        let key = SharedString::from(format!("content-font-input-{default_font}"));
+        let holder = window.use_keyed_state(key, cx, {
             let configured = configured.clone();
             let default_font = default_font.clone();
             move |window, cx| {

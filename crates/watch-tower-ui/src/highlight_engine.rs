@@ -141,7 +141,6 @@ fn gamma(c: f32) -> f32 {
     }
 }
 
-/// A color in the OKLCH space.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Oklch {
     pub lightness: f32,

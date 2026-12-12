@@ -52,10 +52,8 @@ const TAB_FADE_WIDTH: Pixels = px(16.0);
 const TOP_EDGE_TOLERANCE: Pixels = px(1.0);
 const SCROLL_TOLERANCE: Pixels = px(0.5);
 
-/// What a tab shows for its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabLabel {
-    /// The file's name.
     pub name: String,
     /// The folder it is in, shown only when another tab has the same name.
     pub parent: Option<String>,
@@ -86,7 +84,6 @@ pub struct WatchTowerSkin {
     tabs: Rc<SessionTabs>,
 }
 
-// The skin and tab renderer are gpui-kit types without `Debug`.
 impl std::fmt::Debug for WatchTowerSkin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WatchTowerSkin").finish_non_exhaustive()

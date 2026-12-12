@@ -29,7 +29,6 @@ mod widgets;
 use crate::commands::actions::{CloseActiveTab, CloseSettings};
 use crate::commands::recorder::ShortcutRecorder;
 use crate::commands::registry::SETTINGS_WINDOW_CONTEXT;
-use crate::state::AppState;
 use crate::window_frame::draws_window_buttons;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -70,7 +69,6 @@ struct SettingsWindow {
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Where the desktop leaves the title bar to the application, draw one.
         let title_bar = draws_window_buttons(window).then(|| {
             TitleBar::new().child(
                 div()
@@ -289,7 +287,6 @@ impl Render for SettingsView {
             }
         };
 
-        let theme_override = AppState::config(cx).appearance.theme.theme_override;
         div()
             .relative()
             .size_full()
@@ -300,7 +297,7 @@ impl Render for SettingsView {
                     .sidebar_width(SIDEBAR_WIDTH)
                     .sidebar_size_range(SIDEBAR_WIDTH..SIDEBAR_WIDTH)
                     .page(Self::tailing_page(&keywords))
-                    .page(Self::appearance_page(&keywords, theme_override))
+                    .page(Self::appearance_page(&keywords, cx))
                     .page(Self::language_page(&keywords))
                     .page(Self::highlighting_page(&keywords))
                     .page(ShortcutsEditor::page(&keywords, cx))

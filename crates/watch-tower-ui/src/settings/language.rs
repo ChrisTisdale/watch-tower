@@ -87,7 +87,6 @@ impl SettingsView {
                 Self::locale_config(cx).locale.clone(),
                 options,
                 |value, window, cx| {
-                    // Also rebuilds the menus in the new language.
                     AppState::update(cx, Changed::LOCALE, |config| config.locale.locale = value);
                     window.set_window_title(&translate!("settings-title"));
                 },

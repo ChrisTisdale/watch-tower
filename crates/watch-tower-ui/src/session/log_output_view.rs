@@ -126,14 +126,12 @@ const fn follows_after_jump(jump: Jump) -> bool {
     matches!(jump, Jump::Bottom)
 }
 
-/// A row briefly highlighted after a jump to it.
 #[derive(Debug, Clone)]
 struct RowFlash {
     row: usize,
     started: Instant,
 }
 
-/// How strongly a flashing row is drawn in this frame.
 #[derive(Debug, Clone)]
 struct FlashFrame {
     row: usize,
@@ -757,7 +755,6 @@ impl Render for LogOutputView {
             gutter_line_estimate(line_count, indexing, file_len),
             metrics.digit_advance,
         );
-        // The scroll bar was dragged or its track clicked since the last frame.
         if self.scrollbar_moved.replace(false) && self.apply_user_scroll(row_height, cx) {
             // The toolbar observes this view; tell it after this frame.
             cx.defer_in(window, |_, _, cx| cx.notify());

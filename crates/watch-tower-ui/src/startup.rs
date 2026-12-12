@@ -44,7 +44,6 @@ fn on_run(config: AppConfig, mut files: Vec<PathBuf>, cx: &mut App) {
     cx.activate(true);
     trace!("Registering global action handlers");
     register_global_actions(cx);
-    // Binds the keys and builds the menus, which show them.
     shortcuts::apply(cx);
     ShortcutRecorder::init(cx);
 
@@ -54,8 +53,6 @@ fn on_run(config: AppConfig, mut files: Vec<PathBuf>, cx: &mut App) {
         Some(g) => WindowBounds::Windowed(g.bounds()),
         None => WindowBounds::Windowed(default_window_bounds(None, cx)),
     };
-    // On macOS the tab strip is the title bar: the window draws it, and moves
-    // itself from its empty space. Elsewhere the system draws the title bar.
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
         window_min_size: Some(WINDOW_MIN_SIZE),
@@ -79,7 +76,6 @@ fn on_run(config: AppConfig, mut files: Vec<PathBuf>, cx: &mut App) {
             watch_tower
         })
     });
-    // The window opens asynchronously; wait for it so a failure is reported.
     cx.spawn(async move |_| {
         if let Err(err) = opening.await {
             error!(error = %err, "Failed to open primary application window");

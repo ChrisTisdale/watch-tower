@@ -59,14 +59,12 @@ thread_local! {
     static DRAG_PRESSED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// A side of the title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TitleBarSide {
     Left,
     Right,
 }
 
-/// Which of the window's top corners a bar reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TopCorners {
     pub left: bool,
@@ -95,7 +93,6 @@ impl TopCorners {
     }
 }
 
-/// The window buttons a bar carries in the window's top corners.
 pub struct CornerButtons {
     /// The corners the bar reaches, which it rounds to match the window.
     pub corners: TopCorners,
@@ -135,7 +132,6 @@ pub fn menu_bar_is_title_bar(window: &Window) -> bool {
     WINDOW_HAS_MENU_BAR && draws_window_buttons(window)
 }
 
-/// Whether the tab strip stands in for the title bar of `window`.
 #[must_use]
 pub fn tab_strip_is_title_bar(window: &Window) -> bool {
     TAB_STRIP_IS_TITLE_BAR || (draws_window_buttons(window) && !WINDOW_HAS_MENU_BAR)
