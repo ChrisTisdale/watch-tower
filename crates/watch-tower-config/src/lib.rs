@@ -48,7 +48,7 @@ pub use locale_config::{LocaleConfig, NumberFormat, SYSTEM_NUMBER_FORMAT};
 pub use log_view_config::{
     AnsiMode, DEFAULT_CONTENT_FONT_SIZE, LogViewConfig, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE, RowDensity,
 };
-pub use logging_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TracingSpan};
+pub use logging_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan};
 pub use logging_error::LoggingError;
 pub use resolve_error::ResolveError;
 pub use search_config::SearchConfig;
