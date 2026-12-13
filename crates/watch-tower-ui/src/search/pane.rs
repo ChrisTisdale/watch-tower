@@ -48,7 +48,7 @@ use watch_tower_localization::{isolate, translate};
 use watch_tower_search::{MAX_SEARCH_RESULTS, SearchError, SearchProgress, SearchStart, search_file_from};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
-/// How long the "+N new" tag stays after live search finds new matches.
+/// How long the "+N new" tag stays after live search finds matches out of view.
 const NEW_MATCHES_VISIBLE: Duration = Duration::from_secs(3);
 const NEW_MATCHES_FADE_IN: Duration = Duration::from_millis(250);
 
@@ -93,7 +93,11 @@ fn file_change_action(
         return FileChangeAction::Nothing;
     }
     if !live {
-        let changed = cursor.is_some_and(|c| c.content_generation != content_generation || c.file_len != file_len);
+        // The search may have read lines the file's reported length didn't
+        // count yet, so reaching the length it searched to is no change.
+        let changed = cursor.is_some_and(|c| {
+            c.content_generation != content_generation || (c.file_len != file_len && Some(c.end_byte) != file_len)
+        });
         // A running search is checked against the file when it ends.
         return if changed && !running {
             FileChangeAction::MarkOutOfDate
@@ -298,6 +302,7 @@ pub struct SearchPane {
     query_input: Entity<InputState>,
     options: MatchOptions,
     error: Option<QueryError>,
+    launched_query: String,
     searched_query: Option<String>,
     results_view: Entity<SearchResultsView>,
     search_generation: u64,
@@ -305,7 +310,8 @@ pub struct SearchPane {
     cursor: Option<SearchCursor>,
     refresh_pending: bool,
     freshness: Freshness,
-    /// Matches live search appended recently, shown as "+N new" for a moment.
+    /// Matches live search appended out of view recently, shown as "+N new"
+    /// for a moment.
     new_matches: usize,
     /// Restarts the tag's fade-in each time more matches arrive.
     new_matches_batch: usize,
@@ -331,8 +337,13 @@ impl SearchPane {
         cx.subscribe(
             &query_input,
             |this, _, event: &InputEvent, cx| match event {
-                InputEvent::Change => this.start_search(Some(SEARCH_DEBOUNCE), cx),
-                InputEvent::PressEnter { shift, .. } => this.step(!*shift, cx),
+                // Enter can arrive as typed text too; the field drops it but
+                // still reports a change, which must not reset the results.
+                InputEvent::Change if this.query_input.read(cx).value() != this.launched_query => {
+                    this.start_search(Some(SEARCH_DEBOUNCE), cx);
+                }
+                InputEvent::PressEnter { shift: true, .. } => this.step(false, cx),
+                InputEvent::PressEnter { shift: false, .. } => this.submit(cx),
                 _ => {}
             },
         )
@@ -352,6 +363,7 @@ impl SearchPane {
                 case_sensitive: false,
             },
             error: None,
+            launched_query: String::new(),
             searched_query: None,
             results_view,
             search_generation: 0,
@@ -449,9 +461,37 @@ impl SearchPane {
         self.set_live(!self.is_live(), cx);
     }
 
+    #[must_use]
+    pub fn is_tailing_results(&self, cx: &App) -> bool {
+        self.is_live() && self.has_query(cx) && self.results_view.read(cx).is_following()
+    }
+
+    /// Tailing turns live search on; stopping leaves it on.
+    pub fn toggle_tail_results(&mut self, cx: &mut Context<Self>) {
+        let tail = !self.is_tailing_results(cx);
+        debug!(path = %self.file_path.display(), tail, "Toggled tailing search results");
+        self.results_view
+            .update(cx, |view, cx| view.set_following(tail, cx));
+        if tail {
+            self.clear_new_matches();
+            self.set_live(true, cx);
+        }
+        cx.notify();
+    }
+
     pub fn copy_all_results(&self, window: &Window, cx: &mut Context<Self>) {
         self.results_view
             .update(cx, |results, cx| results.copy_all(window, cx));
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.freshness == Freshness::OutOfDate {
+            self.start_search(None, cx);
+        } else if self.cursor.is_some() {
+            self.step(true, cx);
+        } else if self.running.is_none() && self.has_query(cx) {
+            self.start_search(None, cx);
+        }
     }
 
     fn set_case_sensitive(&mut self, case_sensitive: bool, cx: &mut Context<Self>) {
@@ -505,8 +545,7 @@ impl SearchPane {
 
     fn start_search(&mut self, delay: Option<Duration>, cx: &mut Context<Self>) {
         self.cursor = None;
-        self.new_matches = 0;
-        self.hide_new_matches.take();
+        self.clear_new_matches();
         self.refresh_pending = false;
         if self.freshness == Freshness::OutOfDate {
             self.freshness = Freshness::Paused;
@@ -524,6 +563,7 @@ impl SearchPane {
     /// appended; otherwise the results are replaced.
     fn launch(&mut self, resume: Option<SearchResume>, delay: Option<Duration>, cx: &mut Context<Self>) {
         let query = self.query_input.read(cx).value().to_string();
+        self.launched_query.clone_from(&query);
         self.search_generation += 1;
         let generation = self.search_generation;
         // Dropping the previous search cancels it.
@@ -636,9 +676,15 @@ impl SearchPane {
                 });
                 if appending {
                     if !progress.matches.is_empty() {
-                        self.note_new_matches(progress.matches.len(), cx);
-                        self.results_view
+                        let added = progress.matches.len();
+                        let followed = self
+                            .results_view
                             .update(cx, |view, cx| view.append_matches(progress.matches, cx));
+                        if followed {
+                            self.clear_new_matches();
+                        } else {
+                            self.note_new_matches(added, cx);
+                        }
                     }
                 } else {
                     let matcher = watch_tower_search::build_matcher(&self.options, query)
@@ -676,6 +722,11 @@ impl SearchPane {
                 })
                 .ok();
             }));
+    }
+
+    fn clear_new_matches(&mut self) {
+        self.new_matches = 0;
+        self.hide_new_matches.take();
     }
 
     fn render_new_matches(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
@@ -850,6 +901,14 @@ impl SearchPane {
                     .tooltip(translate!("search-live-tooltip"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))),
             )
+            .child(
+                toggle_button(Button::new("tail-results"), self.is_tailing_results(cx), cx)
+                    .icon(IconName::ArrowDown)
+                    .disabled(!self.has_query(cx))
+                    .accessibility_label(translate!("search-tail-label"))
+                    .tooltip(translate!("search-tail-tooltip"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_tail_results(cx))),
+            )
     }
 
     fn render_status(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -952,6 +1011,9 @@ impl Render for SearchPane {
 mod tests {
     use super::*;
     use crate::session::log_output_view::follow_target;
+    use gpui_kit::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
+    use std::io::Write as _;
+    use watch_tower_config::AppConfig;
 
     fn cursor(generation: u64, len: u64, limit_reached: bool) -> SearchCursor {
         SearchCursor {
@@ -962,6 +1024,140 @@ mod tests {
             limit_reached,
             file_len: Some(len),
         }
+    }
+
+    #[gpui_kit::test]
+    fn tailing_results_shows_the_newest_match_and_follows_new_ones(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "match\n".repeat(500)).expect("write file");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(AppState::new(AppConfig::default()));
+        });
+        let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
+        let (pane, cx) =
+            cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+        let append_match = |cx: &mut VisualTestContext| {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .expect("open file");
+            file.write_all(b"match\n").expect("append to file");
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        let results = |pane: &SearchPane, cx: &App| {
+            (
+                pane.results_view.read(cx).len(),
+                pane.results_view.read(cx).current(),
+            )
+        };
+
+        pane.update_in(cx, |pane, window, cx| {
+            pane.query_input
+                .update(cx, |input, cx| input.set_value("match", window, cx));
+            pane.start_search(None, cx);
+            pane.set_live(true, cx);
+        });
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| pane.step(true, cx));
+        append_match(cx);
+        pane.read_with(cx, |pane, cx| {
+            assert_eq!(results(pane, cx), (501, Some(0)));
+            assert_eq!(pane.new_matches, 1, "added out of view");
+        });
+
+        pane.update(cx, |pane, cx| {
+            pane.set_live(false, cx);
+            assert!(!pane.is_tailing_results(cx));
+            pane.toggle_tail_results(cx);
+            assert_eq!(pane.new_matches, 0);
+            assert!(pane.is_live() && pane.is_tailing_results(cx));
+        });
+        cx.run_until_parked();
+        for count in [502, 503] {
+            append_match(cx);
+            pane.read_with(cx, |pane, cx| {
+                assert_eq!(results(pane, cx), (count, None));
+                assert_eq!(pane.new_matches, 0, "added in view");
+                assert!(pane.is_tailing_results(cx));
+            });
+        }
+
+        let scroll = |cx: &mut VisualTestContext, lines: f32| {
+            let bounds = cx.update(|window, _| window.viewport_size());
+            cx.simulate_event(ScrollEvent {
+                position: point(bounds.width / 2.0, bounds.height / 2.0),
+                delta: ScrollDelta::Lines(point(0.0, lines)),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        scroll(cx, 20.0);
+        assert!(
+            !pane.read_with(cx, SearchPane::is_tailing_results),
+            "scrolled up"
+        );
+        append_match(cx);
+        assert_eq!(pane.read_with(cx, |pane, _| pane.new_matches), 1);
+        scroll(cx, -100.0);
+        assert!(
+            pane.read_with(cx, SearchPane::is_tailing_results),
+            "scrolled back"
+        );
+
+        pane.update(cx, |pane, cx| {
+            pane.toggle_tail_results(cx);
+            assert!(pane.is_live() && !pane.is_tailing_results(cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn enter_searches_again_when_out_of_date_and_steps_otherwise(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "match\nmatch\n").expect("write file");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(AppState::new(AppConfig::default()));
+        });
+        let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
+        let (pane, cx) =
+            cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+        let press = |cx: &mut VisualTestContext, keys: &str| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, cx| {
+                let results = pane.results_view.read(cx);
+                (results.len(), results.current())
+            })
+        };
+        pane.update_in(cx, |pane, window, cx| {
+            pane.focus_input(window, cx);
+            pane.query_input
+                .update(cx, |input, cx| input.set_value("match", window, cx));
+            pane.start_search(None, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(press(cx, "enter"), (2, Some(0)), "up to date");
+        cx.executor().advance_clock(SEARCH_DEBOUNCE * 2);
+        assert_eq!(press(cx, "enter"), (2, Some(1)), "still stepping");
+
+        std::fs::write(&path, "match\nmatch\nmatch\n").expect("write file");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.freshness),
+            Freshness::OutOfDate
+        );
+        assert_eq!(press(cx, "enter"), (3, None), "searched again");
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.freshness),
+            Freshness::Paused
+        );
+        assert_eq!(press(cx, "enter"), (3, Some(0)));
+        assert_eq!(press(cx, "shift-enter"), (3, Some(2)));
     }
 
     #[test]
@@ -1006,6 +1202,14 @@ mod tests {
         );
         assert_eq!(
             file_change_action(false, true, true, Some(&c), 1, Some(150)),
+            FileChangeAction::Nothing
+        );
+        let read_ahead = SearchCursor {
+            file_len: Some(80),
+            ..c
+        };
+        assert_eq!(
+            file_change_action(false, true, false, Some(&read_ahead), 1, Some(100)),
             FileChangeAction::Nothing
         );
     }

@@ -26,7 +26,9 @@ use crate::controls::focus_outline;
 use crate::session::clipboard::finish_copy;
 use crate::session::line_gutter::gutter_width;
 use crate::session::line_render::shown_text;
-use crate::session::log_output_view::{LogOutputView, SearchMatcher, search_ranges};
+use crate::session::log_output_view::{
+    FollowChange, LogOutputView, SearchMatcher, UserScrollbar, follow_after_user_scroll, search_ranges, shows_end,
+};
 use crate::session::log_row::{
     HorizontalScroll, RestrictScrollAxis as _, RowContext, RowSpec, is_measure_pass, render_row,
 };
@@ -40,14 +42,12 @@ use gpui_kit::{
     ParentElement as _, Pixels, Render, ScrollEvent, ScrollStrategy, Stateful, Styled as _, Task, UniformList,
     UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 use tracing::{debug, info, trace, warn};
 use watch_tower_search::SearchMatch;
 use watch_tower_tail::{LineCopy, LineCopyError, MAX_COPY_BYTES};
-
-fn pinned_to_newest(offset_y: f32, max_offset_y: f32) -> bool {
-    -offset_y >= max_offset_y - 2.0
-}
 
 #[derive(Debug)]
 pub struct SearchResultsView {
@@ -58,6 +58,8 @@ pub struct SearchResultsView {
     h_scroll: HorizontalScroll,
     focus_handle: FocusHandle,
     selection: RowSelection,
+    follow: Follow,
+    scrollbar_moved: Rc<Cell<bool>>,
     stale: bool,
     copy_task: Option<Task<()>>,
 }
@@ -73,6 +75,8 @@ impl SearchResultsView {
             h_scroll: HorizontalScroll::default(),
             focus_handle: cx.focus_handle(),
             selection: RowSelection::default(),
+            follow: Follow::On,
+            scrollbar_moved: Rc::default(),
             stale: false,
             copy_task: None,
         }
@@ -112,23 +116,40 @@ impl SearchResultsView {
         self.matcher = query_matcher;
         self.stale = false;
         self.selection.clear();
+        if self.follow != Follow::Off {
+            self.follow = Follow::On;
+        }
         self.h_scroll.reset();
         self.scroll_to_newest();
         cx.notify();
     }
 
-    /// Keeps the newest match in view only if the list was already at the
-    /// bottom and no result is selected, so reading older results isn't
-    /// interrupted.
-    pub fn append_matches(&mut self, matches: Vec<SearchMatch>, cx: &mut Context<Self>) {
+    /// Keeps the newest match in view while following, so reading older
+    /// results isn't interrupted. Returns whether it was kept in view.
+    pub fn append_matches(&mut self, matches: Vec<SearchMatch>, cx: &mut Context<Self>) -> bool {
         trace!(count = matches.len(), "SearchResultsView appending matches");
-        let pinned = {
-            let base = &self.scroll_handle.0.borrow().base_handle;
-            pinned_to_newest(f32::from(base.offset().y), f32::from(base.max_offset().y))
-        };
         self.matches.extend(matches);
-        if pinned && self.selection.cursor.is_none() {
+        let following = self.is_following();
+        if following {
             self.scroll_to_newest();
+        }
+        cx.notify();
+        following
+    }
+
+    #[must_use]
+    pub const fn is_following(&self) -> bool {
+        matches!(self.follow, Follow::On)
+    }
+
+    pub fn set_following(&mut self, following: bool, cx: &mut Context<Self>) {
+        debug!(following, "Setting whether search results are followed");
+        if following {
+            self.follow = Follow::On;
+            self.selection.clear();
+            self.scroll_to_newest();
+        } else {
+            self.follow = Follow::Off;
         }
         cx.notify();
     }
@@ -216,15 +237,48 @@ impl SearchResultsView {
         }
         let next = step_target(self.selection.cursor, forward, count);
         self.selection.select_only(next);
+        self.stop_for_selection();
         self.scroll_handle
             .scroll_to_item(next, ScrollStrategy::Nearest);
         self.open_result(next, cx);
         cx.notify();
     }
 
+    const fn stop_for_selection(&mut self) {
+        if !matches!(self.follow, Follow::Off) {
+            self.follow = Follow::StoppedBySelection;
+        }
+    }
+
+    /// Stops or resumes following after the user scrolled, by the list's
+    /// position now. Returns whether following changed; the caller notifies.
+    fn apply_user_scroll(&mut self, row_height: Pixels) -> bool {
+        let at_end = {
+            let state = self.scroll_handle.0.borrow();
+            let base = &state.base_handle;
+            shows_end(-base.offset().y, base.max_offset().y, row_height / 2.0)
+        };
+        let stopped_by_scroll = matches!(self.follow, Follow::StoppedByScroll);
+        match follow_after_user_scroll(self.is_following(), stopped_by_scroll, at_end) {
+            FollowChange::Keep => false,
+            FollowChange::Stop => {
+                self.follow = Follow::StoppedByScroll;
+                // A scroll to the newest match queued by an append must not
+                // undo the user's.
+                self.scroll_handle.0.borrow_mut().deferred_scroll_to_item = None;
+                true
+            }
+            FollowChange::Resume => {
+                self.follow = Follow::On;
+                true
+            }
+        }
+    }
+
     fn handle_row_click(&mut self, row_ix: usize, shift: bool, cmd_or_ctrl: bool, cx: &mut Context<Self>) {
         trace!(row_ix, shift, cmd_or_ctrl, "SearchResultsView row clicked");
         self.selection.click(row_ix, shift, cmd_or_ctrl);
+        self.stop_for_selection();
         if !shift && !cmd_or_ctrl {
             self.open_result(row_ix, cx);
         }
@@ -250,6 +304,7 @@ impl SearchResultsView {
             .selection
             .move_cursor(movement, extend, self.matches.len(), page, 0)
         {
+            self.stop_for_selection();
             self.scroll_handle
                 .scroll_to_item(row, ScrollStrategy::Nearest);
             cx.notify();
@@ -370,6 +425,16 @@ const fn step_target(cursor: Option<usize>, forward: bool, count: usize) -> usiz
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Follow {
+    On,
+    /// Scrolled away from the newest match; scrolling back resumes.
+    StoppedByScroll,
+    StoppedBySelection,
+    /// Turned off by hand, which new results don't change.
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CopyPiece {
     shown: String,
@@ -427,6 +492,10 @@ impl Render for SearchResultsView {
             self.matches.last().map_or(0, |m| m.line_index + 1),
             metrics.digit_advance,
         );
+        if self.scrollbar_moved.replace(false) && self.apply_user_scroll(row_height) {
+            // The search bar observes this view; tell it after this frame.
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
         let focused = self.focus_handle.contains_focused(window, cx);
         let list = self.render_list(count, metrics, gutter, focused, cx);
         let theme = cx.theme();
@@ -456,6 +525,10 @@ impl Render for SearchResultsView {
                 if this.h_scroll.handle_scroll(event, row_height) {
                     cx.notify();
                 }
+                let delta = event.delta.pixel_delta(row_height);
+                if delta.y.abs() > delta.x.abs() && this.apply_user_scroll(row_height) {
+                    cx.notify();
+                }
             }))
             .child(
                 div()
@@ -467,7 +540,10 @@ impl Render for SearchResultsView {
                     .child(self.h_scroll.measure()),
             )
             .child(list)
-            .child(Scrollbar::vertical(&self.scroll_handle))
+            .child(Scrollbar::vertical(&UserScrollbar {
+                list: self.scroll_handle.clone(),
+                moved: Rc::clone(&self.scrollbar_moved),
+            }))
             .child(
                 div()
                     .absolute()
@@ -486,18 +562,31 @@ mod tests {
     use super::*;
     use rstest::rstest;
 
-    #[rstest]
-    #[case::everything_fits(0.0, 0.0, true)]
-    #[case::at_the_end(-440.0, 440.0, true)]
-    #[case::within_rounding(-439.0, 440.0, true)]
-    #[case::scrolled_up(-200.0, 440.0, false)]
-    #[case::at_the_top(0.0, 440.0, false)]
-    fn a_list_at_its_bottom_is_pinned_to_the_newest_match(
-        #[case] offset: f32,
-        #[case] max_offset: f32,
-        #[case] pinned: bool,
-    ) {
-        assert_eq!(pinned_to_newest(offset, max_offset), pinned);
+    #[gpui_kit::test]
+    fn appended_matches_are_followed_until_stopped(cx: &mut gpui_kit::TestAppContext) {
+        let found = |line_index| SearchMatch {
+            line_index,
+            text: "match".into(),
+            truncated: false,
+        };
+        let view = cx.new(|cx| SearchResultsView::new(WeakEntity::new_invalid(), cx));
+        view.update(cx, |view, cx| {
+            assert!(view.append_matches(vec![found(0)], cx));
+            view.step(true, cx);
+            assert!(!view.append_matches(vec![found(1)], cx));
+            assert_eq!(view.len(), 2);
+            view.set_following(true, cx);
+            assert_eq!(view.current(), None);
+            assert!(view.append_matches(vec![found(2)], cx));
+
+            view.step(true, cx);
+            view.set_matches(vec![found(0)], None, cx);
+            assert!(view.is_following(), "new results are followed");
+            view.set_following(false, cx);
+            view.step(true, cx);
+            view.set_matches(vec![found(0)], None, cx);
+            assert!(!view.is_following(), "turned off by hand");
+        });
     }
 
     #[rstest]

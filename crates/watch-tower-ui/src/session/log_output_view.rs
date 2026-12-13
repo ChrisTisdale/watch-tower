@@ -94,18 +94,20 @@ fn gutter_line_estimate(line_count: usize, indexing: bool, file_len: Option<u64>
     line_count.max(estimate)
 }
 
-fn shows_end(scrolled: Pixels, max_scroll: Pixels, tolerance: Pixels) -> bool {
+#[must_use]
+pub fn shows_end(scrolled: Pixels, max_scroll: Pixels, tolerance: Pixels) -> bool {
     max_scroll <= px(0.0) || scrolled >= max_scroll - tolerance
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FollowChange {
+pub enum FollowChange {
     Keep,
     Stop,
     Resume,
 }
 
-const fn follow_after_user_scroll(following: bool, stopped_by_scroll: bool, at_end: bool) -> FollowChange {
+#[must_use]
+pub const fn follow_after_user_scroll(following: bool, stopped_by_scroll: bool, at_end: bool) -> FollowChange {
     if following && !at_end {
         FollowChange::Stop
     } else if !following && stopped_by_scroll && at_end {
@@ -142,13 +144,13 @@ fn flash_opacity(elapsed: Duration) -> Option<f32> {
     (elapsed < FLASH_DURATION).then(|| FLASH_OPACITY * (1.0 - elapsed.as_secs_f32() / FLASH_DURATION.as_secs_f32()))
 }
 
-/// The log's vertical scroll bar handle. It records when the user drags the
-/// thumb or clicks the track, which programmatic scrolls (applied by the list
-/// itself) never do.
+/// The vertical scroll bar handle of a list that can follow its end. It
+/// records when the user drags the thumb or clicks the track, which
+/// programmatic scrolls (applied by the list itself) never do.
 #[derive(Debug, Clone)]
-struct UserScrollbar {
-    list: UniformListScrollHandle,
-    moved: Rc<Cell<bool>>,
+pub struct UserScrollbar {
+    pub list: UniformListScrollHandle,
+    pub moved: Rc<Cell<bool>>,
 }
 
 impl ScrollbarHandle for UserScrollbar {
