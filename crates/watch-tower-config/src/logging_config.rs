@@ -22,11 +22,12 @@ use crate::logging_error::{
 };
 use crate::{AppDirectories, InvalidValue, LoggingError, StringOrI64Visitor};
 use bitflags::bitflags;
-use chrono::format::StrftimeItems;
+use jiff::ZonedDateTime;
+use jiff::fmt::strtime;
 use serde::{Deserialize, Deserializer, Serialize};
 use snafu::ResultExt;
 use std::env;
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -35,8 +36,8 @@ use tracing::level_filters::LevelFilter;
 use tracing::subscriber;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_log::{LogTracer, log};
-use tracing_subscriber::fmt::format::FmtSpan;
-use tracing_subscriber::fmt::time::ChronoLocal;
+use tracing_subscriber::fmt::format::{FmtSpan, Writer};
+use tracing_subscriber::fmt::time::FormatTime;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{Layer, Registry, reload};
 
@@ -216,7 +217,7 @@ impl From<TracingSpan> for FmtSpan {
 }
 
 impl Display for TracingSpan {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_empty() {
             return f.write_str("None");
         }
@@ -308,7 +309,7 @@ fn default_logging_file() -> PathBuf {
     PathBuf::from(DEFAULT_LOG_FILE)
 }
 
-/// A valid [`chrono::format::strftime`] format; the logger panics on others.
+/// A valid [`jiff::fmt::strtime`] format.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
 #[serde(try_from = "String", into = "String")]
 pub struct TimestampFormat(String);
@@ -338,8 +339,7 @@ impl FromStr for TimestampFormat {
         if format.is_empty() {
             return Ok(Self::default());
         }
-        StrftimeItems::new(format)
-            .parse()
+        strtime::format(format, &ZonedDateTime::now())
             .map(|_| Self(format.to_owned()))
             .map_err(|_| {
                 InvalidValue::new(
@@ -348,6 +348,12 @@ impl FromStr for TimestampFormat {
                     "a strftime format such as %H:%M:%S",
                 )
             })
+    }
+}
+
+impl FormatTime for TimestampFormat {
+    fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
+        write!(w, "{}", ZonedDateTime::now().strftime(&self.0))
     }
 }
 
@@ -465,7 +471,7 @@ impl LoggingConfig {
                     .and_then(
                         tracing_subscriber::fmt::layer()
                             .$format()
-                            .with_timer(ChronoLocal::new(self.timestamp_format.clone().into()))
+                            .with_timer(self.timestamp_format.clone())
                             .with_ansi(false)
                             .with_writer(writer)
                             .with_file(true)
@@ -698,7 +704,7 @@ mod tests {
     #[rstest]
     #[case("%")]
     #[case("%H:%")]
-    #[case("%Y-%Q")]
+    #[case("%Y-%E")]
     fn unusable_timestamp_formats_are_rejected(#[case] format: &str) {
         assert!(format.parse::<TimestampFormat>().is_err());
         assert!(toml::from_str::<LoggingConfig>(&format!("timestamp_format = '{format}'")).is_err());

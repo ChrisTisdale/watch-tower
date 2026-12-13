@@ -46,7 +46,7 @@ const TIMESTAMP_FORMAT: SettingDef = SettingDef::new(
 );
 const LOG_SPANS: SettingDef = SettingDef::new("settings-log-spans", "settings-log-spans-description");
 
-const TIMESTAMP_CODES_URL: &str = "https://docs.rs/chrono/0.4/chrono/format/strftime/index.html";
+const TIMESTAMP_CODES_URL: &str = "https://docs.rs/jiff/1/jiff/fmt/strtime/index.html#conversion-specifications";
 
 struct TimestampInputHolder {
     input: Entity<InputState>,
