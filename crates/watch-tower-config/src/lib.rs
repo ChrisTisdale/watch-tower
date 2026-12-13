@@ -31,6 +31,7 @@ mod logging_config;
 mod logging_error;
 pub mod path_resolver;
 mod resolve_error;
+mod rolling_log_file;
 mod search_config;
 mod shortcuts_config;
 mod visitor;

@@ -7,4 +7,6 @@ extend-exclude = [
     "*.icns",
     "*.ico",
     "*.png",
+    "*.ttf",
+    "resources/fonts/",
 ]

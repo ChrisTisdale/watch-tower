@@ -61,7 +61,7 @@ pub enum LoggingError {
         /// The log folder.
         path: std::path::PathBuf,
         /// The underlying error.
-        source: tracing_appender::rolling::InitError,
+        source: std::io::Error,
     },
     /// Logging was already set up.
     #[snafu(display("Logging is already initialized"))]

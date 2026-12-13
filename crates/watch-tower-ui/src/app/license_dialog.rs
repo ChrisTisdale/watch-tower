@@ -25,7 +25,13 @@ use watch_tower_localization::translate;
 const DIALOG_WIDTH: f32 = 640.0;
 const MAX_TEXT_HEIGHT: f32 = 560.0;
 const WINDOW_HEIGHT_SHARE: f32 = 0.65;
-const LICENSE: &str = include_str!("../../../../LICENSE.md");
+/// The license of Watch Tower, then those of the font compiled into it, whose
+/// notices have to come with every copy.
+const LICENSES: &str = concat!(
+    include_str!("../../../../LICENSE.md"),
+    "\n\n---\n\n",
+    include_str!("../../../../resources/fonts/roboto-mono/LICENSES.md"),
+);
 
 pub fn open(window: &mut Window, cx: &mut App) {
     info!("Opening the license dialog");
@@ -42,7 +48,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
                     .w_full()
                     .h(text_height)
                     .text_sm()
-                    .child(TextView::markdown("license-text", LICENSE).scrollable(true)),
+                    .child(TextView::markdown("license-text", LICENSES).scrollable(true)),
             )
     });
 }

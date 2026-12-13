@@ -18,11 +18,13 @@
 
 pub mod desktop;
 pub mod level_colors;
+pub mod mono_font;
 
 use crate::state::AppState;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, SharedString};
 use level_colors::LevelColors;
+use mono_font::MONO_FONT_FAMILY;
 use std::path::PathBuf;
 use std::rc::Rc;
 use tracing::{debug, error, info, trace, warn};
@@ -45,6 +47,32 @@ fn source_custom_themes_dir() -> Option<PathBuf> {
             None
         }
     }
+}
+
+/// Starts GPUI Kit with Watch Tower's own monospace font.
+///
+/// The font is set first because GPUI Kit checks, as it starts, whether its
+/// default font is installed, by looking up one that can't exist. GPUI logs
+/// that as a warning. It doesn't check a font the application chose.
+pub fn init_gpui_kit(cx: &mut App) {
+    if let Err(err) = mono_font::register(cx) {
+        error!("Failed to load the bundled font: {err}");
+        gpui_kit::init(cx);
+        return;
+    }
+    let mut theme = Theme::default();
+    theme.mono_font_family = MONO_FONT_FAMILY.into();
+    cx.set_global(theme);
+    gpui_kit::init(cx);
+
+    // GPUI Kit only sets its default themes on a theme it made itself.
+    let registry = ThemeRegistry::global(cx);
+    let light = Rc::clone(registry.default_light_theme());
+    let dark = Rc::clone(registry.default_dark_theme());
+    let theme = Theme::global_mut(cx);
+    theme.light_theme = light;
+    theme.dark_theme = dark;
+    Theme::change(ThemeMode::Light, None, cx);
 }
 
 pub fn init_and_watch(cx: &mut App) {
@@ -151,4 +179,25 @@ pub fn available_themes(cx: &App) -> Vec<ThemeOption> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn gpui_kit_starts_with_the_bundled_font_and_its_default_themes(cx: &TestAppContext) {
+        cx.update(|cx| {
+            init_gpui_kit(cx);
+            let registry = ThemeRegistry::global(cx);
+            let theme = Theme::global(cx);
+            assert_eq!(theme.mono_font_family, MONO_FONT_FAMILY);
+            assert!(Rc::ptr_eq(
+                &theme.light_theme,
+                registry.default_light_theme()
+            ));
+            assert!(Rc::ptr_eq(&theme.dark_theme, registry.default_dark_theme()));
+        });
+    }
 }

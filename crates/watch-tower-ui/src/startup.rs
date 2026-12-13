@@ -34,7 +34,7 @@ use watch_tower_platform as app_icon;
 fn on_run(config: AppConfig, mut files: Vec<PathBuf>, cx: &mut App) {
     info!("Starting Watch Tower application runtime");
     debug!("Initializing gpui-kit runtime subsystem");
-    gpui_kit::init(cx);
+    theme::init_gpui_kit(cx);
     cx.set_global(AppState::new(config));
     AppState::flush_on_quit(cx);
 

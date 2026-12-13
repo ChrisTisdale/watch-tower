@@ -228,23 +228,16 @@ impl EmptyStateView {
                     cx,
                 );
             });
-        h_flex()
-            .w_full()
-            .items_center()
-            .gap_1()
-            .child(row)
-            .when(!entry.exists, |line| {
-                line.child(
-                    Button::new(("empty-recent-remove", ix))
-                        .ghost()
-                        .small()
-                        .icon(IconName::Close)
-                        .accessibility_label(translate!("empty-recent-remove", { "name" => name.clone() }))
-                        .on_click(move |_, window, cx| {
-                            window.dispatch_action(Box::new(RemoveRecentFile { path: path.clone() }), cx);
-                        }),
-                )
-            })
+        h_flex().w_full().items_center().gap_1().child(row).child(
+            Button::new(("empty-recent-remove", ix))
+                .ghost()
+                .small()
+                .icon(IconName::Close)
+                .accessibility_label(translate!("empty-recent-remove", { "name" => name }))
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(Box::new(RemoveRecentFile { path: path.clone() }), cx);
+                }),
+        )
     }
 
     fn action_row(action: EmptyStateAction, muted: gpui_kit::Hsla, window: &Window) -> impl IntoElement {
