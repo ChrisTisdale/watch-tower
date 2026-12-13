@@ -20,37 +20,91 @@
 //! system menu bar shows the application's menus. Where the desktop leaves
 //! the title bar to the application, it is the title bar too: it carries the
 //! window buttons and moves the window from its empty space.
+//!
+//! macOS asks which items have a handler as a menu opens and grays out the
+//! rest. Here the window asks after each frame it draws, because the handlers
+//! depend on what has the focus and on what the frame rendered.
 
 use crate::commands::menus::MenuRevision;
 use crate::style::MENU_BAR_HEIGHT;
 use crate::window_frame::{TitleBarSide, menu_bar_is_title_bar, window_buttons, window_drag_region};
 use gpui_kit::component::menu::AppMenuBar;
-use gpui_kit::component::{ActiveTheme as _, h_flex, window_corner_radii};
+use gpui_kit::component::{ActiveTheme as _, GlobalState, h_flex, window_corner_radii};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, OwnedMenuItem, ParentElement as _,
+    Render, Styled as _, Subscription, Window, div, px,
 };
+use std::collections::HashSet;
+
+/// The key context of an open menu, which has the focus while it is open.
+const OPEN_MENU_CONTEXT: &str = "PopupMenu";
 
 pub struct MenuBar {
     menus: Entity<AppMenuBar>,
+    /// The names of the actions nothing would handle, shown grayed out.
+    unavailable: HashSet<&'static str>,
     _revision_subscription: Subscription,
 }
 
 impl MenuBar {
-    pub fn new<V: 'static>(cx: &mut Context<V>) -> Self {
-        let menus = AppMenuBar::new(cx);
-        let reload = menus.clone();
-        let revision_subscription = cx.observe_global::<MenuRevision>(move |_, cx| {
-            reload.update(cx, AppMenuBar::reload);
-        });
-        Self {
-            menus,
-            _revision_subscription: revision_subscription,
+    pub fn new(cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| Self {
+            menus: AppMenuBar::new(cx),
+            unavailable: HashSet::new(),
+            _revision_subscription: cx.observe_global::<MenuRevision>(|this: &mut Self, cx| this.reload(cx)),
+        })
+    }
+
+    /// Grays out the items that would do nothing with the current focus.
+    fn refresh_availability(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // An open menu has the focus itself, but its items act on what had it
+        // before. Reloading would also close it.
+        if window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains(OPEN_MENU_CONTEXT))
+        {
+            return;
+        }
+        let unavailable = GlobalState::global(cx)
+            .app_menus()
+            .iter()
+            .flat_map(|menu| &menu.items)
+            .filter_map(|item| match item {
+                OwnedMenuItem::Action { action, .. } => Some(action),
+                _ => None,
+            })
+            .filter(|action| !window.is_action_available(action.as_ref(), cx))
+            .map(|action| action.name())
+            .collect();
+        if self.unavailable != unavailable {
+            self.unavailable = unavailable;
+            self.reload(cx);
         }
     }
 
-    pub fn render(&self, window: &Window, cx: &App) -> AnyElement {
+    fn reload(&self, cx: &mut Context<Self>) {
+        let mut menus = GlobalState::global(cx).app_menus().to_vec();
+        for item in menus.iter_mut().flat_map(|menu| &mut menu.items) {
+            if let OwnedMenuItem::Action {
+                action, disabled, ..
+            } = item
+            {
+                *disabled = self.unavailable.contains(action.name());
+            }
+        }
+        GlobalState::global_mut(cx).set_app_menus(menus);
+        self.menus.update(cx, AppMenuBar::reload);
+    }
+}
+
+impl Render for MenuBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Deferred until this frame is the one on screen.
+        cx.defer_in(window, |this, window, cx| {
+            this.refresh_availability(window, cx);
+        });
         let theme = cx.theme();
         let is_title_bar = menu_bar_is_title_bar(window);
         let radii = window_corner_radii(window, cx);
@@ -78,6 +132,99 @@ impl MenuBar {
                 div().id("menu-bar-drag").h_full().flex_1(),
             ))
             .children(window_buttons(TitleBarSide::Right, window, cx))
-            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::actions::{About, CopySelection, JumpToTop};
+    use crate::commands::menus;
+    use gpui_kit::{FocusHandle, Modifiers, TestAppContext, VisualTestContext, point};
+
+    struct TestView {
+        bar: Entity<MenuBar>,
+        log: FocusHandle,
+        other: FocusHandle,
+    }
+
+    impl Render for TestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .on_action(|_: &About, _, _| {})
+                .child(self.bar.clone())
+                .child(
+                    div()
+                        .id("log")
+                        .track_focus(&self.log)
+                        .on_action(|_: &CopySelection, _, _| {}),
+                )
+                .child(div().id("other").track_focus(&self.other))
+        }
+    }
+
+    fn is_disabled(name: &str, cx: &mut VisualTestContext) -> bool {
+        cx.update(|_, cx| {
+            GlobalState::global(cx)
+                .app_menus()
+                .iter()
+                .flat_map(|menu| &menu.items)
+                .find_map(|item| match item {
+                    OwnedMenuItem::Action {
+                        action, disabled, ..
+                    } if action.name() == name => Some(*disabled),
+                    _ => None,
+                })
+                .expect("the action is in a menu")
+        })
+    }
+
+    fn focus(handle: &FocusHandle, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| handle.focus(window, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn items_nothing_handles_are_disabled(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            menus::rebuild(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| TestView {
+            bar: MenuBar::new(cx),
+            log: cx.focus_handle(),
+            other: cx.focus_handle(),
+        });
+        let (log, other) = view.read_with(cx, |view, _| (view.log.clone(), view.other.clone()));
+        let copy = gpui_kit::Action::name(&CopySelection);
+
+        focus(&other, cx);
+        assert!(is_disabled(copy, cx), "nothing focused copies");
+        assert!(!is_disabled(gpui_kit::Action::name(&About), cx));
+
+        focus(&log, cx);
+        assert!(!is_disabled(copy, cx), "the focused log copies");
+        assert!(is_disabled(gpui_kit::Action::name(&JumpToTop), cx));
+
+        cx.update(|_, cx| menus::rebuild(cx));
+        assert!(
+            is_disabled(gpui_kit::Action::name(&JumpToTop), cx),
+            "a rebuild keeps the items disabled"
+        );
+
+        // Any menu title will do: an open menu takes the focus.
+        cx.simulate_click(point(px(16.0), px(16.0)), Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            !cx.update(|window, _| log.is_focused(window)),
+            "a menu is open"
+        );
+        assert!(!is_disabled(copy, cx), "an open menu acts on the log");
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| log.is_focused(window)));
+        assert!(!is_disabled(copy, cx));
     }
 }

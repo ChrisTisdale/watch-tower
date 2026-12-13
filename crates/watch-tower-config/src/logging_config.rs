@@ -35,6 +35,7 @@ use tracing::subscriber;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_log::{LogTracer, log};
 use tracing_subscriber::fmt::format::FmtSpan;
+use tracing_subscriber::fmt::time::ChronoLocal;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{Layer, Registry, reload};
 
@@ -44,6 +45,10 @@ const DEFAULT_LOG_FILE: &str = "watchtower.log";
 
 /// Every log file ends in this, so retention never deletes other files.
 const LOG_FILE_SUFFIX: &str = "log";
+
+/// Local time to the microsecond, then its offset from UTC:
+/// `2026-01-31T18:05:09.123456-05:00`.
+const TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.6f%:z";
 
 config_enum! {
     /// The most detailed level of diagnostic messages written.
@@ -233,7 +238,7 @@ impl Display for TracingSpan {
 }
 
 config_enum! {
-    /// How often a new diagnostic log file is started.
+    /// How often a new diagnostic log file is started, by UTC.
     pub enum RotationType("log rotation") {
         /// A new file each hour.
         Hourly = 1 => "hourly",
@@ -403,6 +408,7 @@ impl LoggingConfig {
                     .and_then(
                         tracing_subscriber::fmt::layer()
                             .$format()
+                            .with_timer(ChronoLocal::new(TIMESTAMP_FORMAT.to_owned()))
                             .with_ansi(false)
                             .with_writer(writer)
                             .with_file(true)
@@ -596,5 +602,28 @@ mod tests {
     #[case("", "watchtower")]
     fn log_files_always_use_a_stem_prefix_and_log_suffix(#[case] file: &str, #[case] prefix: &str) {
         assert_eq!(LoggingConfig::log_file_prefix(Path::new(file)), prefix);
+    }
+
+    #[rstest]
+    #[case(LoggingFormat::Compact)]
+    #[case(LoggingFormat::Pretty)]
+    #[case(LoggingFormat::Json)]
+    fn timestamps_give_their_offset_from_utc(#[case] format: LoggingFormat) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
+        let config = LoggingConfig {
+            format,
+            ..LoggingConfig::default()
+        };
+        let layer = config.build_layer(DynamicWriter(Arc::new(Mutex::new(writer))));
+        subscriber::with_default(Registry::default().with(layer), || {
+            tracing::warn!("hello");
+        });
+        let output = std::fs::read_to_string(file.path()).unwrap();
+        let start = output.find(|c: char| c.is_ascii_digit()).unwrap();
+        let timestamp = &output[start..start + "2026-01-31T18:05:09.123456-05:00".len()];
+        let offset = &timestamp["2026-01-31T18:05:09.123456".len()..];
+        assert!(offset.starts_with(['+', '-']), "{output}");
+        assert_eq!(offset.find(':'), Some(3), "{output}");
     }
 }

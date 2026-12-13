@@ -66,7 +66,7 @@ struct PendingGeometry {
 
 pub struct WatchTower {
     dock_area: Entity<DockArea>,
-    menu_bar: Option<MenuBar>,
+    menu_bar: Option<Entity<MenuBar>>,
     _dock_skin: Option<Rc<DockSkin>>,
     focus_handle: FocusHandle,
     open_sessions: Vec<Entity<FileSessionPanel>>,
@@ -697,7 +697,7 @@ impl Render for WatchTower {
                 cx.notify();
             }));
         Self::on_tab_actions(root, cx)
-            .children(self.menu_bar.as_ref().map(|bar| bar.render(window, cx)))
+            .children(self.menu_bar.clone())
             .child(
                 div()
                     .flex_1()

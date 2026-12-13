@@ -17,4 +17,10 @@ workspace = true
 clap = { workspace = true }
 png = { version = "0.18.1" }
 resvg = { version = "0.51.0", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
 snafu = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+tempfile = { workspace = true }

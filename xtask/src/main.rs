@@ -19,6 +19,7 @@
 //! Workspace tasks, run with `cargo xtask <task>`.
 
 mod icons;
+mod licenses;
 
 use clap::{Parser, Subcommand};
 use snafu::{ResultExt, Snafu};
@@ -32,18 +33,28 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Task {
+    /// Render the application icons.
     Icons,
+    /// Collect the licenses of the dependencies.
+    Licenses {
+        /// Fail if the collected licenses are out of date, without writing.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Debug, Snafu)]
 enum XtaskError {
     #[snafu(display("Failed to render the icons"))]
     Icons { source: icons::IconError },
+    #[snafu(display("Failed to collect the licenses"))]
+    Licenses { source: licenses::LicenseError },
 }
 
 #[snafu::report]
 fn main() -> Result<(), XtaskError> {
     match Cli::parse().task {
         Task::Icons => icons::run().context(IconsSnafu),
+        Task::Licenses { check } => licenses::run(check).context(LicensesSnafu),
     }
 }
