@@ -20,7 +20,6 @@ use crate::config_enum::config_enum;
 use crate::logging_error::{
     CreateAppenderSnafu, CreateLogDirectorySnafu, ResolveLogDirectorySnafu, SetGlobalDefaultSnafu, SetLoggerSnafu,
 };
-use crate::rolling_log_file::RollingLogFile;
 use crate::{AppDirectories, InvalidValue, LoggingError, StringOrI64Visitor};
 use bitflags::bitflags;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -33,6 +32,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_log::{LogTracer, log};
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::fmt::time::ChronoLocal;
@@ -42,6 +42,9 @@ use tracing_subscriber::{Layer, Registry, reload};
 const SPANS: &str = "none or new or enter or exit or close or all";
 
 const DEFAULT_LOG_FILE: &str = "watchtower.log";
+
+/// Every log file ends in this, so retention never deletes other files.
+const LOG_FILE_SUFFIX: &str = "log";
 
 /// Local time to the microsecond, then its offset from UTC:
 /// `2026-01-31T18:05:09.123456-05:00`.
@@ -235,13 +238,22 @@ impl Display for TracingSpan {
 }
 
 config_enum! {
-    /// How often a new diagnostic log file is started, by local time.
+    /// How often a new diagnostic log file is started, by UTC.
     pub enum RotationType("log rotation") {
         /// A new file each hour.
         Hourly = 1 => "hourly",
         /// A new file each day.
         #[default]
         Daily = 2 => "daily",
+    }
+}
+
+impl From<RotationType> for Rotation {
+    fn from(value: RotationType) -> Self {
+        match value {
+            RotationType::Hourly => Self::HOURLY,
+            RotationType::Daily => Self::DAILY,
+        }
     }
 }
 
@@ -416,7 +428,7 @@ impl LoggingConfig {
         }
     }
 
-    fn rolling_appender(&self, app_directories: &AppDirectories) -> Result<RollingLogFile, LoggingError> {
+    fn rolling_appender(&self, app_directories: &AppDirectories) -> Result<RollingFileAppender, LoggingError> {
         let log_dir = self
             .logging_path
             .as_ref()
@@ -427,13 +439,13 @@ impl LoggingConfig {
             .parent()
             .map_or_else(|| base.clone(), |parent| Self::get_log_path(&base, parent));
         Self::create_directory_if_necessary(&dir).context(CreateLogDirectorySnafu { path: &dir })?;
-        RollingLogFile::open(
-            dir.clone(),
-            Self::log_file_prefix(&self.file),
-            self.rotation,
-            self.max_log_files,
-        )
-        .context(CreateAppenderSnafu { path: dir })
+        RollingFileAppender::builder()
+            .rotation(self.rotation.into())
+            .max_log_files(self.max_log_files)
+            .filename_prefix(Self::log_file_prefix(&self.file))
+            .filename_suffix(LOG_FILE_SUFFIX)
+            .build(&dir)
+            .context(CreateAppenderSnafu { path: dir })
     }
 
     fn log_file_prefix(path: &Path) -> String {
