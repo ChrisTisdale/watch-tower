@@ -9769,7 +9769,11 @@ dependencies = [
  "clap",
  "png",
  "resvg 0.51.0",
+ "rstest",
+ "serde",
+ "serde_json",
  "snafu",
+ "tempfile",
 ]
 
 [[package]]

@@ -25,12 +25,14 @@ use watch_tower_localization::translate;
 const DIALOG_WIDTH: f32 = 640.0;
 const MAX_TEXT_HEIGHT: f32 = 560.0;
 const WINDOW_HEIGHT_SHARE: f32 = 0.65;
-/// The license of Watch Tower, then those of the font compiled into it, whose
-/// notices have to come with every copy.
+/// The license of Watch Tower, then those of the font and crates compiled into
+/// it, whose notices have to come with every copy.
 const LICENSES: &str = concat!(
     include_str!("../../../../LICENSE.md"),
     "\n\n---\n\n",
     include_str!("../../../../resources/fonts/roboto-mono/LICENSES.md"),
+    "\n\n---\n\n",
+    include_str!("../../../../resources/third-party-licenses.md"),
 );
 
 pub fn open(window: &mut Window, cx: &mut App) {
