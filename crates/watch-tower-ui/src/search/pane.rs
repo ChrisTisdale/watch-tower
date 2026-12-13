@@ -303,6 +303,7 @@ pub struct SearchPane {
     options: MatchOptions,
     error: Option<QueryError>,
     launched_query: String,
+    unconfirmed: bool,
     searched_query: Option<String>,
     results_view: Entity<SearchResultsView>,
     search_generation: u64,
@@ -340,6 +341,7 @@ impl SearchPane {
                 // Enter can arrive as typed text too; the field drops it but
                 // still reports a change, which must not reset the results.
                 InputEvent::Change if this.query_input.read(cx).value() != this.launched_query => {
+                    this.unconfirmed = true;
                     this.start_search(Some(SEARCH_DEBOUNCE), cx);
                 }
                 InputEvent::PressEnter { shift: true, .. } => this.step(false, cx),
@@ -364,6 +366,7 @@ impl SearchPane {
             },
             error: None,
             launched_query: String::new(),
+            unconfirmed: false,
             searched_query: None,
             results_view,
             search_generation: 0,
@@ -463,7 +466,7 @@ impl SearchPane {
 
     #[must_use]
     pub fn is_tailing_results(&self, cx: &App) -> bool {
-        self.is_live() && self.has_query(cx) && self.results_view.read(cx).is_following()
+        self.is_live() && self.results_view.read(cx).is_following()
     }
 
     /// Tailing turns live search on; stopping leaves it on.
@@ -485,10 +488,15 @@ impl SearchPane {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
+        // Typing already searched, so the first Enter only confirms the
+        // query; stepping to a match would stop the tail.
+        let confirms = std::mem::take(&mut self.unconfirmed) && self.is_tailing_results(cx);
         if self.freshness == Freshness::OutOfDate {
             self.start_search(None, cx);
         } else if self.cursor.is_some() {
-            self.step(true, cx);
+            if !confirms {
+                self.step(true, cx);
+            }
         } else if self.running.is_none() && self.has_query(cx) {
             self.start_search(None, cx);
         }
@@ -904,7 +912,6 @@ impl SearchPane {
             .child(
                 toggle_button(Button::new("tail-results"), self.is_tailing_results(cx), cx)
                     .icon(IconName::ArrowDown)
-                    .disabled(!self.has_query(cx))
                     .accessibility_label(translate!("search-tail-label"))
                     .tooltip(translate!("search-tail-tooltip"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_tail_results(cx))),
@@ -1111,6 +1118,55 @@ mod tests {
             pane.toggle_tail_results(cx);
             assert!(pane.is_live() && !pane.is_tailing_results(cx));
         });
+    }
+
+    #[gpui_kit::test]
+    fn tailing_turned_on_before_searching_tails_the_search(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "match\nmatch\n").expect("write file");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(AppState::new(AppConfig::default()));
+        });
+        let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
+        let (pane, cx) =
+            cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+        let state = |cx: &mut VisualTestContext| {
+            pane.read_with(cx, |pane, cx| {
+                let results = pane.results_view.read(cx);
+                (
+                    results.len(),
+                    results.current(),
+                    pane.is_tailing_results(cx),
+                )
+            })
+        };
+        assert_eq!(state(cx), (0, None, false), "off by default");
+
+        pane.update_in(cx, |pane, window, cx| {
+            pane.toggle_tail_results(cx);
+            assert!(pane.is_live() && pane.is_tailing_results(cx));
+            pane.toggle_tail_results(cx);
+            assert!(!pane.is_tailing_results(cx), "turned off again");
+            pane.toggle_tail_results(cx);
+            pane.focus_input(window, cx);
+        });
+        cx.simulate_input("match");
+        cx.executor().advance_clock(SEARCH_DEBOUNCE * 2);
+        cx.run_until_parked();
+        assert_eq!(state(cx), (2, None, true));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(state(cx), (2, None, true), "Enter keeps the tail");
+
+        std::fs::write(&path, "match\nmatch\nmatch\n").expect("write file");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(state(cx), (3, None, true));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(state(cx), (3, Some(0), false), "Enter steps once confirmed");
     }
 
     #[gpui_kit::test]
