@@ -1,0 +1,3 @@
+# Compiled into the app, which splits it at LF. Git on Windows would check it
+# out with CRLF, and the License dialog would then miss every section.
+/resources/third-party-licenses.md text eol=lf
