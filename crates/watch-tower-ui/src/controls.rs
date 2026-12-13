@@ -19,7 +19,7 @@
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::style::TOOLBAR_CONTROL_HEIGHT;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::{App, Styled as _, prelude::*};
 use watch_tower_text::escape_controls;
 
@@ -38,6 +38,9 @@ pub fn toggle_button(button: Button, on: bool, cx: &App) -> Button {
         .border_1()
         .border_color(gpui_kit::transparent_black())
         .toggled(on)
+        // Without this the hover style hides the fill below for as long as the
+        // pointer stays on the button, as it does after the click.
+        .selected(on)
         .when(on, |button| {
             button
                 .bg(fill)
