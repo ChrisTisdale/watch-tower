@@ -16,41 +16,187 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use gpui_kit::component::WindowExt as _;
+use crate::app::licenses::{License, licenses};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow};
 use gpui_kit::component::text::TextView;
-use gpui_kit::{App, ParentElement as _, Styled as _, Window, div, px};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Context, FontWeight, IntoElement, Render, Window, div, px};
 use tracing::info;
 use watch_tower_localization::translate;
 
-const DIALOG_WIDTH: f32 = 640.0;
-const MAX_TEXT_HEIGHT: f32 = 560.0;
-const WINDOW_HEIGHT_SHARE: f32 = 0.65;
-/// The license of Watch Tower, then those of the font and crates compiled into
-/// it, whose notices have to come with every copy.
-const LICENSES: &str = concat!(
-    include_str!("../../../../LICENSE.md"),
-    "\n\n---\n\n",
-    include_str!("../../../../resources/fonts/roboto-mono/LICENSES.md"),
-    "\n\n---\n\n",
-    include_str!("../../../../resources/third-party-licenses.md"),
-);
-
 pub fn open(window: &mut Window, cx: &mut App) {
     info!("Opening the license dialog");
-    window.open_dialog(cx, |dialog, window, _| {
-        let text_height = (window.viewport_size().height * WINDOW_HEIGHT_SHARE).min(px(MAX_TEXT_HEIGHT));
+    let view = cx.new(|_| LicenseView::new());
+    window.open_dialog(cx, move |dialog, window, _| {
+        let height = (window.viewport_size().height * WINDOW_HEIGHT_SHARE).min(px(MAX_HEIGHT));
         dialog
             .w(px(DIALOG_WIDTH))
             .centered()
             .title(translate!("license-title"))
-            .child(
-                // A scrollable text view only lays out what is visible, but
-                // needs a fixed height.
-                div()
-                    .w_full()
-                    .h(text_height)
-                    .text_sm()
-                    .child(TextView::markdown("license-text", LICENSES).scrollable(true)),
-            )
+            // A scrollable text view only lays out what is visible, but needs
+            // a fixed height.
+            .child(div().w_full().h(height).text_sm().child(view.clone()))
     });
+}
+
+const DIALOG_WIDTH: f32 = 780.0;
+const MAX_HEIGHT: f32 = 560.0;
+const WINDOW_HEIGHT_SHARE: f32 = 0.65;
+const NAME_COLUMN_WIDTH: f32 = 330.0;
+/// How many of the fonts and crates under a license the table names.
+const USERS_SHOWN: usize = 6;
+
+/// A table of the licenses, or the one chosen in it.
+struct LicenseView {
+    licenses: Vec<License>,
+    /// The index of the license shown; none for the table.
+    shown: Option<usize>,
+}
+
+impl LicenseView {
+    fn new() -> Self {
+        Self {
+            licenses: licenses(),
+            shown: None,
+        }
+    }
+
+    fn show(&mut self, shown: Option<usize>, cx: &mut Context<Self>) {
+        self.shown = shown;
+        cx.notify();
+    }
+
+    fn render_table(&self, cx: &Context<Self>) -> impl IntoElement {
+        let rows = self.licenses.iter().enumerate().map(|(index, license)| {
+            TableRow::new()
+                .child(
+                    TableCell::new()
+                        .w(px(NAME_COLUMN_WIDTH))
+                        .flex_shrink_0()
+                        .items_start()
+                        .child(
+                            div().debug_selector(|| format!("license-{index}")).child(
+                                Button::new(("license", index))
+                                    .link()
+                                    .small()
+                                    .px_0()
+                                    .label(license.name.clone())
+                                    .on_click(cx.listener(move |view, _, _, cx| view.show(Some(index), cx))),
+                            ),
+                        ),
+                )
+                .child(
+                    TableCell::new()
+                        .flex_1()
+                        .child(div().min_w_0().child(users_summary(&license.users))),
+                )
+        });
+        v_flex()
+            .size_full()
+            .gap_3()
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(translate!("license-description")),
+            )
+            .child(
+                div().flex_1().min_h_0().overflow_y_scrollbar().child(
+                    Table::new()
+                        .child(
+                            TableHeader::new().child(
+                                TableRow::new()
+                                    .child(
+                                        TableHead::new()
+                                            .w(px(NAME_COLUMN_WIDTH))
+                                            .flex_shrink_0()
+                                            .child(translate!("license-column-name")),
+                                    )
+                                    .child(
+                                        TableHead::new()
+                                            .flex_1()
+                                            .child(translate!("license-column-users")),
+                                    ),
+                            ),
+                        )
+                        .child(TableBody::new().children(rows)),
+                ),
+            )
+    }
+}
+
+impl Render for LicenseView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self
+            .shown
+            .and_then(|index| Some((index, self.licenses.get(index)?)));
+        let Some((index, license)) = shown else {
+            return self.render_table(cx).into_any_element();
+        };
+        v_flex()
+            .size_full()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("license-back")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowLeft)
+                            .label(translate!("license-back"))
+                            .on_click(cx.listener(|view, _, _, cx| view.show(None, cx))),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(license.name.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(TextView::markdown(("license-text", index), license.text.clone()).scrollable(true)),
+            )
+            .into_any_element()
+    }
+}
+
+/// The first few of the fonts and crates under a license, and how many more
+/// there are.
+fn users_summary(users: &[&str]) -> String {
+    let (shown, rest) = users.split_at(users.len().min(USERS_SHOWN));
+    let names = shown.join(", ");
+    if rest.is_empty() {
+        return names;
+    }
+    translate!("license-users-more", { "names" => names, "count" => rest.len() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Modifiers, TestAppContext, point};
+
+    #[gpui_kit::test]
+    fn clicking_a_license_shows_it_and_back_returns_to_the_table(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|_, _| LicenseView::new());
+        assert_eq!(view.read_with(cx, |view, _| view.shown), None);
+
+        let link = cx.debug_bounds("license-2").unwrap();
+        cx.simulate_click(link.center(), Modifiers::default());
+        assert_eq!(view.read_with(cx, |view, _| view.shown), Some(2));
+
+        cx.simulate_click(point(px(20.0), px(10.0)), Modifiers::default());
+        assert_eq!(view.read_with(cx, |view, _| view.shown), None);
+    }
+
+    #[test]
+    fn a_short_list_of_users_is_shown_whole() {
+        assert_eq!(users_summary(&["one", "two"]), "one, two");
+    }
 }
