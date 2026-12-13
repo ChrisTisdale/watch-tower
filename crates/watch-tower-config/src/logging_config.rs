@@ -22,6 +22,7 @@ use crate::logging_error::{
 };
 use crate::{AppDirectories, InvalidValue, LoggingError, StringOrI64Visitor};
 use bitflags::bitflags;
+use chrono::format::StrftimeItems;
 use serde::{Deserialize, Deserializer, Serialize};
 use snafu::ResultExt;
 use std::env;
@@ -45,10 +46,6 @@ const DEFAULT_LOG_FILE: &str = "watchtower.log";
 
 /// Every log file ends in this, so retention never deletes other files.
 const LOG_FILE_SUFFIX: &str = "log";
-
-/// Local time to the microsecond, then its offset from UTC:
-/// `2026-01-31T18:05:09.123456-05:00`.
-const TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.6f%:z";
 
 config_enum! {
     /// The most detailed level of diagnostic messages written.
@@ -311,6 +308,63 @@ fn default_logging_file() -> PathBuf {
     PathBuf::from(DEFAULT_LOG_FILE)
 }
 
+/// A valid [`chrono::format::strftime`] format; the logger panics on others.
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
+#[serde(try_from = "String", into = "String")]
+pub struct TimestampFormat(String);
+
+impl TimestampFormat {
+    /// Writes `2026-01-31T18:05:09.123456-05:00`.
+    pub const DEFAULT: &'static str = "%Y-%m-%dT%H:%M:%S%.6f%:z";
+
+    /// The format, as written in the configuration file.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for TimestampFormat {
+    fn default() -> Self {
+        Self(Self::DEFAULT.to_owned())
+    }
+}
+
+impl FromStr for TimestampFormat {
+    type Err = InvalidValue;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let format = s.trim();
+        if format.is_empty() {
+            return Ok(Self::default());
+        }
+        StrftimeItems::new(format)
+            .parse()
+            .map(|_| Self(format.to_owned()))
+            .map_err(|_| {
+                InvalidValue::new(
+                    "timestamp format",
+                    format,
+                    "a strftime format such as %H:%M:%S",
+                )
+            })
+    }
+}
+
+impl TryFrom<String> for TimestampFormat {
+    type Error = InvalidValue;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl From<TimestampFormat> for String {
+    fn from(value: TimestampFormat) -> Self {
+        value.0
+    }
+}
+
 /// Where and how diagnostic messages are logged.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
 pub struct LoggingConfig {
@@ -326,6 +380,9 @@ pub struct LoggingConfig {
     /// The name of the log file.
     #[serde(default = "default_logging_file")]
     pub file: PathBuf,
+    /// How the time of each message is written.
+    #[serde(default)]
+    pub timestamp_format: TimestampFormat,
     /// Where logs are written; `None` means the application's log directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logging_path: Option<PathBuf>,
@@ -408,7 +465,7 @@ impl LoggingConfig {
                     .and_then(
                         tracing_subscriber::fmt::layer()
                             .$format()
-                            .with_timer(ChronoLocal::new(TIMESTAMP_FORMAT.to_owned()))
+                            .with_timer(ChronoLocal::new(self.timestamp_format.clone().into()))
                             .with_ansi(false)
                             .with_writer(writer)
                             .with_file(true)
@@ -496,6 +553,7 @@ impl Default for LoggingConfig {
             rotation: RotationType::default(),
             format: LoggingFormat::default(),
             file: default_logging_file(),
+            timestamp_format: TimestampFormat::default(),
             logging_path: None,
             tracing_span: TracingSpan::default(),
             max_log_files: default_max_log_files(),
@@ -516,6 +574,7 @@ mod tests {
             format: LoggingFormat::Json,
             file: PathBuf::from("nested/diagnostics.log"),
             logging_path: Some(PathBuf::from("logs")),
+            timestamp_format: "%H:%M:%S".parse().unwrap(),
             tracing_span: TracingSpan::NEW | TracingSpan::CLOSE,
             max_log_files: 8,
         };
@@ -609,21 +668,65 @@ mod tests {
     #[case(LoggingFormat::Pretty)]
     #[case(LoggingFormat::Json)]
     fn timestamps_give_their_offset_from_utc(#[case] format: LoggingFormat) {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
-        let config = LoggingConfig {
+        let output = logged(&LoggingConfig {
             format,
             ..LoggingConfig::default()
-        };
-        let layer = config.build_layer(DynamicWriter(Arc::new(Mutex::new(writer))));
-        subscriber::with_default(Registry::default().with(layer), || {
-            tracing::warn!("hello");
         });
-        let output = std::fs::read_to_string(file.path()).unwrap();
         let start = output.find(|c: char| c.is_ascii_digit()).unwrap();
         let timestamp = &output[start..start + "2026-01-31T18:05:09.123456-05:00".len()];
         let offset = &timestamp["2026-01-31T18:05:09.123456".len()..];
         assert!(offset.starts_with(['+', '-']), "{output}");
         assert_eq!(offset.find(':'), Some(3), "{output}");
+    }
+
+    #[rstest]
+    #[case(LoggingFormat::Compact)]
+    #[case(LoggingFormat::Pretty)]
+    #[case(LoggingFormat::Json)]
+    fn timestamps_use_the_configured_format(#[case] format: LoggingFormat) {
+        let output = logged(&LoggingConfig {
+            format,
+            timestamp_format: "at %Y!".parse().unwrap(),
+            ..LoggingConfig::default()
+        });
+        let start = output.find("at ").unwrap() + "at ".len();
+        let (year, _) = output[start..].split_once('!').unwrap();
+        assert_eq!(year.len(), 4, "{output}");
+        assert!(year.chars().all(|c| c.is_ascii_digit()), "{output}");
+    }
+
+    #[rstest]
+    #[case("%")]
+    #[case("%H:%")]
+    #[case("%Y-%Q")]
+    fn unusable_timestamp_formats_are_rejected(#[case] format: &str) {
+        assert!(format.parse::<TimestampFormat>().is_err());
+        assert!(toml::from_str::<LoggingConfig>(&format!("timestamp_format = '{format}'")).is_err());
+    }
+
+    #[test]
+    fn an_empty_timestamp_format_is_the_default() {
+        assert_eq!(
+            " ".parse::<TimestampFormat>().unwrap(),
+            TimestampFormat::default()
+        );
+        assert_eq!(
+            TimestampFormat::DEFAULT.parse::<TimestampFormat>().unwrap(),
+            TimestampFormat::default()
+        );
+        assert_eq!(
+            " %H:%M ".parse::<TimestampFormat>().unwrap().as_str(),
+            "%H:%M"
+        );
+    }
+
+    fn logged(config: &LoggingConfig) -> String {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
+        let layer = config.build_layer(DynamicWriter(Arc::new(Mutex::new(writer))));
+        subscriber::with_default(Registry::default().with(layer), || {
+            tracing::warn!("hello");
+        });
+        std::fs::read_to_string(file.path()).unwrap()
     }
 }

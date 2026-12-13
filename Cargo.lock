@@ -8658,6 +8658,7 @@ name = "watch-tower-config"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
+ "chrono",
  "rstest",
  "serde",
  "snafu",

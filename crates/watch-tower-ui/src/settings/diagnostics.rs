@@ -20,14 +20,17 @@ use super::choice::Choice;
 use super::widgets::{SettingDef, choice_row, setting_row};
 use super::{SettingsView, page_header_style};
 use crate::state::AppState;
+use crate::style::CONTROL_WIDTH;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
-use gpui_kit::component::{WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Window};
-use tracing::debug;
-use watch_tower_config::{LoggingFormat, LoggingLevel, RotationType, TracingSpan};
+use gpui_kit::{AnyElement, App, Entity, Window, div};
+use tracing::{debug, info};
+use watch_tower_config::{LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan};
 use watch_tower_localization::translate;
 
 const LOG_LEVEL: SettingDef = SettingDef::new("settings-log-level", "settings-log-level-description");
@@ -37,7 +40,18 @@ const LOG_RETENTION: SettingDef = SettingDef::new(
     "settings-log-retention-description",
 );
 const LOG_FORMAT: SettingDef = SettingDef::new("settings-log-format", "settings-log-format-description");
+const TIMESTAMP_FORMAT: SettingDef = SettingDef::new(
+    "settings-log-timestamp-format",
+    "settings-log-timestamp-format-description",
+);
 const LOG_SPANS: SettingDef = SettingDef::new("settings-log-spans", "settings-log-spans-description");
+
+const TIMESTAMP_CODES_URL: &str = "https://docs.rs/chrono/0.4/chrono/format/strftime/index.html";
+
+struct TimestampInputHolder {
+    input: Entity<InputState>,
+    _subscription: gpui_kit::Subscription,
+}
 
 impl SettingsView {
     pub(super) fn diagnostics_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingPage {
@@ -132,6 +146,11 @@ impl SettingsView {
                 )),
             )
             .item(
+                SettingItem::render(|_, window, cx| Self::render_timestamp_format_item(window, cx)).keywords(keywords(
+                    TIMESTAMP_FORMAT.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
+                )),
+            )
+            .item(
                 SettingItem::render(|_, _, cx| Self::render_span_events_item(cx)).keywords(keywords({
                     let mut terms =
                         LOG_SPANS.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]);
@@ -218,11 +237,117 @@ impl SettingsView {
         )
     }
 
+    fn render_timestamp_format_item(window: &mut Window, cx: &mut App) -> AnyElement {
+        let configured = AppState::config(cx).logging.timestamp_format.clone();
+        let holder = window.use_keyed_state("logging-timestamp-format", cx, move |window, cx| {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(configured.as_str().to_owned())
+                    .placeholder(TimestampFormat::DEFAULT)
+            });
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                |_, input, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        if let Ok(format) = input.read(cx).value().parse::<TimestampFormat>() {
+                            let mut logging = AppState::config(cx).logging.clone();
+                            if logging.timestamp_format != format {
+                                debug!(
+                                    format = format.as_str(),
+                                    "Updating the log timestamp format"
+                                );
+                                logging.timestamp_format = format;
+                                Self::apply_logging(logging, window, cx);
+                            }
+                        }
+                        cx.refresh_windows();
+                    }
+                },
+            );
+            TimestampInputHolder {
+                input,
+                _subscription: subscription,
+            }
+        });
+        let input = holder.read(cx).input.clone();
+        let invalid = input.read(cx).value().parse::<TimestampFormat>().is_err();
+        let danger = cx.theme().danger;
+        setting_row(
+            cx,
+            TIMESTAMP_FORMAT.title(),
+            TIMESTAMP_FORMAT.description(),
+            v_flex()
+                .w(CONTROL_WIDTH)
+                .gap_1()
+                .child(Input::new(&input).when(invalid, |input| input.border_color(danger)))
+                .when(invalid, |column| {
+                    column.child(
+                        div()
+                            .text_xs()
+                            .text_color(danger)
+                            .child(translate!("settings-log-timestamp-format-invalid")),
+                    )
+                })
+                .child(
+                    h_flex().child(
+                        Button::new("logging-timestamp-codes")
+                            .link()
+                            .xsmall()
+                            .label(translate!("settings-log-timestamp-format-codes"))
+                            .on_click(|_, _, cx| {
+                                info!(
+                                    url = TIMESTAMP_CODES_URL,
+                                    "Opening the list of timestamp format codes"
+                                );
+                                cx.open_url(TIMESTAMP_CODES_URL);
+                            }),
+                    ),
+                ),
+        )
+    }
+
     fn apply_logging(logging: watch_tower_config::LoggingConfig, window: &mut Window, cx: &mut App) {
         if let Err(err) = AppState::set_logging(logging, cx) {
             let error = snafu::Report::from_error(err).to_string();
             let message = translate!("settings-logging-failed", { "error" => error });
             window.push_notification(Notification::error(message), cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Context, IntoElement, KeyUpEvent, Keystroke, Render, TestAppContext};
+    use watch_tower_config::AppConfig;
+
+    struct TestView;
+
+    impl Render for TestView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(SettingsView::render_timestamp_format_item(window, cx))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_timestamp_codes_link_opens_with_the_keyboard(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.set_global(AppState::new(AppConfig::default())));
+        let (_, cx) = cx.add_window_view(|_, _| TestView);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.focus_next(cx);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").expect("a valid key"),
+        });
+
+        assert_eq!(cx.opened_url().as_deref(), Some(TIMESTAMP_CODES_URL));
     }
 }
