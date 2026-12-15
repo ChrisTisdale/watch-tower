@@ -40,6 +40,8 @@ use tracing::trace;
 /// The program name, used in help and completion scripts: the executable's
 /// name, not this crate's.
 pub const APP_NAME: &str = "watch-tower";
+const OPEN_COMMAND: &str = "open";
+const DETACHED_FLAG: &str = "--detached";
 const ABOUT: &str = "A desktop viewer for tailing and searching log files.";
 const STYLES: Styles = Styles::styled();
 const HELP_TEMPLATE: &str = r"
@@ -50,6 +52,17 @@ const HELP_TEMPLATE: &str = r"
 {all-args}{after-help}
 ";
 
+/// How the window relates to whatever started it, such as a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    /// Open the window in a process of its own and return at once.
+    Detach,
+    /// Open the window in this process and return when it is closed.
+    Wait,
+    /// This is the process started for [`Launch::Detach`].
+    Detached,
+}
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -57,6 +70,8 @@ pub enum Command {
     Open {
         /// The files to open, in order.
         files: Vec<PathBuf>,
+        /// Whether to return before the window is closed.
+        launch: Launch,
     },
     /// Write a completion script for `shell` to `output`, or to stdout.
     Completions {
@@ -83,6 +98,7 @@ where
     let cli = Cli::try_parse_from(args).context(ParseSnafu)?;
     match cli.command.unwrap_or(Subcommands::Open(cli.open_args)) {
         Subcommands::Open(args) => Ok(Command::Open {
+            launch: args.launch(),
             files: args
                 .files
                 .into_iter()
@@ -100,6 +116,17 @@ where
             })
         }
     }
+}
+
+/// The arguments that open `files` in the process started for
+/// [`Launch::Detach`], without the program name.
+#[must_use]
+pub fn detached_args(files: &[PathBuf]) -> Vec<OsString> {
+    [OPEN_COMMAND, DETACHED_FLAG, "--"]
+        .into_iter()
+        .map(OsString::from)
+        .chain(files.iter().map(OsString::from))
+        .collect()
 }
 
 #[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
@@ -129,12 +156,32 @@ struct OpenArgs {
         value_name = "FILE"
     )]
     files: Vec<PathBuf>,
+    #[arg(
+        short = 'w',
+        long = "wait",
+        help = "Wait until the window is closed, instead of returning at once."
+    )]
+    wait: bool,
+    #[arg(long = "detached", hide = true, conflicts_with = "wait")]
+    detached: bool,
+}
+
+impl OpenArgs {
+    const fn launch(&self) -> Launch {
+        if self.detached {
+            Launch::Detached
+        } else if self.wait {
+            Launch::Wait
+        } else {
+            Launch::Detach
+        }
+    }
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 enum Subcommands {
     #[command(
-        name = "open",
+        name = OPEN_COMMAND,
         long_flag = "open",
         about = "Open the Watch Tower window."
     )]
@@ -181,6 +228,7 @@ mod tests {
                 std::path::absolute("app.log").unwrap(),
                 std::path::absolute("/var/log/b.log").unwrap(),
             ],
+            launch: Launch::Detach,
         };
         assert_eq!(
             parse(["watch-tower", "app.log", "/var/log/b.log"]).unwrap(),
@@ -192,7 +240,43 @@ mod tests {
         );
         assert_eq!(
             parse(["watch-tower"]).unwrap(),
-            Command::Open { files: Vec::new() }
+            Command::Open {
+                files: Vec::new(),
+                launch: Launch::Detach,
+            }
+        );
+    }
+
+    #[rstest]
+    #[case(&["watch-tower", "--wait", "app.log"])]
+    #[case(&["watch-tower", "-w", "app.log"])]
+    #[case(&["watch-tower", "app.log", "--wait"])]
+    #[case(&["watch-tower", "open", "--wait", "app.log"])]
+    fn the_window_is_waited_for_when_asked(#[case] args: &[&str]) {
+        assert_eq!(
+            parse(args).unwrap(),
+            Command::Open {
+                files: vec![std::path::absolute("app.log").unwrap()],
+                launch: Launch::Wait,
+            }
+        );
+    }
+
+    #[test]
+    fn detached_arguments_open_the_same_files() {
+        let files = vec![std::path::absolute("app.log").unwrap(), PathBuf::from("--wait")];
+        let args = std::iter::once(OsString::from(APP_NAME)).chain(detached_args(&files[..1]));
+        assert_eq!(
+            parse(args).unwrap(),
+            Command::Open {
+                files: files[..1].to_vec(),
+                launch: Launch::Detached,
+            }
+        );
+        let args = std::iter::once(OsString::from(APP_NAME)).chain(detached_args(&files));
+        assert!(
+            matches!(parse(args), Ok(Command::Open { files, launch: Launch::Detached }) if files.len() == 2),
+            "a file named like a flag is still a file"
         );
     }
 

@@ -48,6 +48,7 @@ use gpui_kit::{
     Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -57,6 +58,59 @@ use watch_tower_localization::{isolate, translate};
 /// How long the window must stay still after a move or resize before its
 /// geometry is saved, so a drag writes the session file once, not every frame.
 const SAVE_BOUNDS_DEBOUNCE: Duration = Duration::from_millis(500);
+
+/// How long the window waits at startup for its files' paths to resolve. Local
+/// files take far less; a network file that takes longer opens unresolved.
+const STARTUP_RESOLVE_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// Files on the command line, whose paths are resolving in the background
+/// while the window opens.
+#[derive(Debug)]
+pub struct StartupFiles {
+    paths: Vec<PathBuf>,
+    resolving: Task<Vec<ResolvedFile>>,
+}
+
+impl StartupFiles {
+    #[must_use]
+    pub fn new(paths: Vec<PathBuf>, cx: &App) -> Self {
+        Self {
+            resolving: resolve_files(paths.clone(), false, cx),
+            paths,
+        }
+    }
+
+    /// The files with their keys. A path that takes too long is its own key,
+    /// as it is when it can't be resolved.
+    fn wait(self, cx: &App) -> Vec<ResolvedFile> {
+        trace!(%self, "Waiting for startup files to resolve");
+        let Self { paths, resolving } = self;
+        cx.foreground_executor()
+            .block_with_timeout(STARTUP_RESOLVE_TIMEOUT, resolving)
+            .unwrap_or_else(|_| {
+                warn!("Files are slow to resolve; opening them by the paths given");
+                paths
+                    .into_iter()
+                    .map(|path| ResolvedFile {
+                        key: path.clone(),
+                        path,
+                    })
+                    .collect()
+            })
+    }
+}
+
+impl Display for StartupFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Startup Files: {}", self.paths.len())
+    }
+}
+
+#[derive(Debug)]
+struct ResolvedFile {
+    path: PathBuf,
+    key: PathBuf,
+}
 
 #[derive(Debug, Clone)]
 struct PendingGeometry {
@@ -394,23 +448,24 @@ impl WatchTower {
         self.session_state.save();
     }
 
+    /// Opens the command line's files before the window first appears, so it
+    /// doesn't show the empty state until their tabs are added.
+    pub fn open_startup_files(files: StartupFiles, window: &Window, cx: &mut Context<Self>) {
+        // Opening a tab needs the window's root, which is set after its
+        // content is built. Deferred calls run before the first frame is shown.
+        cx.defer_in(window, move |this, window, cx| {
+            for ResolvedFile { path, key } in files.wait(cx) {
+                this.open_resolved(path, key, window, cx);
+            }
+        });
+    }
+
     pub fn open_files(paths: Vec<PathBuf>, only_files: bool, window: &Window, cx: &Context<Self>) {
+        let resolving = resolve_files(paths, only_files, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let resolved = cx
-                .background_executor()
-                .spawn(async move {
-                    paths
-                        .into_iter()
-                        .filter(|path| !only_files || path.is_file())
-                        .map(|path| {
-                            let key = file_key(&path);
-                            (path, key)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
+            let resolved = resolving.await;
             let updated = this.update_in(cx, |this, window, cx| {
-                for (path, key) in resolved {
+                for ResolvedFile { path, key } in resolved {
                     this.open_resolved(path, key, window, cx);
                 }
             });
@@ -715,6 +770,21 @@ impl Render for WatchTower {
 
 fn file_key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Finds the files' keys in the background, as a file on an unreachable
+/// network share can block for a long time.
+fn resolve_files(paths: Vec<PathBuf>, only_files: bool, cx: &App) -> Task<Vec<ResolvedFile>> {
+    cx.background_executor().spawn(async move {
+        paths
+            .into_iter()
+            .filter(|path| !only_files || path.is_file())
+            .map(|path| ResolvedFile {
+                key: file_key(&path),
+                path,
+            })
+            .collect()
+    })
 }
 
 fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindowHandle, cx: &App) {

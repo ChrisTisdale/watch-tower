@@ -16,7 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use crate::app::application::WatchTower;
+use crate::app::application::{StartupFiles, WatchTower};
 use crate::commands::actions::register_global_actions;
 use crate::commands::recorder::ShortcutRecorder;
 use crate::commands::shortcuts;
@@ -33,7 +33,9 @@ use watch_tower_platform as app_icon;
 
 fn on_run(config: AppConfig, mut files: Vec<PathBuf>, cx: &mut App) {
     info!("Starting Watch Tower application runtime");
-    debug!("Initializing gpui-kit runtime subsystem");
+    files.sort_by(|a, b| natural_sort::natural_path_cmp(a, b));
+    let files = StartupFiles::new(files, cx);
+    debug!(%files, "Initializing gpui-kit runtime subsystem");
     theme::init_gpui_kit(cx);
     cx.set_global(AppState::new(config));
     AppState::flush_on_quit(cx);
@@ -53,7 +55,11 @@ fn on_run(config: AppConfig, mut files: Vec<PathBuf>, cx: &mut App) {
         Some(g) => WindowBounds::Windowed(g.bounds()),
         None => WindowBounds::Windowed(default_window_bounds(None, cx)),
     };
+    // macOS animates maximizing a window that is on screen, which takes about
+    // a third of a second. A hidden one changes size at once, so show it after.
+    let show_after_maximizing = cfg!(target_os = "macos") && matches!(window_bounds, WindowBounds::Maximized(_));
     let options = WindowOptions {
+        show: !show_after_maximizing,
         window_bounds: Some(window_bounds),
         window_min_size: Some(WINDOW_MIN_SIZE),
         titlebar: Some(TitlebarOptions {
@@ -68,11 +74,14 @@ fn on_run(config: AppConfig, mut files: Vec<PathBuf>, cx: &mut App) {
     };
 
     debug!("Opening primary application window");
-    let opening = gpui_kit::open_window(options, cx, |window, cx| {
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        if show_after_maximizing {
+            // GPUI has already queued the maximizing, and this is queued behind it.
+            window.activate_window();
+        }
         cx.new(|cx| {
             let watch_tower = WatchTower::new(window, cx);
-            files.sort_by(|a, b| natural_sort::natural_path_cmp(a, b));
-            WatchTower::open_files(files, false, window, cx);
+            WatchTower::open_startup_files(files, window, cx);
             watch_tower
         })
     });
