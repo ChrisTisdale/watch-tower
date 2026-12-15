@@ -19,26 +19,58 @@
 //! The `watch-tower` executable: parses the command line, then opens the
 //! window or writes a completion script.
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::path::PathBuf;
 use tracing::{debug, error, info, trace};
-use watch_tower_cli::{self as cli, CliError, Command};
+use watch_tower_cli::{self as cli, CliError, Command, Launch};
 use watch_tower_config::AppConfig;
+use watch_tower_platform::launch;
+
+/// Opens `files` in a process of its own. Returns whether it started.
+fn open_detached(files: &[PathBuf]) -> bool {
+    match launch::spawn_detached(cli::detached_args(files)) {
+        Ok(()) => true,
+        Err(err) => {
+            eprintln!("Warning: couldn't detach from the terminal: {err}");
+            false
+        }
+    }
+}
+
+fn open_window(files: Vec<PathBuf>) {
+    info!("Loading application configuration for open command");
+    let config = AppConfig::load_config_or_default();
+    if let Err(err) = config.setup_logging() {
+        // No logger may exist to record this, so report it on stderr.
+        eprintln!(
+            "Warning: diagnostic logging is unavailable: {}",
+            snafu::Report::from_error(err)
+        );
+    }
+    watch_tower_ui::run(config, files);
+}
 
 fn process_command_line_args() -> Result<(), CliError> {
     trace!("Processing command-line arguments");
-    let command = cli::parse(std::env::args_os())?;
+    let command = cli::parse(std::env::args_os());
+    let detached = matches!(
+        command,
+        Ok(Command::Open {
+            launch: Launch::Detached,
+            ..
+        })
+    );
+    // Before anything is printed, including the parser's errors.
+    let connected = !detached && launch::connect();
+    let command = command?;
     debug!(?command, "Running command");
     match command {
-        Command::Open { files } => {
-            info!("Loading application configuration for open command");
-            let config = AppConfig::load_config_or_default();
-            if let Err(err) = config.setup_logging() {
-                // No logger may exist to record this, so report it on stderr.
-                eprintln!(
-                    "Warning: diagnostic logging is unavailable: {}",
-                    snafu::Report::from_error(err)
-                );
+        Command::Open { files, launch } => {
+            let detach = connected && launch == Launch::Detach;
+            if !(detach && open_detached(&files)) {
+                open_window(files);
             }
-            watch_tower_ui::run(config, files);
         }
         Command::Completions { shell, output } => cli::completions::write(shell, output.as_deref())?,
     }

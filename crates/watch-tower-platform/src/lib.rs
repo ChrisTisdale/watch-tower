@@ -17,7 +17,8 @@
  */
 
 //! Platform integration: the application ID, the application icon at
-//! runtime, and the look of the [KDE Plasma](plasma) desktop.
+//! runtime, [detaching](launch) from the terminal, and the look of the
+//! [KDE Plasma](plasma) desktop.
 //!
 //! Each platform takes the icon differently:
 //!
@@ -33,6 +34,7 @@
 //!   feature also run under X11, where the ID becomes the window class and
 //!   the icon is set on each window as well.
 
+pub mod launch;
 pub mod plasma;
 
 /// The application ID: the Wayland `app_id`, the X11 window class, and the

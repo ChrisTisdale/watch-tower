@@ -8595,6 +8595,7 @@ dependencies = [
  "watch-tower-build",
  "watch-tower-cli",
  "watch-tower-config",
+ "watch-tower-platform",
  "watch-tower-ui",
 ]
 
@@ -8660,6 +8661,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "tempfile",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
