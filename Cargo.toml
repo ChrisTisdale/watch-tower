@@ -21,7 +21,7 @@ clap = { version = "4.6.10", features = ["derive", "unicode", "wrap_help"] }
 clap_complete = { version = "4.6.12" }
 fluent = { version = "0.17.0" }
 grep = { version = "0.4.2" }
-gpui-kit = { version = "0.13.0" }
+gpui-kit = { version = "1.0.0" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 icu = { version = "2.4.0" }
 jiff = { version = "1.1.1" }
@@ -33,12 +33,12 @@ snafu = { version = "0.9.2" }
 sys-locale = { version = "0.3.2" }
 toml = { version = "1.2.3" }
 tracing = { version = "0.1.45" }
-tracing-appender = { version = "0.2.5" }
+tracing-appender = { version = "0.2.6" }
 tracing-log = { version = "0.2.0" }
 tracing-subscriber = { version = "0.3.24", features = ["json"] }
 unic-langid = { version = "0.9.6" }
 winapi-util = { version = "0.1.11" }
-windows-sys = { version = "0.61.2" }
+windows-sys = { version = "0.101.0" }
 
 objc2 = { version = "0.6.5" }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
