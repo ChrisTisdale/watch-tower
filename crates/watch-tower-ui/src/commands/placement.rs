@@ -27,11 +27,20 @@ pub enum MenuName {
     Edit,
     View,
     Go,
+    Window,
     Help,
 }
 
 impl MenuName {
-    pub const ALL: [Self; 6] = [Self::App, Self::File, Self::Edit, Self::View, Self::Go, Self::Help];
+    pub const ALL: [Self; 7] = [
+        Self::App,
+        Self::File,
+        Self::Edit,
+        Self::View,
+        Self::Go,
+        Self::Window,
+        Self::Help,
+    ];
 
     #[must_use]
     pub const fn label_key(self) -> &'static str {
@@ -41,6 +50,7 @@ impl MenuName {
             Self::Edit => "menu-edit",
             Self::View => "menu-view",
             Self::Go => "menu-go",
+            Self::Window => "menu-window",
             Self::Help => "menu-help",
         }
     }

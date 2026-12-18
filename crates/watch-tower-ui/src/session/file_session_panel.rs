@@ -25,12 +25,13 @@ use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::search::pane::SearchPane;
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::LogOutputView;
+use crate::session_state::SessionStore;
 use crate::style::{
     LOG_PANE_MIN_HEIGHT, NARROW_WINDOW_WIDTH, SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT,
     TOOLBAR_HEIGHT,
 };
 use gpui_kit::component::button::Button;
-use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
+use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState, panel_handle};
 use gpui_kit::component::resizable::{ResizablePanelEvent, ResizableState, resizable_panel, v_resizable};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
@@ -61,6 +62,21 @@ pub fn search_pane_height(saved: Option<f32>) -> Pixels {
         .map_or(SEARCH_PANE_HEIGHT, |height| {
             px(height).clamp(SEARCH_PANE_MIN_HEIGHT, SEARCH_PANE_MAX_HEIGHT)
         })
+}
+
+/// The name of a file's tab in a saved layout, which must stay the same.
+const PANEL_NAME: &str = "FileSessionPanel";
+
+pub fn register_panel(cx: &mut App) {
+    gpui_kit::component::dock::register_panel(cx, PANEL_NAME, |context, window, cx| {
+        let path = match context.info() {
+            PanelInfo::Panel(info) => info["path"].as_str().unwrap_or_default(),
+            _ => "",
+        };
+        let path = PathBuf::from(path);
+        let height = search_pane_height(SessionStore::global(cx).read(cx).state().search_pane_height);
+        panel_handle(cx.new(|cx| FileSessionPanel::new(path, height, window, cx)))
+    });
 }
 
 #[derive(Debug)]
@@ -328,7 +344,7 @@ impl Focusable for FileSessionPanel {
 
 impl BasePanel for FileSessionPanel {
     fn panel_name(&self) -> &'static str {
-        "FileSessionPanel"
+        PANEL_NAME
     }
 
     fn closable(&self, _cx: &App) -> bool {
@@ -338,6 +354,13 @@ impl BasePanel for FileSessionPanel {
     fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
         trace!(path = %self.path.display(), active, "FileSessionPanel set_active");
         cx.notify();
+    }
+
+    fn dump(&self, _cx: &App) -> PanelState {
+        PanelState {
+            info: PanelInfo::panel(serde_json::json!({ "path": self.path.to_string_lossy() })),
+            ..PanelState::new(PANEL_NAME)
+        }
     }
 }
 

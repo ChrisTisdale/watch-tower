@@ -17,6 +17,7 @@
  */
 
 use crate::app::empty_state::EmptyStateView;
+use crate::app::main_windows;
 use crate::app::menu_bar::MenuBar;
 use crate::app::status_bar::{render_status_bar, updated_label};
 use crate::commands::actions::{
@@ -27,7 +28,7 @@ use crate::commands::actions::{
 use crate::controls::{display_file_name, display_path};
 use crate::session::file_session_panel::{FileSessionPanel, SearchPaneResized, search_pane_height};
 use crate::session::tab_bar::WatchTowerSkin;
-use crate::session_state::{RecentFile, SessionState, WindowGeometry};
+use crate::session_state::{RecentFile, SessionStore, WindowGeometry, WindowKey};
 use crate::state::AppState;
 use crate::style::{
     CONFIG_NOTIFICATION_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, WINDOW_HAS_MENU_BAR, default_window_bounds,
@@ -37,7 +38,7 @@ use crate::window_frame::{TitleBarSide, tab_strip_is_title_bar, window_buttons, 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{
-    DockArea, DockEvent, DockPlacement, DockSkin, PaneRef, PaneTree, PanelId, PanelStyle, panel_handle,
+    DockArea, DockAreaState, DockEvent, DockPlacement, DockSkin, PaneRef, PaneTree, PanelId, PanelStyle, panel_handle,
 };
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, Selectable as _, Sizable as _, ThemeMode, h_flex, v_flex, window_corner_radii};
@@ -45,7 +46,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Stateful,
-    Styled as _, Subscription, Task, WeakEntity, Window, div,
+    Styled as _, Subscription, Task, WeakEntity, Window, WindowBounds, div,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -78,6 +79,11 @@ impl StartupFiles {
             resolving: resolve_files(paths.clone(), false, cx),
             paths,
         }
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.paths.is_empty()
     }
 
     /// The files with their keys. A path that takes too long is its own key,
@@ -116,6 +122,7 @@ struct ResolvedFile {
 struct PendingGeometry {
     geometry: WindowGeometry,
     fallback: WindowGeometry,
+    display: Option<String>,
 }
 
 pub struct WatchTower {
@@ -125,7 +132,10 @@ pub struct WatchTower {
     focus_handle: FocusHandle,
     open_sessions: Vec<Entity<FileSessionPanel>>,
     active_panel: Option<PanelId>,
-    session_state: SessionState,
+    session: Entity<SessionStore>,
+    key: WindowKey,
+    /// Where this window was before it was maximized, and what is saved.
+    geometry: Option<WindowGeometry>,
     recent_presence: HashMap<PathBuf, bool>,
     recent_checks: HashSet<PathBuf>,
     file_keys: HashMap<EntityId, PathBuf>,
@@ -134,6 +144,8 @@ pub struct WatchTower {
     status_age: Option<String>,
     _status_ticker: Task<()>,
     _appearance_subscription: Subscription,
+    _activation_subscription: Subscription,
+    _session_subscription: Subscription,
     _bounds_subscription: Subscription,
     _release_subscription: Subscription,
     _quit_subscription: Subscription,
@@ -206,12 +218,7 @@ fn tab_groups(tree: &PaneTree) -> Vec<TabGroup> {
 }
 
 impl WatchTower {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        info!("Initializing WatchTower root application view");
-        theme::apply_for_appearance(ThemeMode::from(window.appearance()).is_dark(), cx);
-        let appearance_subscription = window.observe_window_appearance(|window, cx| {
-            theme::apply_for_appearance(ThemeMode::from(window.appearance()).is_dark(), cx);
-        });
+    fn create_dock(window: &mut Window, cx: &mut Context<Self>) -> (Entity<DockArea>, Option<Rc<DockSkin>>) {
         let mut skin = None;
         let dock_area = cx.new(|cx| {
             let dock_skin = DockSkin::new(cx);
@@ -225,6 +232,16 @@ impl WatchTower {
             dock_skin.set_close_button_visible(true, cx);
             dock_skin.set_toggle_button_visible(false, cx);
         }
+        (dock_area, skin)
+    }
+
+    pub fn new(key: WindowKey, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        info!("Initializing WatchTower root application view");
+        theme::apply_for_appearance(ThemeMode::from(window.appearance()).is_dark(), cx);
+        let appearance_subscription = window.observe_window_appearance(|window, cx| {
+            theme::apply_for_appearance(ThemeMode::from(window.appearance()).is_dark(), cx);
+        });
+        let (dock_area, skin) = Self::create_dock(window, cx);
 
         cx.subscribe_in(
             &dock_area,
@@ -248,6 +265,7 @@ impl WatchTower {
                         );
                     }
                     this.refresh_active_panel(window, cx);
+                    this.save_layout(cx);
                     cx.notify();
                 }
             },
@@ -257,17 +275,36 @@ impl WatchTower {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         Self::notify_config_problem(window, cx);
+        main_windows::add(window.window_handle(), key, cx);
+        let activation_subscription = cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                main_windows::mark_active(window.window_handle(), cx);
+            }
+        });
+        let session = SessionStore::global(cx);
+        let session_subscription = cx.observe(&session, |this, _, cx| {
+            if this.open_sessions.is_empty() {
+                this.check_recent_files(cx);
+            }
+            cx.notify();
+        });
+        let geometry = session
+            .read(cx)
+            .window(key)
+            .and_then(|window| window.geometry.clone());
         let bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
             this.schedule_bounds_save(window, cx);
         });
-        let release_subscription = cx.on_release(|this, _| this.save_pending_geometry());
-        let quit_subscription = cx.on_app_quit(|this, _| {
-            this.save_pending_geometry();
+        let release_subscription = cx.on_release(Self::save_pending_geometry);
+        let quit_subscription = cx.on_app_quit(|this, cx| {
+            this.save_pending_geometry(cx);
+            // Resizing the window resizes its splits without a layout change.
+            this.save_layout(cx);
             std::future::ready(())
         });
         let button_layout_subscription = cx.observe_button_layout_changed(window, |_, window, _| window.refresh());
 
-        let menu_bar = WINDOW_HAS_MENU_BAR.then(|| MenuBar::new(cx));
+        let menu_bar = WINDOW_HAS_MENU_BAR.then(|| MenuBar::new(window.window_handle(), cx));
 
         let mut this = Self {
             dock_area,
@@ -276,7 +313,9 @@ impl WatchTower {
             focus_handle,
             open_sessions: Vec::new(),
             active_panel: None,
-            session_state: SessionState::load(),
+            session,
+            key,
+            geometry,
             recent_presence: HashMap::new(),
             recent_checks: HashSet::new(),
             file_keys: HashMap::new(),
@@ -285,6 +324,8 @@ impl WatchTower {
             status_age: None,
             _status_ticker: Self::start_status_ticker(cx),
             _appearance_subscription: appearance_subscription,
+            _activation_subscription: activation_subscription,
+            _session_subscription: session_subscription,
             _bounds_subscription: bounds_subscription,
             _release_subscription: release_subscription,
             _quit_subscription: quit_subscription,
@@ -295,7 +336,7 @@ impl WatchTower {
     }
 
     fn check_recent_files(&mut self, cx: &Context<Self>) {
-        for path in &self.session_state.recent_files {
+        for path in &self.session.read(cx).state().recent_files {
             if !self.recent_checks.insert(path.clone()) {
                 continue;
             }
@@ -341,17 +382,26 @@ impl WatchTower {
     }
 
     fn schedule_bounds_save(&mut self, window: &Window, cx: &Context<Self>) {
+        let bounds = match window.window_bounds() {
+            // Its own bounds fill the screen until it leaves full screen.
+            WindowBounds::Fullscreen(bounds) => bounds,
+            _ => window.bounds(),
+        };
         let geometry = WindowGeometry {
             maximized: window.is_maximized(),
-            ..WindowGeometry::from(window.bounds())
+            ..WindowGeometry::from(bounds)
         };
-        let display = window.display(cx).map(|display| display.id());
-        let fallback = WindowGeometry::from(default_window_bounds(display, cx));
-        self.pending_geometry = Some(PendingGeometry { geometry, fallback });
+        let display = window.display(cx);
+        let fallback = default_window_bounds(display.as_ref().map(|display| display.id()), cx);
+        self.pending_geometry = Some(PendingGeometry {
+            geometry,
+            fallback: WindowGeometry::from(fallback),
+            display: display.and_then(|display| main_windows::display_uuid(&*display)),
+        });
         self.save_bounds_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_BOUNDS_DEBOUNCE).await;
             if this
-                .update(cx, |this, _| this.save_pending_geometry())
+                .update(cx, |this, cx| this.save_pending_geometry(cx))
                 .is_err()
             {
                 debug!("Window closed before its bounds were saved");
@@ -359,22 +409,40 @@ impl WatchTower {
         }));
     }
 
-    fn save_pending_geometry(&mut self) {
-        let Some(PendingGeometry { geometry, fallback }) = self.pending_geometry.take() else {
+    fn save_pending_geometry(&mut self, cx: &mut App) {
+        let Some(PendingGeometry {
+            geometry,
+            fallback,
+            display,
+        }) = self.pending_geometry.take()
+        else {
             return;
         };
-        self.session_state.window = Some(geometry.remembered(self.session_state.window.take(), fallback));
-        self.session_state.save();
+        let geometry = geometry.remembered(self.geometry.take(), fallback);
+        self.geometry = Some(geometry.clone());
+        let key = self.key;
+        self.session.update(cx, |session, _| {
+            session.set_geometry(key, geometry, display);
+        });
+    }
+
+    fn save_layout(&self, cx: &mut App) {
+        let layout = self.dock_area.read(cx).dump(cx);
+        let key = self.key;
+        self.session
+            .update(cx, |session, _| session.set_layout(key, layout));
     }
 
     #[must_use]
-    pub fn recent_files(&self) -> Vec<RecentFile> {
-        self.session_state
+    fn recent_files(&self, cx: &App) -> Vec<RecentFile> {
+        self.session
+            .read(cx)
+            .state()
             .recent_entries(|path| self.recent_presence.get(path).copied().unwrap_or(true))
     }
 
     fn notify_config_problem(window: &Window, cx: &mut Context<Self>) {
-        let Some(problem) = AppState::load_problem(cx) else {
+        let Some(problem) = AppState::take_load_problem(cx) else {
             return;
         };
         let notifications = &mut gpui_kit::component::Theme::global_mut(cx).notification;
@@ -443,11 +511,6 @@ impl WatchTower {
         });
     }
 
-    pub fn clear_recent_files(&mut self) {
-        self.session_state.clear_recent_files();
-        self.session_state.save();
-    }
-
     /// Opens the command line's files before the window first appears, so it
     /// doesn't show the empty state until their tabs are added.
     pub fn open_startup_files(files: StartupFiles, window: &Window, cx: &mut Context<Self>) {
@@ -458,6 +521,72 @@ impl WatchTower {
                 this.open_resolved(path, key, window, cx);
             }
         });
+    }
+
+    /// Opens the tabs this window had in an earlier run. Like
+    /// [`Self::open_startup_files`], it does so before the window first appears.
+    pub fn restore_layout(layout: DockAreaState, window: &Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, move |this, window, cx| {
+            let loaded = this
+                .dock_area
+                .update(cx, |area, cx| area.load(layout, window, cx));
+            if let Err(err) = loaded {
+                error!(error = %err, "Couldn't restore the window's tabs");
+            }
+            let area = this.dock_area.read(cx);
+            let groups = area
+                .layout(DockPlacement::Center)
+                .map_or_else(Vec::new, tab_groups);
+            let sessions: Vec<_> = groups
+                .iter()
+                .flat_map(|group| &group.panels)
+                .filter_map(|panel| {
+                    area.panel(*panel)?
+                        .view()
+                        .downcast::<FileSessionPanel>()
+                        .ok()
+                })
+                .collect();
+            info!(tabs = sessions.len(), "Restored the window's tabs");
+            for session in sessions {
+                let path = session.read(cx).path().to_path_buf();
+                Self::resolve_key(&session, path.clone(), cx);
+                this.add_session(session, path, cx);
+            }
+            if let Some(active) = displayed_panels(&groups).first() {
+                this.focus_tab(*active, window, cx);
+            }
+            cx.notify();
+        });
+    }
+
+    fn resolve_key(session: &Entity<FileSessionPanel>, path: PathBuf, cx: &Context<Self>) {
+        let id = session.entity_id();
+        let resolving = resolve_files(vec![path], false, cx);
+        cx.spawn(async move |this, cx| {
+            let resolved = resolving.await;
+            let updated = this.update(cx, |this, _| {
+                for file in resolved {
+                    if let Some(key) = this.file_keys.get_mut(&id) {
+                        *key = file.key;
+                    }
+                }
+            });
+            if updated.is_err() {
+                trace!("Window closed before its files were resolved");
+            }
+        })
+        .detach();
+    }
+
+    fn add_session(&mut self, session: Entity<FileSessionPanel>, key: PathBuf, cx: &mut Context<Self>) {
+        cx.subscribe(&session, |this, _, event: &SearchPaneResized, cx| {
+            this.session
+                .update(cx, |session, _| session.set_search_pane_height(event.0));
+        })
+        .detach();
+        self.file_keys.insert(session.entity_id(), key);
+        self.open_sessions.push(session);
     }
 
     pub fn open_files(paths: Vec<PathBuf>, only_files: bool, window: &Window, cx: &Context<Self>) {
@@ -493,17 +622,13 @@ impl WatchTower {
 
         let logged_path = path.display().to_string();
         info!(path = %logged_path, "Opening new file session tab");
-        self.session_state.add_recent(&path);
-        self.session_state.save();
-        let height = search_pane_height(self.session_state.search_pane_height);
+        let saved_height = self.session.update(cx, |session, cx| {
+            session.add_recent(&path, cx);
+            session.state().search_pane_height
+        });
+        let height = search_pane_height(saved_height);
         let session = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
-        cx.subscribe(&session, |this, _, event: &SearchPaneResized, _| {
-            this.session_state.search_pane_height = Some(f32::from(event.0));
-            this.session_state.save();
-        })
-        .detach();
-        self.file_keys.insert(session.entity_id(), key);
-        self.open_sessions.push(session.clone());
+        self.add_session(session.clone(), key, cx);
 
         debug!(path = %logged_path, total_open_tabs = self.open_sessions.len(), "Adding session panel to dock area");
         let panel_id = PanelId::from(session.entity_id());
@@ -587,6 +712,7 @@ impl WatchTower {
             |session| translate!("window-title-file", { "file" => isolate(&display_path(session.read(cx).path())) }),
         );
         window.set_window_title(&title);
+        main_windows::set_title(window.window_handle(), &title, cx);
     }
 
     fn switch_tab(&mut self, target: TabTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -709,7 +835,7 @@ impl WatchTower {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(EmptyStateView::render(&self.recent_files(), window, cx)),
+                    .child(EmptyStateView::render(&self.recent_files(cx), window, cx)),
             )
             .into_any_element()
     }
@@ -743,13 +869,11 @@ impl Render for WatchTower {
                 Self::open_files(vec![action.path.clone()], false, window, cx);
             }))
             .on_action(cx.listener(|this, action: &RemoveRecentFile, _, cx| {
-                this.session_state.remove_recent(&action.path);
-                this.session_state.save();
-                cx.notify();
+                this.session
+                    .update(cx, |session, cx| session.remove_recent(&action.path, cx));
             }))
             .on_action(cx.listener(|this, _: &ClearRecentFiles, _, cx| {
-                this.clear_recent_files();
-                cx.notify();
+                this.session.update(cx, SessionStore::clear_recent_files);
             }));
         Self::on_tab_actions(root, cx)
             .children(self.menu_bar.clone())
@@ -821,6 +945,7 @@ mod tests {
     use super::{TabGroup, TabTarget, WatchTower, choose_active_panel, displayed_panels, file_key, target_tab};
     use crate::commands::actions::CloseActiveTab;
     use crate::session::file_session_panel::FileSessionPanel;
+    use crate::session_state::{SavedWindow, SessionStore};
     use crate::state::AppState;
     use crate::style::SEARCH_PANE_HEIGHT;
     use gpui_kit::component::Root;
@@ -838,16 +963,17 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(AppState::new(AppConfig::default()));
+            SessionStore::init_in(tmp.path().join("state"), cx);
         });
         let mut app = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| WatchTower::new(window, cx));
+            let key = SessionStore::global(cx).update(cx, |session, _| session.add_window(SavedWindow::default()));
+            let view = cx.new(|cx| WatchTower::new(key, window, cx));
             app = Some(view.clone());
             Root::new(view, window, cx)
         });
         let app = app.expect("the window was built");
         cx.update(|window, _| window.activate_window());
-        // Adds the tab without `open_files`, which saves the recent files.
         app.update_in(cx, |app, window, cx| {
             let session = cx.new(|cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
             let panel = PanelId::from(session.entity_id());

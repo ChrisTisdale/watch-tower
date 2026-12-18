@@ -197,17 +197,21 @@ mod tests {
             (format!("{m}-+"), "ZoomIn", None),
             (format!("{m}--"), "ZoomOut", None),
             (format!("{m}-0"), "ResetZoom", None),
+            (format!("{m}-n"), "NewWindow", None),
+            (format!("{m}-shift-w"), "CloseWindow", None),
         ];
         if os != ShortcutOs::Windows {
             list.push((format!("{m}-q"), "Quit", None));
         }
         if os == ShortcutOs::Mac {
             list.extend([
+                ("cmd-m".to_owned(), "MinimizeWindow", None),
                 ("cmd-alt-r".to_owned(), "ToggleRegex", None),
                 ("cmd-alt-c".to_owned(), "ToggleCaseSensitive", None),
             ]);
         } else {
             list.extend([
+                ("f11".to_owned(), "ToggleFullScreen", None),
                 ("alt-r".to_owned(), "ToggleRegex", None),
                 ("alt-c".to_owned(), "ToggleCaseSensitive", None),
             ]);

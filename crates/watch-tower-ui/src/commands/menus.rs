@@ -16,7 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::app::main_windows::{self, OpenWindow};
 use crate::commands::accelerator::ShortcutOs;
+use crate::commands::actions::ActivateWindow;
 use crate::commands::placement::{MenuName, MenuSlot};
 use crate::commands::registry::{SHORTCUTS, ShortcutDef};
 use gpui_kit::component::GlobalState;
@@ -75,15 +77,42 @@ pub fn rebuild(cx: &mut App) {
     debug!("Setting the application menus");
     // Only macOS shows these in a system menu bar. Elsewhere each window
     // draws its own from the copy kept here.
-    GlobalState::global_mut(cx).set_app_menus(build().into_iter().map(Menu::owned).collect());
-    cx.set_menus(build());
+    let os = ShortcutOs::current();
+    let windows = main_windows::open_windows(cx).to_vec();
+    GlobalState::global_mut(cx).set_app_menus(build(os, &windows).into_iter().map(Menu::owned).collect());
+    cx.set_menus(build(os, &windows));
     cx.default_global::<MenuRevision>().0 += 1;
 }
 
-fn build() -> Vec<Menu> {
-    menu_layout(ShortcutOs::current())
+fn build(os: ShortcutOs, windows: &[OpenWindow]) -> Vec<Menu> {
+    menu_layout(os)
         .into_iter()
-        .map(|layout| Menu::new(translate!(layout.name.label_key())).items(items(&layout.entries)))
+        .map(|layout| {
+            let mut items = items(&layout.entries);
+            // GPUI tells macOS which menu is the Window menu, by its English
+            // name, and macOS then lists the windows in it.
+            if layout.name == MenuName::Window && os != ShortcutOs::Mac {
+                items.extend(window_items(windows));
+            }
+            Menu::new(translate!(layout.name.label_key())).items(items)
+        })
+        .collect()
+}
+
+/// The open windows, to choose one. Each window's menu bar marks its own.
+fn window_items(windows: &[OpenWindow]) -> Vec<MenuItem> {
+    if windows.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once(MenuItem::separator())
+        .chain(windows.iter().map(|window| {
+            MenuItem::action(
+                window.title.clone(),
+                ActivateWindow {
+                    window: window.handle,
+                },
+            )
+        }))
         .collect()
 }
 
@@ -114,6 +143,7 @@ fn items(entries: &[MenuEntry]) -> Vec<MenuItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::VisualContext as _;
 
     /// A menu's title and items as label keys, `-` for a separator.
     #[derive(Debug, PartialEq, Eq)]
@@ -186,9 +216,27 @@ mod tests {
                 "app-name",
                 &["about-title", "-", "menu-settings", "-", "menu-quit-app"],
             ),
-            menu("menu-file", &["menu-open", "-", "menu-close-tab"]),
+            menu(
+                "menu-file",
+                &[
+                    "menu-new-window",
+                    "menu-open",
+                    "-",
+                    "menu-close-tab",
+                    "menu-close-window",
+                ],
+            ),
         ];
         expected.extend(shared_menus());
+        expected.push(menu(
+            "menu-window",
+            &[
+                "menu-minimize-window",
+                "menu-zoom-window",
+                "-",
+                "menu-bring-all-to-front",
+            ],
+        ));
         assert_eq!(outline(ShortcutOs::Mac), expected);
     }
 
@@ -197,12 +245,57 @@ mod tests {
         for (os, quit) in [(ShortcutOs::Windows, "menu-exit"), (ShortcutOs::Linux, "menu-quit")] {
             let mut expected = vec![menu(
                 "menu-file",
-                &["menu-open", "-", "menu-close-tab", "-", "menu-settings", "-", quit],
+                &[
+                    "menu-new-window",
+                    "menu-open",
+                    "-",
+                    "menu-close-tab",
+                    "menu-close-window",
+                    "-",
+                    "menu-settings",
+                    "-",
+                    quit,
+                ],
             )];
             expected.extend(shared_menus());
+            expected.push(menu(
+                "menu-window",
+                &["menu-minimize-window", "menu-maximize-window", "menu-full-screen"],
+            ));
             expected.push(menu("menu-help", &["about-title"]));
             assert_eq!(outline(os), expected, "{os:?}");
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_window_menu_lists_the_windows_where_the_system_does_not(cx: &mut gpui_kit::TestAppContext) {
+        let windows: Vec<OpenWindow> = ["a.log", "b.log"]
+            .into_iter()
+            .map(|title| OpenWindow {
+                handle: cx.add_empty_window().window_handle(),
+                title: title.to_owned(),
+            })
+            .collect();
+        let listed = |os| -> Vec<(String, gpui_kit::AnyWindowHandle)> {
+            build(os, &windows)
+                .iter()
+                .flat_map(|menu| &menu.items)
+                .filter_map(|item| match item {
+                    MenuItem::Action { name, action, .. } => action
+                        .as_any()
+                        .downcast_ref::<ActivateWindow>()
+                        .map(|action| (name.to_string(), action.window)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let expected: Vec<_> = windows
+            .iter()
+            .map(|window| (window.title.clone(), window.handle))
+            .collect();
+        assert_eq!(listed(ShortcutOs::Windows), expected);
+        assert_eq!(listed(ShortcutOs::Linux), expected);
+        assert_eq!(listed(ShortcutOs::Mac), []);
     }
 
     #[test]
