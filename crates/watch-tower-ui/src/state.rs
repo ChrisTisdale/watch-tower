@@ -60,6 +60,7 @@ pub struct AppState {
     save_pending: bool,
     save_task: Option<Task<()>>,
     save_dirs: Option<AppDirectories>,
+    load_problem_reported: bool,
 }
 
 impl AppState {
@@ -81,6 +82,7 @@ impl AppState {
             save_pending: false,
             save_task: None,
             save_dirs: None,
+            load_problem_reported: false,
         }
     }
 
@@ -127,9 +129,14 @@ impl AppState {
         cx.global::<Self>().system_is_dark
     }
 
-    #[must_use]
-    pub fn load_problem(cx: &App) -> Option<ConfigLoadProblem> {
-        cx.global::<Self>().config.load_problem().cloned()
+    /// The problem with the configuration file, if there is one to report.
+    /// Only the first call returns it, so only one window reports it.
+    pub fn take_load_problem(cx: &mut App) -> Option<ConfigLoadProblem> {
+        let state = cx.global_mut::<Self>();
+        if std::mem::replace(&mut state.load_problem_reported, true) {
+            return None;
+        }
+        state.config.load_problem().cloned()
     }
 
     pub fn set_system_is_dark(is_dark: bool, cx: &mut App) {
@@ -238,7 +245,7 @@ mod tests {
     #[gpui_kit::test]
     fn records_the_system_appearance_and_load_problem(cx: &gpui_kit::TestAppContext) {
         cx.update(|cx| cx.set_global(AppState::new(AppConfig::default())));
-        assert_eq!(cx.update(|cx| AppState::load_problem(cx)), None);
+        assert_eq!(cx.update(AppState::take_load_problem), None);
         assert_eq!(cx.update(|cx| AppState::system_is_dark(cx)), None);
         cx.update(|cx| AppState::set_system_is_dark(true, cx));
         assert_eq!(cx.update(|cx| AppState::system_is_dark(cx)), Some(true));

@@ -16,10 +16,11 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use crate::app::about_dialog;
+use crate::app::application::StartupFiles;
+use crate::app::{about_dialog, main_windows, single_window};
 use crate::settings;
 use crate::state::{AppState, Changed};
-use gpui_kit::{App, AppContext as _};
+use gpui_kit::{AnyWindowHandle, App, Window};
 use tracing::{debug, info, trace, warn};
 use watch_tower_config::{DEFAULT_CONTENT_FONT_SIZE, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE};
 
@@ -36,6 +37,12 @@ macro_rules! unit_actions {
 
 unit_actions![
     Quit,
+    NewWindow,
+    CloseWindow,
+    MinimizeWindow,
+    ZoomWindow,
+    ToggleFullScreen,
+    BringAllToFront,
     CloseActiveTab,
     NextTab,
     PreviousTab,
@@ -85,6 +92,12 @@ unit_actions![
 
 #[derive(Clone, PartialEq, Eq, Debug, gpui_kit::Action)]
 #[action(namespace = watch_tower, no_json)]
+pub struct ActivateWindow {
+    pub window: AnyWindowHandle,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, gpui_kit::Action)]
+#[action(namespace = watch_tower, no_json)]
 pub struct OpenRecentFile {
     pub path: std::path::PathBuf,
 }
@@ -100,30 +113,77 @@ pub fn quit_action(_: &Quit, cx: &mut App) {
     cx.quit();
 }
 
-fn open_file_action(_: &OpenFile, cx: &mut App) {
-    debug!("Global OpenFile action received");
-    let Some(window_handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
-        warn!("OpenFile action triggered but no window is open");
+fn new_window_action(_: &NewWindow, cx: &mut App) {
+    info!("Opening a new window");
+    // The window in use is still handling this action, and the new one is
+    // placed next to it.
+    cx.defer(|cx| {
+        let files = StartupFiles::new(Vec::new(), cx);
+        main_windows::open(files, cx);
+    });
+}
+
+/// Calls `update` with the window in use, which may be the Settings window.
+fn in_active_window(command: &'static str, cx: &mut App, update: impl FnOnce(&mut Window) + 'static) {
+    // That window is still handling the action, and can't be changed until it
+    // is done.
+    cx.defer(move |cx| {
+        let Some(window_handle) = cx.active_window() else {
+            warn!(command, "No window is active for the command");
+            return;
+        };
+        info!(command, "Changing the active window");
+        if let Err(err) = window_handle.update(cx, |_, window, _| update(window)) {
+            warn!(command, error = %err, "Failed to change the active window");
+        }
+    });
+}
+
+fn activate_window_action(action: &ActivateWindow, cx: &mut App) {
+    let window = action.window;
+    cx.defer(move |cx| {
+        if !single_window::bring_to_front(Some(window), cx) {
+            warn!("The chosen window has closed");
+        }
+    });
+}
+
+/// Puts every window in front of other applications', in their present order.
+fn bring_all_to_front_action(_: &BringAllToFront, cx: &mut App) {
+    cx.defer(|cx| {
+        let front_to_back = cx.window_stack().unwrap_or_else(|| cx.windows());
+        for window in front_to_back.into_iter().rev() {
+            single_window::bring_to_front(Some(window), cx);
+        }
+    });
+}
+
+/// Brings the main window used last to the front and calls `update` in it. A
+/// main window in use handles its commands itself, so these come from the
+/// Settings window, or while no window is active.
+fn in_main_window(command: &str, cx: &mut App, update: impl FnOnce(&mut Window, &mut App)) {
+    let Some(window_handle) = main_windows::most_recent(cx) else {
+        warn!(command, "No main window is open for the command");
         return;
     };
-    if let Err(err) = cx.update_window(window_handle, |_, window, cx| {
-        window.dispatch_action(Box::new(OpenFile), cx);
+    if let Err(err) = window_handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        update(window, cx);
     }) {
-        warn!(error = %err, "Failed to dispatch OpenFile to the window");
+        warn!(command, error = %err, "Failed to reach the main window");
     }
+}
+
+fn open_file_action(_: &OpenFile, cx: &mut App) {
+    debug!("Global OpenFile action received");
+    in_main_window("OpenFile", cx, |window, cx| {
+        window.dispatch_action(Box::new(OpenFile), cx);
+    });
 }
 
 fn about_action(_: &About, cx: &mut App) {
     debug!("Global About action received");
-    let Some(window_handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
-        warn!("About action triggered but no window is open");
-        return;
-    };
-    if let Err(err) = cx.update_window(window_handle, |_, window, cx| {
-        about_dialog::open(window, cx);
-    }) {
-        warn!(error = %err, "Failed to open the About dialog in the window");
-    }
+    in_main_window("About", cx, about_dialog::open);
 }
 
 #[must_use]
@@ -147,13 +207,22 @@ fn zoom(delta: i8, cx: &mut App) {
 pub fn register_global_actions(cx: &mut App) {
     info!("Registering application-level action handlers");
     cx.on_action(quit_action);
+    cx.on_action(new_window_action);
+    cx.on_action(|_: &CloseWindow, cx| in_active_window("CloseWindow", cx, Window::remove_window));
+    cx.on_action(|_: &MinimizeWindow, cx| in_active_window("MinimizeWindow", cx, |window| window.minimize_window()));
+    cx.on_action(|_: &ZoomWindow, cx| in_active_window("ZoomWindow", cx, |window| window.zoom_window()));
+    cx.on_action(|_: &ToggleFullScreen, cx| {
+        in_active_window("ToggleFullScreen", cx, |window| window.toggle_fullscreen());
+    });
+    cx.on_action(bring_all_to_front_action);
+    cx.on_action(activate_window_action);
     cx.on_action(open_file_action);
     cx.on_action(|_: &ZoomIn, cx| zoom(1, cx));
     cx.on_action(|_: &ZoomOut, cx| zoom(-1, cx));
     cx.on_action(|_: &ResetZoom, cx| zoom(0, cx));
     cx.on_action(|_: &OpenSettings, cx| settings::open_window(cx));
     cx.on_action(about_action);
-    trace!("Action handlers registered: Quit, OpenFile, ZoomIn, ZoomOut, ResetZoom, OpenSettings, About");
+    trace!("Action handlers registered");
 }
 
 #[cfg(test)]

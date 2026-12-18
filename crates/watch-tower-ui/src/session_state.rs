@@ -16,7 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use gpui_kit::{Bounds, Pixels, point, px, size};
+use gpui_kit::component::dock::DockAreaState;
+use gpui_kit::{App, AppContext as _, Bounds, Context, Entity, Global, Pixels, point, px, size};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tracing::{debug, warn};
@@ -81,6 +82,23 @@ impl WindowGeometry {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowKey(u64);
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    #[serde(skip)]
+    pub key: WindowKey,
+    /// The UUID of the display it is on. On macOS `geometry` is relative to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<WindowGeometry>,
+    /// Its tabs and how they are split. `None` if it never had any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<DockAreaState>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentFile {
     pub path: PathBuf,
@@ -95,6 +113,9 @@ pub struct SessionState {
     pub window: Option<WindowGeometry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_pane_height: Option<f32>,
+    /// The open windows, the most recently active last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<SavedWindow>,
 }
 
 impl SessionState {
@@ -144,18 +165,6 @@ impl SessionState {
         }
     }
 
-    #[must_use]
-    pub fn load() -> Self {
-        watch_tower_config::app_dirs().map_or_else(|_| Self::default(), |dirs| Self::load_from(&dirs.state_dir))
-    }
-
-    pub fn save(&self) {
-        match watch_tower_config::app_dirs() {
-            Ok(dirs) => self.save_to(&dirs.state_dir),
-            Err(err) => warn!(error = %err, "Failed to save session state"),
-        }
-    }
-
     pub fn add_recent(&mut self, path: &Path) {
         self.recent_files.retain(|p| p != path);
         self.recent_files.insert(0, path.to_path_buf());
@@ -179,6 +188,151 @@ impl SessionState {
                 exists: exists(p),
             })
             .collect()
+    }
+}
+
+/// The session state of the process. All windows share this one copy, so none
+/// overwrites what another saved. It notifies when the recent files change.
+#[derive(Debug)]
+pub struct SessionStore {
+    state: SessionState,
+    /// Where the state is saved, if there is such a folder.
+    dir: Option<PathBuf>,
+    last_key: u64,
+}
+
+#[derive(Debug)]
+struct GlobalSessionStore(Entity<SessionStore>);
+
+impl Global for GlobalSessionStore {}
+
+impl SessionStore {
+    pub fn init(cx: &mut App) {
+        let dir = watch_tower_config::app_dirs()
+            .inspect_err(|err| warn!(error = %err, "The session state can't be loaded or saved"))
+            .ok()
+            .map(|dirs| dirs.state_dir.clone());
+        Self::set_global(dir, cx);
+    }
+
+    #[cfg(test)]
+    pub fn init_in(dir: PathBuf, cx: &mut App) {
+        Self::set_global(Some(dir), cx);
+    }
+
+    fn set_global(dir: Option<PathBuf>, cx: &mut App) {
+        let state = dir
+            .as_deref()
+            .map_or_else(SessionState::default, SessionState::load_from);
+        let store = cx.new(|_| Self {
+            state,
+            dir,
+            last_key: 0,
+        });
+        cx.set_global(GlobalSessionStore(store));
+    }
+
+    #[must_use]
+    pub fn global(cx: &App) -> Entity<Self> {
+        cx.global::<GlobalSessionStore>().0.clone()
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> &SessionState {
+        &self.state
+    }
+
+    fn save(&self) {
+        if let Some(dir) = &self.dir {
+            self.state.save_to(dir);
+        }
+    }
+
+    /// The windows to open again. They are no longer saved until each is added.
+    pub fn take_windows(&mut self) -> Vec<SavedWindow> {
+        std::mem::take(&mut self.state.windows)
+    }
+
+    pub fn add_window(&mut self, window: SavedWindow) -> WindowKey {
+        self.last_key += 1;
+        let key = WindowKey(self.last_key);
+        self.state.windows.push(SavedWindow { key, ..window });
+        self.save();
+        key
+    }
+
+    pub fn remove_window(&mut self, key: WindowKey) {
+        let before = self.state.windows.len();
+        self.state.windows.retain(|window| window.key != key);
+        if self.state.windows.len() != before {
+            self.save();
+        }
+    }
+
+    /// Notes that a window is the one in use, so it opens in front again.
+    pub fn raise_window(&mut self, key: WindowKey) {
+        let windows = &mut self.state.windows;
+        if let Some(ix) = windows.iter().position(|window| window.key == key)
+            && ix + 1 != windows.len()
+        {
+            windows[ix..].rotate_left(1);
+            self.save();
+        }
+    }
+
+    pub fn set_layout(&mut self, key: WindowKey, layout: DockAreaState) {
+        if let Some(window) = self.window_mut(key)
+            && window.layout.as_ref() != Some(&layout)
+        {
+            window.layout = Some(layout);
+            self.save();
+        }
+    }
+
+    #[must_use]
+    pub fn window(&self, key: WindowKey) -> Option<&SavedWindow> {
+        self.state.windows.iter().find(|window| window.key == key)
+    }
+
+    fn window_mut(&mut self, key: WindowKey) -> Option<&mut SavedWindow> {
+        self.state
+            .windows
+            .iter_mut()
+            .find(|window| window.key == key)
+    }
+
+    pub fn add_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.state.add_recent(path);
+        self.save();
+        cx.notify();
+    }
+
+    pub fn remove_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.state.remove_recent(path);
+        self.save();
+        cx.notify();
+    }
+
+    pub fn clear_recent_files(&mut self, cx: &mut Context<Self>) {
+        self.state.clear_recent_files();
+        self.save();
+        cx.notify();
+    }
+
+    /// Saves where a window is. The next new window opens there too when no
+    /// other is open.
+    pub fn set_geometry(&mut self, key: WindowKey, geometry: WindowGeometry, display: Option<String>) {
+        if let Some(window) = self.window_mut(key) {
+            window.geometry = Some(geometry.clone());
+            window.display = display;
+        }
+        self.state.window = Some(geometry);
+        self.save();
+    }
+
+    pub fn set_search_pane_height(&mut self, height: Pixels) {
+        self.state.search_pane_height = Some(f32::from(height));
+        self.save();
     }
 }
 
@@ -299,6 +453,7 @@ mod tests {
             recent_files: vec![PathBuf::from("/logs/app.log")],
             window: None,
             search_pane_height: None,
+            windows: Vec::new(),
         };
         assert_eq!(
             SessionState::parse(&format!("version = 1\n{recent}")),

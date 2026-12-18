@@ -1,0 +1,688 @@
+/*
+ * watch-tower
+ * Copyright (C) 2026 Chris Tisdale
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+//! The main windows of the process: opening them, knowing which one was used
+//! last, and quitting once nothing is left open. The Settings window isn't a
+//! main window, but the application stays open while it is.
+
+use crate::app::application::{StartupFiles, WatchTower};
+use crate::commands::menus;
+use crate::session::file_session_panel;
+use crate::session_state::{SavedWindow, SessionStore, WindowGeometry, WindowKey};
+use crate::settings;
+use crate::style::{
+    TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_POSITION, WINDOW_HAS_MENU_BAR, WINDOW_MIN_SIZE, default_window_bounds,
+};
+use gpui_kit::component::dock::DockAreaState;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, Global, Pixels, PlatformDisplay, TitlebarOptions,
+    WindowBounds, WindowId, WindowOptions, point, px,
+};
+use std::collections::HashMap;
+use tracing::{debug, error, info};
+use watch_tower_localization::translate;
+use watch_tower_platform as app_icon;
+
+/// How far a new window is moved from the last one, so it doesn't hide it.
+const CASCADE_OFFSET: Pixels = px(28.0);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWindow {
+    pub handle: AnyWindowHandle,
+    pub title: String,
+}
+
+#[derive(Debug, Default)]
+struct MainWindows {
+    /// The open windows, in the order they were opened.
+    open: Vec<OpenWindow>,
+    /// The open windows, the most recently active first.
+    by_activity: Vec<AnyWindowHandle>,
+    /// What each window is saved as.
+    keys: HashMap<WindowId, WindowKey>,
+    /// How many windows were asked for and don't exist yet: GPUI opens a
+    /// window in a later turn of the main thread.
+    opening: usize,
+}
+
+impl Global for MainWindows {}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Placement {
+    bounds: WindowBounds,
+    display: Option<DisplayId>,
+}
+
+/// Starts keeping track of the windows. The application must run with
+/// `QuitMode::Explicit`, as this ends it when its last window closes.
+pub fn init(cx: &mut App) {
+    cx.set_global(MainWindows::default());
+    file_session_panel::register_panel(cx);
+    cx.on_window_closed(|cx, id| {
+        let windows = cx.global_mut::<MainWindows>();
+        windows
+            .by_activity
+            .retain(|window| window.window_id() != id);
+        // Quitting doesn't come here, so the windows open then stay saved.
+        let key = windows.keys.remove(&id);
+        let before = windows.open.len();
+        windows
+            .open
+            .retain(|window| window.handle.window_id() != id);
+        if windows.open.len() != before {
+            update_menu(cx);
+        }
+        if let Some(key) = key {
+            SessionStore::global(cx).update(cx, |session, _| session.remove_window(key));
+        }
+        quit_if_unused(cx);
+    })
+    .detach();
+}
+
+/// Lists a main window that was just created. It counts as the most recently
+/// active one, even if it never gets the focus.
+pub fn add(window: AnyWindowHandle, key: WindowKey, cx: &mut App) {
+    let windows = cx.default_global::<MainWindows>();
+    windows.keys.insert(window.window_id(), key);
+    windows.open.push(OpenWindow {
+        handle: window,
+        title: translate!("app-title"),
+    });
+    mark_active(window, cx);
+    update_menu(cx);
+}
+
+pub fn mark_active(window: AnyWindowHandle, cx: &mut App) {
+    let windows = cx.default_global::<MainWindows>();
+    windows.by_activity.retain(|other| *other != window);
+    windows.by_activity.insert(0, window);
+    if let Some(&key) = windows.keys.get(&window.window_id()) {
+        SessionStore::global(cx).update(cx, |session, _| session.raise_window(key));
+    }
+}
+
+/// Notes the title a main window shows. This is called for every frame, so it
+/// does nothing while the title stays the same.
+pub fn set_title(window: AnyWindowHandle, title: &str, cx: &mut App) {
+    let changed = open_windows(cx)
+        .iter()
+        .any(|open| open.handle == window && open.title != title);
+    if !changed {
+        return;
+    }
+    for open in &mut cx.global_mut::<MainWindows>().open {
+        if open.handle == window {
+            title.clone_into(&mut open.title);
+        }
+    }
+    update_menu(cx);
+}
+
+#[must_use]
+pub fn open_windows(cx: &App) -> &[OpenWindow] {
+    cx.try_global::<MainWindows>()
+        .map_or(&[], |windows| &windows.open)
+}
+
+/// Lists the windows in the Window menu again. macOS keeps its list itself.
+fn update_menu(cx: &mut App) {
+    if WINDOW_HAS_MENU_BAR {
+        cx.defer(menus::rebuild);
+    }
+}
+
+#[must_use]
+pub fn most_recent(cx: &App) -> Option<AnyWindowHandle> {
+    cx.try_global::<MainWindows>()?.by_activity.first().copied()
+}
+
+fn is_unused(cx: &App) -> bool {
+    cx.windows().is_empty() && cx.global::<MainWindows>().opening == 0 && !settings::is_opening(cx)
+}
+
+/// Quits if nothing is open any more. GPUI can do this itself, but it doesn't
+/// know about windows that are still being opened.
+pub fn quit_if_unused(cx: &App) {
+    if is_unused(cx) {
+        info!("The last window closed; quitting");
+        cx.quit();
+    }
+}
+
+#[derive(Debug)]
+enum Content {
+    Files(StartupFiles),
+    Layout(Option<Box<DockAreaState>>),
+}
+
+/// Opens the windows the application starts with: those that were open when it
+/// last quit, or one for `files` if there are any, which replaces them.
+pub fn open_first(files: StartupFiles, cx: &mut App) {
+    let saved = SessionStore::global(cx).update(cx, |session, _| session.take_windows());
+    if saved.is_empty() || !files.is_empty() {
+        open(files, cx);
+        return;
+    }
+    info!(
+        windows = saved.len(),
+        "Restoring the windows of the last run"
+    );
+    for window in saved {
+        let placement = match window.geometry {
+            Some(geometry) => saved_placement(geometry, window.display.as_deref(), cx),
+            None => placement(cx),
+        };
+        open_at(placement, Content::Layout(window.layout.map(Box::new)), cx);
+    }
+}
+
+/// Opens a new main window with `files` in tabs.
+///
+/// This must not use `App::defer`: GPUI runs the startup code outside of an
+/// update, so the call would wait, with no window, until some event arrives.
+/// A window's own action must defer this itself, as the new window is placed
+/// next to that one, which can't be read while it handles the action.
+pub fn open(files: StartupFiles, cx: &mut App) {
+    let placement = placement(cx);
+    open_at(placement, Content::Files(files), cx);
+}
+
+fn open_at(Placement { bounds, display }: Placement, content: Content, cx: &mut App) {
+    cx.global_mut::<MainWindows>().opening += 1;
+    debug!(?bounds, "Opening a main window");
+    let saved = SavedWindow {
+        display: display
+            .and_then(|id| cx.find_display(id))
+            .and_then(|display| display_uuid(&*display)),
+        geometry: Some(WindowGeometry {
+            maximized: matches!(bounds, WindowBounds::Maximized(_)),
+            ..WindowGeometry::from(bounds.get_bounds())
+        }),
+        layout: match &content {
+            Content::Files(_) => None,
+            Content::Layout(layout) => layout.as_deref().cloned(),
+        },
+        ..SavedWindow::default()
+    };
+    let key = SessionStore::global(cx).update(cx, |session, _| session.add_window(saved));
+    // macOS animates maximizing a window that is on screen, which takes about
+    // a third of a second. A hidden one changes size at once, so show it after.
+    let show_after_maximizing = cfg!(target_os = "macos") && matches!(bounds, WindowBounds::Maximized(_));
+    let options = WindowOptions {
+        show: !show_after_maximizing,
+        window_bounds: Some(bounds),
+        display_id: display,
+        window_min_size: Some(WINDOW_MIN_SIZE),
+        titlebar: Some(TitlebarOptions {
+            title: Some(translate!("app-title").into()),
+            appears_transparent: TAB_STRIP_IS_TITLE_BAR,
+            traffic_light_position: TAB_STRIP_IS_TITLE_BAR.then_some(TRAFFIC_LIGHT_POSITION),
+        }),
+        app_owns_titlebar_drag: TAB_STRIP_IS_TITLE_BAR,
+        app_id: Some(app_icon::APP_ID.to_owned()),
+        icon: app_icon::window_icon(),
+        ..Default::default()
+    };
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        if show_after_maximizing {
+            // GPUI has already queued the maximizing, and this is queued behind it.
+            window.activate_window();
+        }
+        cx.new(|cx| {
+            let watch_tower = WatchTower::new(key, window, cx);
+            match content {
+                Content::Files(files) => WatchTower::open_startup_files(files, window, cx),
+                Content::Layout(Some(layout)) => WatchTower::restore_layout(*layout, window, cx),
+                Content::Layout(None) => {}
+            }
+            watch_tower
+        })
+    });
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| {
+            cx.global_mut::<MainWindows>().opening -= 1;
+            if let Err(err) = result {
+                error!(error = %err, "Failed to open a main window");
+                SessionStore::global(cx).update(cx, |session, _| session.remove_window(key));
+                if is_unused(cx) {
+                    // Without a window there is nothing to show the error in, and on
+                    // macOS quitting doesn't return to `main`, so report it and exit.
+                    eprintln!("Watch Tower couldn't open its window: {err:#}");
+                    std::process::exit(1);
+                }
+            }
+            quit_if_unused(cx);
+        });
+    })
+    .detach();
+}
+
+/// The first window goes where the last one was when the application was used
+/// before, and any other goes next to the most recently active one.
+fn placement(cx: &mut App) -> Placement {
+    let saved = SessionStore::global(cx).read(cx).state().window.clone();
+    let beside = most_recent(cx).and_then(|handle| {
+        handle
+            .update(cx, |_, window, cx| {
+                // A maximized window's own bounds fill the screen. The saved
+                // ones are those it had before.
+                let bounds = match &saved {
+                    Some(saved) if window.is_maximized() => saved.clone().bounds(),
+                    _ => window.window_bounds().get_bounds(),
+                };
+                (bounds, window.display(cx))
+            })
+            .ok()
+    });
+    if let Some((bounds, display)) = beside {
+        let visible = display.as_ref().map(|display| display.visible_bounds());
+        return Placement {
+            bounds: WindowBounds::Windowed(cascaded(bounds, visible)),
+            display: display.map(|display| display.id()),
+        };
+    }
+    let bounds = match saved {
+        Some(saved) if saved.maximized => WindowBounds::Maximized(saved.bounds()),
+        Some(saved) => WindowBounds::Windowed(WindowGeometry::bounds(saved)),
+        None => WindowBounds::Windowed(default_window_bounds(None, cx)),
+    };
+    Placement {
+        bounds,
+        display: None,
+    }
+}
+
+#[must_use]
+pub fn display_uuid(display: &dyn PlatformDisplay) -> Option<String> {
+    display.uuid().ok().map(|uuid| uuid.to_string())
+}
+
+/// Where a window was in the last run. If its display is gone, it opens in the
+/// usual place, as its position may not be on any screen.
+fn saved_placement(geometry: WindowGeometry, display: Option<&str>, cx: &App) -> Placement {
+    let found = cx
+        .displays()
+        .into_iter()
+        .find(|found| display.is_some() && display_uuid(&**found).as_deref() == display);
+    let maximized = geometry.maximized;
+    let bounds = if display.is_some() && found.is_none() {
+        default_window_bounds(None, cx)
+    } else {
+        geometry.bounds()
+    };
+    Placement {
+        bounds: if maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        },
+        display: found.map(|display| display.id()),
+    }
+}
+
+/// `bounds` moved down and to the right. A window that would then leave the
+/// screen starts again at its top-left corner.
+fn cascaded(bounds: Bounds<Pixels>, visible: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    let moved = Bounds::new(
+        bounds.origin + point(CASCADE_OFFSET, CASCADE_OFFSET),
+        bounds.size,
+    );
+    let Some(visible) = visible else {
+        return moved;
+    };
+    let size = moved.size.min(&visible.size);
+    let fits = moved.right() <= visible.right() && moved.bottom() <= visible.bottom();
+    Bounds::new(if fits { moved.origin } else { visible.origin }, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::actions::{ActivateWindow, CloseWindow, NewWindow, register_global_actions};
+    use crate::state::AppState;
+    use gpui_kit::{TestAppContext, size};
+    use std::path::{Path, PathBuf};
+    use watch_tower_config::AppConfig;
+
+    fn start(state_dir: &Path, cx: &TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(AppState::new(AppConfig::default()));
+            SessionStore::init_in(state_dir.to_path_buf(), cx);
+            init(cx);
+            register_global_actions(cx);
+        });
+    }
+
+    fn open_with(files: Vec<PathBuf>, cx: &TestAppContext) -> AnyWindowHandle {
+        cx.update(|cx| {
+            let files = StartupFiles::new(files, cx);
+            open(files, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| most_recent(cx)).expect("a window opened")
+    }
+
+    fn activate(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+    }
+
+    fn close(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_window_opens_at_startup_without_waiting_for_an_event(cx: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        start(tmp.path(), cx);
+        {
+            // As at startup, not in `cx.update`, which runs deferred calls.
+            let mut app = cx.app.borrow_mut();
+            let files = StartupFiles::new(Vec::new(), &app);
+            open(files, &mut app);
+        }
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_last_active_window_is_the_most_recent(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        start(tmp.path(), cx);
+        let first = open_with(Vec::new(), cx);
+        let second = open_with(Vec::new(), cx);
+        assert_ne!(first, second);
+        assert_eq!(cx.windows().len(), 2);
+
+        activate(first, cx);
+        assert_eq!(cx.update(|cx| most_recent(cx)), Some(first));
+        activate(second, cx);
+        assert_eq!(cx.update(|cx| most_recent(cx)), Some(second));
+        let listed = |cx: &TestAppContext| -> Vec<AnyWindowHandle> {
+            cx.update(|cx| {
+                open_windows(cx)
+                    .iter()
+                    .map(|window| window.handle)
+                    .collect()
+            })
+        };
+        assert_eq!(listed(cx), [first, second], "the list keeps its order");
+
+        cx.dispatch_action(second, ActivateWindow { window: first });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| most_recent(cx)), Some(first));
+        close(second, cx);
+        assert_eq!(cx.update(|cx| most_recent(cx)), Some(first));
+        assert_eq!(listed(cx), [first]);
+    }
+
+    #[gpui_kit::test]
+    fn the_application_is_used_until_its_last_window_closes(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        start(tmp.path(), cx);
+        let first = open_with(Vec::new(), cx);
+        let second = open_with(Vec::new(), cx);
+        close(first, cx);
+        assert!(!cx.update(|cx| is_unused(cx)), "one window is left");
+
+        cx.update(|cx| {
+            let files = StartupFiles::new(Vec::new(), cx);
+            open(files, cx);
+            second
+                .update(cx, |_, window, _| window.remove_window())
+                .expect("the window is open");
+            assert!(!is_unused(cx), "a window is being opened");
+        });
+        cx.run_until_parked();
+        assert!(!cx.update(|cx| is_unused(cx)));
+
+        let third = cx.update(|cx| most_recent(cx)).expect("a window opened");
+        close(third, cx);
+        assert!(cx.update(|cx| is_unused(cx)));
+        assert_eq!(cx.update(|cx| most_recent(cx)), None);
+    }
+
+    #[gpui_kit::test]
+    fn settings_is_no_main_window_but_keeps_the_application_open(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        start(tmp.path(), cx);
+        let main = open_with(Vec::new(), cx);
+        cx.update(settings::open_window);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(cx.update(|cx| most_recent(cx)), Some(main));
+
+        close(main, cx);
+        assert!(!cx.update(|cx| is_unused(cx)), "Settings is open");
+        assert_eq!(cx.update(|cx| most_recent(cx)), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_commands_open_a_window_and_close_the_active_one(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        start(tmp.path(), cx);
+        let first = open_with(Vec::new(), cx);
+        activate(first, cx);
+        cx.dispatch_action(first, NewWindow);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+
+        activate(first, cx);
+        cx.dispatch_action(first, CloseWindow);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        assert!(!cx.windows().contains(&first));
+    }
+
+    #[gpui_kit::test]
+    fn windows_share_one_session(cx: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let logs = ["a.log", "b.log"].map(|name| tmp.path().join(name));
+        for log in &logs {
+            std::fs::write(log, "one\n").expect("write the log");
+        }
+        // Files are watched from threads of their own.
+        cx.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, cx);
+        open_with(vec![logs[0].clone()], cx);
+        open_with(vec![logs[1].clone()], cx);
+
+        let expected = [logs[1].clone(), logs[0].clone()];
+        let recent = cx.update(|cx| {
+            SessionStore::global(cx)
+                .read(cx)
+                .state()
+                .recent_files
+                .clone()
+        });
+        assert_eq!(recent, expected);
+        let titles: Vec<String> = cx.update(|cx| {
+            open_windows(cx)
+                .iter()
+                .map(|window| window.title.clone())
+                .collect()
+        });
+        assert_eq!(titles.len(), 2);
+        assert!(titles[0].contains("a.log"), "{titles:?}");
+        assert!(titles[1].contains("b.log"), "{titles:?}");
+        let saved = crate::session_state::SessionState::load_from(&state_dir);
+        assert_eq!(
+            saved.recent_files, expected,
+            "neither window's file is lost"
+        );
+    }
+
+    fn restart(state_dir: &Path, files: Vec<PathBuf>, cx: &TestAppContext) {
+        cx.executor().allow_parking();
+        start(state_dir, cx);
+        cx.update(|cx| {
+            let files = StartupFiles::new(files, cx);
+            open_first(files, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn titles(cx: &TestAppContext) -> Vec<String> {
+        cx.update(|cx| {
+            open_windows(cx)
+                .iter()
+                .map(|window| window.title.clone())
+                .collect()
+        })
+    }
+
+    fn logs<const N: usize>(dir: &Path, names: [&str; N]) -> [PathBuf; N] {
+        names.map(|name| {
+            let log = dir.join(name);
+            std::fs::write(&log, "one\n").expect("write the log");
+            log
+        })
+    }
+
+    #[gpui_kit::test]
+    fn open_windows_are_restored_and_closed_ones_are_not(first: &mut TestAppContext, second: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b, c, d] = logs(tmp.path(), ["a.log", "b.log", "c.log", "d.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        let tabs = open_with(vec![a.clone(), b, c], first);
+        let closed = open_with(vec![d], first);
+        let empty = open_with(Vec::new(), first);
+        close(closed, first);
+        first.dispatch_action(tabs, crate::commands::actions::ActivateTab2);
+        activate(empty, first);
+        activate(tabs, first);
+        let recent = crate::session_state::SessionState::load_from(&state_dir).recent_files;
+
+        first.update(App::shutdown);
+        restart(&state_dir, Vec::new(), second);
+        let titles = titles(second);
+        assert_eq!(titles.len(), 2, "{titles:?}");
+        assert!(!titles[0].contains(".log"), "{titles:?}");
+        assert!(
+            titles[1].contains("b.log"),
+            "the same tab is shown: {titles:?}"
+        );
+        second.update(|cx| {
+            let session = SessionStore::global(cx).read(cx).state();
+            assert_eq!(
+                session.recent_files, recent,
+                "restoring a file isn't using it"
+            );
+            let layout = session.windows[1].layout.as_ref().expect("it has tabs");
+            let tabs = &layout.center.children[0];
+            assert_eq!(tabs.children.len(), 3);
+            assert_eq!(tabs.info.active_index(), Some(1));
+        });
+        let window = second.update(|cx| most_recent(cx)).expect("restored");
+        second.dispatch_action(window, crate::commands::actions::OpenRecentFile { path: a });
+        second.run_until_parked();
+        second.update(|cx| {
+            let session = SessionStore::global(cx).read(cx).state();
+            let layout = session.windows[1].layout.as_ref().expect("it has tabs");
+            assert_eq!(layout.center.children[0].children.len(), 3);
+            assert_eq!(layout.center.children[0].info.active_index(), Some(0));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_empty_window_opens_after_all_were_closed(first: &mut TestAppContext, second: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        for file in [a, b] {
+            open_with(vec![file], first);
+        }
+        for window in first.windows() {
+            close(window, first);
+        }
+        restart(&state_dir, Vec::new(), second);
+        let titles = titles(second);
+        assert_eq!(titles.len(), 1);
+        assert!(!titles[0].contains(".log"), "{titles:?}");
+    }
+
+    #[gpui_kit::test]
+    fn files_on_the_command_line_replace_the_saved_windows(first: &TestAppContext, second: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b, c] = logs(tmp.path(), ["a.log", "b.log", "c.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        open_with(vec![a], first);
+        open_with(vec![b], first);
+        restart(&state_dir, vec![c], second);
+        let titles = titles(second);
+        assert_eq!(titles.len(), 1);
+        assert!(titles[0].contains("c.log"), "{titles:?}");
+        let saved = crate::session_state::SessionState::load_from(&state_dir);
+        assert_eq!(saved.windows.len(), 1, "the others are forgotten");
+    }
+
+    #[gpui_kit::test]
+    fn a_window_from_a_missing_display_opens_in_the_usual_place(cx: &TestAppContext) {
+        let geometry = WindowGeometry {
+            x: -3000.0,
+            y: 50.0,
+            width: 700.0,
+            height: 500.0,
+            maximized: false,
+        };
+        cx.update(|cx| {
+            let usual = default_window_bounds(None, cx);
+            let place = |display| saved_placement(geometry.clone(), display, cx).bounds;
+            assert_eq!(
+                place(Some("no such display")),
+                WindowBounds::Windowed(usual)
+            );
+            assert_eq!(
+                place(None),
+                WindowBounds::Windowed(geometry.clone().bounds())
+            );
+        });
+    }
+
+    #[test]
+    fn a_new_window_is_offset_and_stays_on_the_screen() {
+        let visible = Bounds::new(point(px(0.0), px(30.0)), size(px(1920.0), px(1050.0)));
+        let window = |x: f32, y: f32| Bounds::new(point(px(x), px(y)), size(px(1200.0), px(800.0)));
+        assert_eq!(
+            cascaded(window(100.0, 100.0), Some(visible)),
+            window(128.0, 128.0)
+        );
+        assert_eq!(
+            cascaded(window(700.0, 100.0), Some(visible)),
+            window(0.0, 30.0),
+            "it would leave the screen"
+        );
+        assert_eq!(cascaded(window(700.0, 100.0), None), window(728.0, 128.0));
+        let large = Bounds::new(point(px(0.0), px(30.0)), size(px(3000.0), px(2000.0)));
+        assert_eq!(cascaded(large, Some(visible)), visible);
+    }
+}

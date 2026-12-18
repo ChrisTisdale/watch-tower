@@ -25,6 +25,7 @@
 //! rest. Here the window asks after each frame it draws, because the handlers
 //! depend on what has the focus and on what the frame rendered.
 
+use crate::commands::actions::ActivateWindow;
 use crate::commands::menus::MenuRevision;
 use crate::style::MENU_BAR_HEIGHT;
 use crate::window_frame::{TitleBarSide, menu_bar_is_title_bar, window_buttons, window_drag_region};
@@ -32,8 +33,8 @@ use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::{ActiveTheme as _, GlobalState, h_flex, window_corner_radii};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, OwnedMenuItem, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div, px,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, OwnedMenuItem,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
 use std::collections::HashSet;
 
@@ -41,6 +42,7 @@ use std::collections::HashSet;
 const OPEN_MENU_CONTEXT: &str = "PopupMenu";
 
 pub struct MenuBar {
+    window: AnyWindowHandle,
     menus: Entity<AppMenuBar>,
     /// The names of the actions nothing would handle, shown grayed out.
     unavailable: HashSet<&'static str>,
@@ -48,8 +50,9 @@ pub struct MenuBar {
 }
 
 impl MenuBar {
-    pub fn new(cx: &mut App) -> Entity<Self> {
+    pub fn new(window: AnyWindowHandle, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self {
+            window,
             menus: AppMenuBar::new(cx),
             unavailable: HashSet::new(),
             _revision_subscription: cx.observe_global::<MenuRevision>(|this: &mut Self, cx| this.reload(cx)),
@@ -88,10 +91,17 @@ impl MenuBar {
         let mut menus = GlobalState::global(cx).app_menus().to_vec();
         for item in menus.iter_mut().flat_map(|menu| &mut menu.items) {
             if let OwnedMenuItem::Action {
-                action, disabled, ..
+                action,
+                disabled,
+                checked,
+                ..
             } = item
             {
                 *disabled = self.unavailable.contains(action.name());
+                *checked = action
+                    .as_any()
+                    .downcast_ref::<ActivateWindow>()
+                    .is_some_and(|action| action.window == self.window);
             }
         }
         GlobalState::global_mut(cx).set_app_menus(menus);
@@ -140,7 +150,9 @@ mod tests {
     use super::*;
     use crate::commands::actions::{About, CopySelection, JumpToTop};
     use crate::commands::menus;
-    use gpui_kit::{FocusHandle, Modifiers, TestAppContext, VisualTestContext, point};
+    use gpui_kit::{
+        FocusHandle, Menu, MenuItem, Modifiers, TestAppContext, VisualContext as _, VisualTestContext, point,
+    };
 
     struct TestView {
         bar: Entity<MenuBar>,
@@ -191,8 +203,8 @@ mod tests {
             gpui_kit::init(cx);
             menus::rebuild(cx);
         });
-        let (view, cx) = cx.add_window_view(|_, cx| TestView {
-            bar: MenuBar::new(cx),
+        let (view, cx) = cx.add_window_view(|window, cx| TestView {
+            bar: MenuBar::new(window.window_handle(), cx),
             log: cx.focus_handle(),
             other: cx.focus_handle(),
         });
@@ -226,5 +238,34 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|window, _| log.is_focused(window)));
         assert!(!is_disabled(copy, cx));
+    }
+
+    #[gpui_kit::test]
+    fn each_menu_bar_marks_its_own_window(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let windows = [(); 2].map(|()| cx.add_empty_window().window_handle());
+        cx.update(|cx| {
+            let items = windows.map(|window| MenuItem::action("app.log", ActivateWindow { window }));
+            let menu = Menu::new("Window").items(items);
+            GlobalState::global_mut(cx).set_app_menus(vec![menu.owned()]);
+            for window in windows {
+                // A new bar shows the menus as they are, until it reloads.
+                MenuBar::new(window, cx).update(cx, |bar, cx| bar.reload(cx));
+                let marked: Vec<AnyWindowHandle> = GlobalState::global(cx).app_menus()[0]
+                    .items
+                    .iter()
+                    .filter_map(|item| match item {
+                        OwnedMenuItem::Action {
+                            action,
+                            checked: true,
+                            ..
+                        } => action.as_any().downcast_ref::<ActivateWindow>(),
+                        _ => None,
+                    })
+                    .map(|action| action.window)
+                    .collect();
+                assert_eq!(marked, [window]);
+            }
+        });
     }
 }

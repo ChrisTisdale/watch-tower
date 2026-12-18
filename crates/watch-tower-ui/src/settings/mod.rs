@@ -26,6 +26,7 @@ mod shortcuts;
 mod tailing;
 mod widgets;
 
+use crate::app::{main_windows, single_window};
 use crate::commands::actions::{CloseActiveTab, CloseSettings};
 use crate::commands::recorder::ShortcutRecorder;
 use crate::commands::registry::SETTINGS_WINDOW_CONTEXT;
@@ -55,7 +56,10 @@ fn fuzzy_matches(query: &str, terms: &[String]) -> bool {
     })
 }
 
-struct SettingsWindowHandle(AnyWindowHandle);
+struct SettingsWindowHandle {
+    window: AnyWindowHandle,
+    parent: Option<AnyWindowHandle>,
+}
 
 impl gpui_kit::Global for SettingsWindowHandle {}
 
@@ -120,6 +124,29 @@ pub fn open_window(cx: &mut App) {
     SettingsView::open_window(cx);
 }
 
+#[must_use]
+pub fn is_opening(cx: &App) -> bool {
+    cx.has_global::<SettingsWindowOpening>()
+}
+
+/// Closes the window if it belongs to another main window than the active one.
+/// On Linux it is a child of the window it was opened over, so the desktop
+/// would bring that one to the front with it.
+fn close_if_over_another_window(cx: &mut App) {
+    let Some(&SettingsWindowHandle { window, parent }) = cx.try_global::<SettingsWindowHandle>() else {
+        return;
+    };
+    let active = cx.active_window();
+    if active.is_none() || active == parent || active != main_windows::most_recent(cx) {
+        return;
+    }
+    if cx.windows().contains(&window)
+        && let Err(err) = window.update(cx, |_, window, _| window.remove_window())
+    {
+        warn!(error = %err, "Failed to close the Settings window");
+    }
+}
+
 const SETTINGS_WINDOW_SIZE: Size<Pixels> = size(px(850.0), px(580.0));
 
 /// macOS keeps centering the window on the screen.
@@ -174,15 +201,23 @@ impl SettingsView {
     /// dispatching the action that asked for this, and can't be read until it
     /// is done: `retry` lets the opening wait for it once.
     fn open_window_over_active(cx: &mut App, retry: bool) {
-        if crate::app::single_window::bring_to_front(cx.try_global::<SettingsWindowHandle>().map(|h| h.0), cx) {
+        if cfg!(target_os = "linux") {
+            close_if_over_another_window(cx);
+        }
+        if single_window::bring_to_front(
+            cx.try_global::<SettingsWindowHandle>()
+                .map(|settings| settings.window),
+            cx,
+        ) {
             debug!("Settings window already open; activating it");
             return;
         }
-        if cx.has_global::<SettingsWindowOpening>() {
+        if is_opening(cx) {
             debug!("Settings window is still opening");
             return;
         }
-        let parent = match cx.active_window().map(|handle| {
+        let parent_window = cx.active_window();
+        let parent = match parent_window.map(|handle| {
             handle.update(cx, |_, window, cx| {
                 (
                     window.bounds(),
@@ -233,9 +268,14 @@ impl SettingsView {
             cx.update(|cx| {
                 cx.remove_global::<SettingsWindowOpening>();
                 match result {
-                    Ok((handle, _)) => cx.set_global(SettingsWindowHandle(handle)),
+                    Ok((window, _)) => cx.set_global(SettingsWindowHandle {
+                        window,
+                        parent: parent_window,
+                    }),
                     Err(err) => warn!(error = %err, "Failed to open the Settings window"),
                 }
+                // The main window may have closed in the meantime.
+                main_windows::quit_if_unused(cx);
             });
         })
         .detach();

@@ -19,12 +19,12 @@
 use crate::commands::accelerator::{Accelerator, ShortcutOs};
 use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
-    ActivateTab7, ActivateTab8, CloseActiveTab, CloseSettings, CopyAllResults, CopySelection, DismissSearch,
-    ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp, FocusSearch, JumpToBottom,
-    JumpToTop, NextMatch, NextTab, OpenFile, OpenSelectedResult, OpenSettings, PreviousMatch, PreviousTab, Quit,
-    ResetZoom, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage,
-    SelectPreviousRow, ToggleCaseSensitive, ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow, ZoomIn,
-    ZoomOut,
+    ActivateTab7, ActivateTab8, BringAllToFront, CloseActiveTab, CloseSettings, CloseWindow, CopyAllResults,
+    CopySelection, DismissSearch, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
+    ExtendSelectionUp, FocusSearch, JumpToBottom, JumpToTop, MinimizeWindow, NewWindow, NextMatch, NextTab, OpenFile,
+    OpenSelectedResult, OpenSettings, PreviousMatch, PreviousTab, Quit, ResetZoom, SelectAllRows, SelectFirstRow,
+    SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow, ToggleCaseSensitive,
+    ToggleFullScreen, ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow, ZoomIn, ZoomOut, ZoomWindow,
 };
 use crate::commands::conflicts::{self, Verdict};
 use crate::commands::placement::{EmptySlot, MenuName, MenuSlot};
@@ -234,6 +234,10 @@ use Defaults::{All, MacOther, NotWindows};
 
 pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::File, 5, "menu-new-window")],
+        ..shortcut!("window.new", NewWindow, Global, App, All(&["Mod+N"]))
+    },
+    ShortcutDef {
         menu: &[MenuSlot::new(MenuName::File, 10, "menu-open")],
         empty_state: Some(EmptySlot {
             label_key: "empty-open-file",
@@ -305,6 +309,63 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
             App,
             All(&["Mod+W"]),
             EVERYWHERE
+        )
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::File, 35, "menu-close-window")],
+        ..shortcut!(
+            "window.close",
+            CloseWindow,
+            Global,
+            App,
+            All(&["Mod+Shift+W"])
+        )
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::Window, 10, "menu-minimize-window")],
+        ..shortcut!(
+            "window.minimize",
+            MinimizeWindow,
+            Global,
+            App,
+            MacOther(&["Mod+M"], &[]),
+            MAC
+        )
+    },
+    ShortcutDef {
+        // macOS calls this Zoom. Elsewhere the command is named after the
+        // title bar's button.
+        menu: &[
+            MenuSlot::new(MenuName::Window, 20, "menu-zoom-window").on(MAC),
+            MenuSlot::new(MenuName::Window, 20, "menu-maximize-window").on(NOT_MAC),
+        ],
+        ..shortcut!("window.zoom", ZoomWindow, Global, App, All(&[]))
+    },
+    ShortcutDef {
+        // macOS adds its own command for this, to the View menu.
+        menu: &[MenuSlot::new(MenuName::Window, 30, "menu-full-screen").on(NOT_MAC)],
+        ..shortcut!(
+            "window.full_screen",
+            ToggleFullScreen,
+            Global,
+            App,
+            All(&["F11"]),
+            NOWHERE,
+            NOT_MAC
+        )
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::Window, 40, "menu-bring-all-to-front")
+            .after_separator()
+            .on(MAC)],
+        ..shortcut!(
+            "window.bring_all_to_front",
+            BringAllToFront,
+            Global,
+            App,
+            All(&[]),
+            NOWHERE,
+            MAC
         )
     },
     // Copy and Select All act on rows only, so text fields, such as the
