@@ -1,0 +1,27 @@
+[package]
+name = "watch-tower-ipc"
+version = { workspace = true }
+description = "How a Watch Tower client sends its files to the server: the protocol's messages, the scope that decides who shares a server, and both sides of the exchange."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+async-channel = { workspace = true }
+prost = { workspace = true }
+tracing = { workspace = true }
+watch-tower-platform = { workspace = true }
+
+[build-dependencies]
+prost-build = { workspace = true }
+protox = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

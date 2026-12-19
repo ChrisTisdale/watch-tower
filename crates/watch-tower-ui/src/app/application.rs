@@ -63,7 +63,7 @@ const SAVE_BOUNDS_DEBOUNCE: Duration = Duration::from_millis(500);
 
 /// How long the window waits at startup for its files' paths to resolve. Local
 /// files take far less; a network file that takes longer opens unresolved.
-const STARTUP_RESOLVE_TIMEOUT: Duration = Duration::from_millis(100);
+pub const STARTUP_RESOLVE_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Files on the command line, whose paths are resolving in the background
 /// while the window opens.
@@ -106,13 +106,7 @@ impl StartupFiles {
             .block_with_timeout(STARTUP_RESOLVE_TIMEOUT, resolving)
             .unwrap_or_else(|_| {
                 warn!("Files are slow to resolve; opening them by the paths given");
-                paths
-                    .into_iter()
-                    .map(|path| ResolvedFile {
-                        key: path.clone(),
-                        path,
-                    })
-                    .collect()
+                ResolvedFile::unresolved(paths)
             })
     }
 }
@@ -123,10 +117,26 @@ impl Display for StartupFiles {
     }
 }
 
+/// A file to open, and the key that finds its tab again: its canonical path,
+/// or the path as given if that can't be found.
 #[derive(Debug)]
-struct ResolvedFile {
-    path: PathBuf,
-    key: PathBuf,
+pub struct ResolvedFile {
+    pub path: PathBuf,
+    pub key: PathBuf,
+}
+
+impl ResolvedFile {
+    /// Files whose paths took too long to resolve, by the paths given.
+    #[must_use]
+    pub fn unresolved(paths: Vec<PathBuf>) -> Vec<Self> {
+        paths
+            .into_iter()
+            .map(|path| Self {
+                key: path.clone(),
+                path,
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -268,7 +278,7 @@ impl WatchTower {
                     let before_len = this.open_sessions.len();
                     this.open_sessions
                         .retain(|session| area_ref.panel(PanelId::from(session.entity_id())).is_some());
-                    this.prune_file_keys();
+                    this.prune_file_keys(window, cx);
                     if before_len > 0 && this.open_sessions.is_empty() {
                         this.last_tab_closed(window, cx);
                     }
@@ -600,6 +610,20 @@ impl WatchTower {
         });
     }
 
+    /// Opens files a launch handed on, in this window, in the same turn.
+    /// Returns their tabs, whether opened now or already open.
+    pub fn open_resolved_files(
+        &mut self,
+        files: Vec<ResolvedFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<EntityId> {
+        files
+            .into_iter()
+            .map(|ResolvedFile { path, key }| self.open_resolved(path, key, window, cx))
+            .collect()
+    }
+
     /// Opens the tabs this window had in an earlier run. Like
     /// [`Self::open_startup_files`], it does so before the window first appears.
     pub fn restore_layout(layout: DockAreaState, window: &Window, cx: &mut Context<Self>) {
@@ -702,19 +726,21 @@ impl WatchTower {
         .detach();
     }
 
-    fn open_resolved(&mut self, path: PathBuf, key: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a tab for the file, or selects the one it has, and returns it.
+    fn open_resolved(&mut self, path: PathBuf, key: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> EntityId {
         if let Some(existing) = self
             .open_sessions
             .iter()
             .find(|s| self.file_keys.get(&s.entity_id()) == Some(&key) || s.read(cx).path() == path)
         {
             info!(path = %path.display(), "Activating existing tab for file");
-            let panel_id = PanelId::from(existing.entity_id());
+            let id = existing.entity_id();
+            let panel_id = PanelId::from(id);
             self.dock_area.update(cx, |area, cx| {
                 area.select_panel(panel_id, window, cx);
             });
             self.focus_tab(panel_id, window, cx);
-            return;
+            return id;
         }
 
         let logged_path = path.display().to_string();
@@ -725,6 +751,7 @@ impl WatchTower {
         });
         let height = search_pane_height(saved_height);
         let session = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
+        let id = session.entity_id();
         self.add_session(session.clone(), key, cx);
 
         debug!(path = %logged_path, total_open_tabs = self.open_sessions.len(), "Adding session panel to dock area");
@@ -735,11 +762,15 @@ impl WatchTower {
         });
         self.focus_tab(panel_id, window, cx);
         cx.notify();
+        id
     }
 
-    fn prune_file_keys(&mut self) {
+    /// Forgets what belonged to closed tabs, and tells the launches that
+    /// waited for them.
+    fn prune_file_keys(&mut self, window: &Window, cx: &mut App) {
         let open: HashSet<EntityId> = self.open_sessions.iter().map(Entity::entity_id).collect();
         self.file_keys.retain(|id, _| open.contains(id));
+        main_windows::tabs_changed(window.window_handle().window_id(), &open, cx);
     }
 
     /// Takes the focus back from the closed tab. Actions go to the focused
@@ -770,7 +801,7 @@ impl WatchTower {
         });
         self.open_sessions
             .retain(|s| s.entity_id() != session.entity_id());
-        self.prune_file_keys();
+        self.prune_file_keys(window, cx);
         if self.open_sessions.is_empty() {
             self.last_tab_closed(window, cx);
         }
@@ -995,7 +1026,7 @@ fn file_key(path: &Path) -> PathBuf {
 
 /// Finds the files' keys in the background, as a file on an unreachable
 /// network share can block for a long time.
-fn resolve_files(paths: Vec<PathBuf>, only_files: bool, cx: &App) -> Task<Vec<ResolvedFile>> {
+pub fn resolve_files(paths: Vec<PathBuf>, only_files: bool, cx: &App) -> Task<Vec<ResolvedFile>> {
     cx.background_executor().spawn(async move {
         paths
             .into_iter()

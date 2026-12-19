@@ -155,7 +155,7 @@ impl SessionState {
         let result = toml::to_string(&versioned)
             .map_err(std::io::Error::other)
             .and_then(|text| {
-                watch_tower_config::path_resolver::create_private_dir_all(dir)?;
+                watch_tower_paths::create_private_dir_all(dir)?;
                 let tmp = path.with_extension("toml.tmp");
                 std::fs::write(&tmp, text)?;
                 std::fs::rename(&tmp, &path)

@@ -16,7 +16,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use crate::path_resolver;
 use crate::{ConfigError, ResolveError};
 use std::env;
 use std::ffi::OsString;
@@ -120,9 +119,9 @@ impl AppDirectories {
             .join(LOG_SUBDIRECTORY);
         let state_dir = system_directory(STATE_PATH_ENV_VAR, DEFAULT_STATE_PATH).join(APP_NAME);
         Ok(Self {
-            config_dir: path_resolver::resolve_home_path(&config_dir)?,
-            log_dir: path_resolver::resolve_home_path(&log_dir)?,
-            state_dir: path_resolver::resolve_home_path(&state_dir)?,
+            config_dir: watch_tower_paths::resolve_home_path(&config_dir)?,
+            log_dir: watch_tower_paths::resolve_home_path(&log_dir)?,
+            state_dir: watch_tower_paths::resolve_home_path(&state_dir)?,
         })
     }
 }

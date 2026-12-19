@@ -17,7 +17,8 @@
  */
 
 //! Platform integration: the application ID, the application icon at
-//! runtime, [detaching](launch) from the terminal, and the look of the
+//! runtime, [detaching](launch) from the terminal, the [endpoint](ipc) through
+//! which later launches reach the running process, and the look of the
 //! [KDE Plasma](plasma) desktop.
 //!
 //! Each platform takes the icon differently:
@@ -34,6 +35,7 @@
 //!   feature also run under X11, where the ID becomes the window class and
 //!   the icon is set on each window as well.
 
+pub mod ipc;
 pub mod launch;
 pub mod plasma;
 
