@@ -43,4 +43,4 @@ mod theme;
 mod translation_keys;
 mod window_frame;
 
-pub use startup::run;
+pub use startup::{Mode, run};

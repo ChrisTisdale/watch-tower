@@ -29,8 +29,6 @@ mod locale_config;
 mod log_view_config;
 mod logging_config;
 mod logging_error;
-pub mod path_resolver;
-mod resolve_error;
 mod search_config;
 mod shortcuts_config;
 mod visitor;
@@ -50,7 +48,6 @@ pub use log_view_config::{
 };
 pub use logging_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan};
 pub use logging_error::LoggingError;
-pub use resolve_error::ResolveError;
 pub use search_config::SearchConfig;
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
@@ -61,6 +58,7 @@ use std::{env, fs};
 use toml::de::DeTable;
 use tracing::{debug, error, info, trace, warn};
 pub use visitor::StringOrI64Visitor;
+pub use watch_tower_paths::ResolveError;
 
 /// The name of the global configuration file in the configuration folder.
 pub const GLOBAL_CONFIG_FILE: &str = "config.toml";
@@ -148,7 +146,7 @@ impl AppConfig {
                     Config::get_global_config_file(app_directories)
                         .ok()
                         .flatten()
-                        .and_then(|file| path_resolver::resolve_path(&file).ok())
+                        .and_then(|file| watch_tower_paths::resolve_path(&file).ok())
                         .and_then(|file| Self::move_aside(&file))
                 } else {
                     None
@@ -218,10 +216,10 @@ impl AppConfig {
     pub fn save_config_in(&self, app_directories: &AppDirectories) -> Result<(), ConfigError> {
         info!("Saving application configuration to disk");
         let resolved_dir =
-            path_resolver::resolve_home_path(&app_directories.config_dir).with_context(|_| ResolveSnafu {
+            watch_tower_paths::resolve_home_path(&app_directories.config_dir).with_context(|_| ResolveSnafu {
                 path: &app_directories.config_dir,
             })?;
-        path_resolver::create_private_dir_all(&resolved_dir).with_context(|_| WriteSnafu {
+        watch_tower_paths::create_private_dir_all(&resolved_dir).with_context(|_| WriteSnafu {
             path: &resolved_dir,
         })?;
         let target = Self::resolve_save_target(&resolved_dir).with_context(|_| WriteSnafu {
@@ -291,7 +289,7 @@ impl Config {
 
         let config_file = Self::get_global_config_file(app_directories)?;
         if let Some(config_file) = config_file
-            && let Ok(config_file) = path_resolver::resolve_path(&config_file)
+            && let Ok(config_file) = watch_tower_paths::resolve_path(&config_file)
         {
             info!(file = %config_file.display(), "Loading global configuration file");
             return Self::read_config_file(&config_file);
@@ -306,7 +304,7 @@ impl Config {
     /// returned, rather than treated as no file, so settings aren't silently
     /// replaced by defaults.
     fn get_global_config_file(app_directories: &AppDirectories) -> Result<Option<PathBuf>, ConfigError> {
-        let Ok(resolved) = path_resolver::resolve_path(&app_directories.config_dir) else {
+        let Ok(resolved) = watch_tower_paths::resolve_path(&app_directories.config_dir) else {
             return Ok(None);
         };
         let exists = |path: &Path| fs::exists(path).with_context(|_| ReadSnafu { path });
@@ -346,7 +344,7 @@ impl Config {
         // A missing log directory stays missing, so the default is worked out
         // when logging starts and never written into the file.
         if let Some(path) = config.logging.logging_path.take() {
-            let path = path_resolver::resolve_home_path(&path).with_context(|_| ResolveSnafu { path: &path })?;
+            let path = watch_tower_paths::resolve_home_path(&path).with_context(|_| ResolveSnafu { path: &path })?;
             config.logging.logging_path = Some(if path.is_relative() {
                 let home_dir = env::home_dir().ok_or(ConfigError::HomeDirectory)?;
                 file_path.parent().unwrap_or(home_dir.as_path()).join(path)

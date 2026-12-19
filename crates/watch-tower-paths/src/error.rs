@@ -19,7 +19,7 @@
 use snafu::Snafu;
 use std::path::PathBuf;
 
-/// Why a configured path couldn't be resolved.
+/// Why a path couldn't be resolved.
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 #[snafu(visibility(pub(crate)))]

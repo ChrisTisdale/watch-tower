@@ -18,8 +18,14 @@
 //! The main windows of the process: opening them, knowing which one was used
 //! last, and quitting once nothing is left open. The Settings window isn't a
 //! main window, but the application stays open while it is.
+//!
+//! When this process is the server, files that clients send arrive through
+//! [`open_for_client`]. GPUI opens a window in a later
+//! turn of the main thread, so a request may join a window that is still being
+//! opened; its tabs are added, and its client told, once that window exists.
 
-use crate::app::application::{StartupFiles, WatchTower};
+use crate::app::application::{ResolvedFile, StartupFiles, WatchTower};
+use crate::app::single_window;
 use crate::commands::menus;
 use crate::session::file_session_panel;
 use crate::session_state::{SavedWindow, SessionStore, WindowGeometry, WindowKey};
@@ -29,22 +35,47 @@ use crate::style::{
 };
 use gpui_kit::component::dock::DockAreaState;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, Global, Pixels, PlatformDisplay, TitlebarOptions,
-    WindowBounds, WindowId, WindowOptions, point, px,
+    AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, EntityId, Global, Pixels, PlatformDisplay,
+    TitlebarOptions, WeakEntity, WindowBounds, WindowId, WindowOptions, point, px,
 };
-use std::collections::HashMap;
-use tracing::{debug, error, info};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::Duration;
+use tracing::{debug, error, info, trace};
+use watch_tower_ipc::server::{ActiveRequest, Server, WaitGuard};
 use watch_tower_localization::translate;
 use watch_tower_platform as app_icon;
 
 /// How far a new window is moved from the last one, so it doesn't hide it.
 const CASCADE_OFFSET: Pixels = px(28.0);
 
+/// How long after raising a window it is checked, and asks for attention if
+/// the system kept it in the background.
+const ATTENTION_DELAY: Duration = Duration::from_millis(500);
+
+/// Files a client sent, waiting for a window being opened.
+type Pending = (Vec<ResolvedFile>, ActiveRequest);
+
+/// A client that waits until the tabs of its files are closed.
+#[derive(Debug)]
+struct FileWaiter {
+    /// The tabs not closed yet. Empty for a client without files, which
+    /// waits for the whole window.
+    tabs: HashSet<EntityId>,
+    /// Kept only to be dropped, which tells the client.
+    _guard: WaitGuard,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenWindow {
     pub handle: AnyWindowHandle,
     pub title: String,
 }
+
+/// The requests that wait for a window being opened. `None` once the window
+/// exists and has taken them.
+type Joins = Rc<RefCell<Option<Vec<Pending>>>>;
 
 #[derive(Debug, Default)]
 struct MainWindows {
@@ -54,9 +85,22 @@ struct MainWindows {
     by_activity: Vec<AnyWindowHandle>,
     /// What each window is saved as.
     keys: HashMap<WindowId, WindowKey>,
-    /// How many windows were asked for and don't exist yet: GPUI opens a
-    /// window in a later turn of the main thread.
-    opening: usize,
+    /// The view of each window.
+    views: HashMap<WindowId, WeakEntity<WatchTower>>,
+    /// The windows that were asked for and don't exist yet, with the requests
+    /// that wait for them: GPUI opens a window in a later turn of the main
+    /// thread.
+    opening: Vec<(u64, Joins)>,
+    last_opening: u64,
+    /// For each window, the clients that wait for some of its tabs, or for
+    /// the window itself, to close.
+    waiters: HashMap<WindowId, Vec<FileWaiter>>,
+    /// Whether the windows the application starts with were opened.
+    started: bool,
+    /// Requests received and not yet carried out.
+    in_flight: usize,
+    /// The server, if this process is it.
+    server: Option<Server>,
 }
 
 impl Global for MainWindows {}
@@ -77,6 +121,9 @@ pub fn init(cx: &mut App) {
         windows
             .by_activity
             .retain(|window| window.window_id() != id);
+        windows.views.remove(&id);
+        // Tells the clients that waited for this window or its tabs.
+        drop(windows.waiters.remove(&id));
         // Quitting doesn't come here, so the windows open then stay saved.
         let key = windows.keys.remove(&id);
         let before = windows.open.len();
@@ -96,9 +143,10 @@ pub fn init(cx: &mut App) {
 
 /// Lists a main window that was just created. It counts as the most recently
 /// active one, even if it never gets the focus.
-pub fn add(window: AnyWindowHandle, key: WindowKey, cx: &mut App) {
+pub fn add(window: AnyWindowHandle, key: WindowKey, view: WeakEntity<WatchTower>, cx: &mut App) {
     let windows = cx.default_global::<MainWindows>();
     windows.keys.insert(window.window_id(), key);
+    windows.views.insert(window.window_id(), view);
     windows.open.push(OpenWindow {
         handle: window,
         title: translate!("app-title"),
@@ -152,16 +200,64 @@ pub fn most_recent(cx: &App) -> Option<AnyWindowHandle> {
 }
 
 fn is_unused(cx: &App) -> bool {
-    cx.windows().is_empty() && cx.global::<MainWindows>().opening == 0 && !settings::is_opening(cx)
+    let windows = cx.global::<MainWindows>();
+    cx.windows().is_empty()
+        && windows.opening.is_empty()
+        && windows.in_flight == 0
+        && !windows.server.as_ref().is_some_and(Server::has_pending)
+        && !settings::is_opening(cx)
 }
 
 /// Quits if nothing is open any more. GPUI can do this itself, but it doesn't
-/// know about windows that are still being opened.
+/// know about windows that are still being opened, or files handed on.
 pub fn quit_if_unused(cx: &App) {
     if is_unused(cx) {
-        info!("The last window closed; quitting");
-        cx.quit();
+        info!("No window is open or being opened; quitting");
+        quit(cx);
     }
+}
+
+/// Ends the application. The server is marked as shutting down in the same
+/// turn, as GPUI quits only in a later one: a request answered in between
+/// would have its files disappear with the process.
+pub fn quit(cx: &App) {
+    if let Some(server) = cx
+        .try_global::<MainWindows>()
+        .and_then(|windows| windows.server.as_ref())
+    {
+        server.shut_down();
+    }
+    cx.quit();
+}
+
+/// Notes that this process is the server, and serves its requests.
+pub fn set_server(server: Server, cx: &mut App) {
+    cx.default_global::<MainWindows>().server = Some(server);
+}
+
+/// Notes a request received from a client, until [`request_done`].
+pub fn request_received(cx: &mut App) {
+    cx.global_mut::<MainWindows>().in_flight += 1;
+}
+
+/// A request has been carried out or refused. A server that has never had a
+/// window quits if it gets nothing to do for a while.
+pub fn request_done(cx: &mut App) {
+    let windows = cx.global_mut::<MainWindows>();
+    windows.in_flight = windows.in_flight.saturating_sub(1);
+    quit_if_idle_later(cx);
+}
+
+/// Quits after [`watch_tower_ipc::limits::IDLE`] if nothing is open then, so
+/// that a server whose client went away leaves nothing behind.
+pub fn quit_if_idle_later(cx: &App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(watch_tower_ipc::limits::IDLE)
+            .await;
+        cx.update(|cx| quit_if_unused(cx));
+    })
+    .detach();
 }
 
 #[derive(Debug)]
@@ -173,22 +269,174 @@ enum Content {
 /// Opens the windows the application starts with: those that were open when it
 /// last quit, or one for `files` if there are any, which replaces them.
 pub fn open_first(files: StartupFiles, cx: &mut App) {
+    cx.default_global::<MainWindows>().started = true;
     let saved = SessionStore::global(cx).update(cx, |session, _| session.take_windows());
     if saved.is_empty() || !files.is_empty() {
         open(files, cx);
         return;
     }
+    restore(saved, Vec::new(), cx);
+}
+
+fn restore(saved: Vec<SavedWindow>, mut pending: Vec<Pending>, cx: &mut App) {
     info!(
         windows = saved.len(),
         "Restoring the windows of the last run"
     );
-    for window in saved {
+    let last = saved.len().saturating_sub(1);
+    for (ix, window) in saved.into_iter().enumerate() {
         let placement = match window.geometry {
             Some(geometry) => saved_placement(geometry, window.display.as_deref(), cx),
             None => placement(cx),
         };
-        open_at(placement, Content::Layout(window.layout.map(Box::new)), cx);
+        // The last one was in front; a request that started this joins it.
+        let joins = if ix == last {
+            std::mem::take(&mut pending)
+        } else {
+            Vec::new()
+        };
+        open_at(
+            placement,
+            Content::Layout(window.layout.map(Box::new)),
+            joins,
+            cx,
+        );
     }
+}
+
+/// Opens files that a client sent: in the current window, in a window being
+/// opened, or in a new one if the request asks for it or has no files. The
+/// first request without files restores the windows of the last run, as a start
+/// without files does; one with files replaces them.
+///
+/// Call this in the turn that started the request, so that the window can't
+/// change in between.
+pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mut App) {
+    let windows = cx.default_global::<MainWindows>();
+    let first = !std::mem::replace(&mut windows.started, true) && windows.open.is_empty();
+    if first {
+        let saved = SessionStore::global(cx).update(cx, |session, _| session.take_windows());
+        if files.is_empty() && !request.wait_until_closed && !saved.is_empty() {
+            restore(saved, vec![(files, request)], cx);
+            return;
+        }
+    }
+    if !request.new_window && !files.is_empty() {
+        let target = most_recent(cx).and_then(|handle| {
+            let view = cx
+                .global::<MainWindows>()
+                .views
+                .get(&handle.window_id())?
+                .clone();
+            Some((handle, view))
+        });
+        if let Some((handle, view)) = target {
+            let opened = handle.update(cx, |_, window, cx| {
+                view.update(cx, |this, cx| this.open_resolved_files(files, window, cx))
+            });
+            if let Ok(Ok(tabs)) = opened {
+                add_waiter(handle.window_id(), tabs, request.opened(), cx);
+                raise(handle, cx);
+            } else {
+                request.window_failed("the window closed");
+            }
+            return;
+        }
+        let joins = cx
+            .global::<MainWindows>()
+            .opening
+            .iter()
+            .rev()
+            .map(|(_, joins)| Rc::clone(joins))
+            .find(|joins| joins.borrow().is_some());
+        if let Some(joins) = joins
+            && let Some(waiting) = joins.borrow_mut().as_mut()
+        {
+            debug!("Joining a window being opened");
+            waiting.push((files, request));
+            return;
+        }
+    }
+    let placement = placement(cx);
+    open_at(placement, Content::Layout(None), vec![(files, request)], cx);
+}
+
+/// Keeps the guard of a client that waits until `tabs` are closed, or, if
+/// there are none, until the window is.
+fn add_waiter(window: WindowId, tabs: Vec<EntityId>, guard: WaitGuard, cx: &mut App) {
+    if !guard.is_waited_on() {
+        return;
+    }
+    let tabs: HashSet<EntityId> = tabs.into_iter().collect();
+    debug!(tabs = tabs.len(), "A client waits for its tabs to close");
+    cx.global_mut::<MainWindows>()
+        .waiters
+        .entry(window)
+        .or_default()
+        .push(FileWaiter {
+            tabs,
+            _guard: guard,
+        });
+}
+
+/// Notes which tabs `window` still has. A client whose tabs are all closed is
+/// told so.
+pub fn tabs_changed(window: WindowId, open: &HashSet<EntityId>, cx: &mut App) {
+    if !cx.has_global::<MainWindows>() {
+        return;
+    }
+    let Some(waiters) = cx.global_mut::<MainWindows>().waiters.get_mut(&window) else {
+        return;
+    };
+    waiters.retain_mut(|waiter| {
+        if waiter.tabs.is_empty() {
+            return true;
+        }
+        waiter.tabs.retain(|tab| open.contains(tab));
+        let done = waiter.tabs.is_empty();
+        if done {
+            debug!("The tabs a client waited for are closed");
+        }
+        !done
+    });
+}
+
+/// Brings a window to the front for files a client sent. The system may
+/// keep it in the background; it then asks for attention instead.
+fn raise(handle: AnyWindowHandle, cx: &mut App) {
+    cx.activate(true);
+    single_window::bring_to_front(Some(handle), cx);
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(ATTENTION_DELAY).await;
+        cx.update(|cx| {
+            let asked = handle.update(cx, |_, window, _| {
+                if !window.is_window_active() {
+                    debug!("The window stayed in the background; asking for attention");
+                    window.request_attention();
+                }
+            });
+            if asked.is_err() {
+                trace!("The window closed before it could ask for attention");
+            }
+        });
+    })
+    .detach();
+}
+
+/// Adds the tabs of the requests that waited for a window being opened, and
+/// tells their clients. Runs before the window first appears.
+fn finish_requests(pending: Vec<Pending>, window: &gpui_kit::Window, cx: &mut gpui_kit::Context<WatchTower>) {
+    if pending.is_empty() {
+        return;
+    }
+    cx.defer_in(window, move |this, window, cx| {
+        let handle = window.window_handle();
+        for (files, request) in pending {
+            let tabs = this.open_resolved_files(files, window, cx);
+            add_waiter(handle.window_id(), tabs, request.opened(), cx);
+        }
+        cx.defer(move |cx| raise(handle, cx));
+    });
 }
 
 /// Opens a new main window with `files` in tabs.
@@ -199,11 +447,16 @@ pub fn open_first(files: StartupFiles, cx: &mut App) {
 /// next to that one, which can't be read while it handles the action.
 pub fn open(files: StartupFiles, cx: &mut App) {
     let placement = placement(cx);
-    open_at(placement, Content::Files(files), cx);
+    open_at(placement, Content::Files(files), Vec::new(), cx);
 }
 
-fn open_at(Placement { bounds, display }: Placement, content: Content, cx: &mut App) {
-    cx.global_mut::<MainWindows>().opening += 1;
+fn open_at(Placement { bounds, display }: Placement, content: Content, pending: Vec<Pending>, cx: &mut App) {
+    let windows = cx.global_mut::<MainWindows>();
+    windows.last_opening += 1;
+    let opening_id = windows.last_opening;
+    let joins: Joins = Rc::new(RefCell::new(Some(pending)));
+    windows.opening.push((opening_id, Rc::clone(&joins)));
+    let joined = Rc::clone(&joins);
     debug!(?bounds, "Opening a main window");
     let saved = SavedWindow {
         display: display
@@ -243,6 +496,8 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, cx: &mut 
             // GPUI has already queued the maximizing, and this is queued behind it.
             window.activate_window();
         }
+        // From now on, requests no longer join this window but find it open.
+        let pending = joined.borrow_mut().take().unwrap_or_default();
         cx.new(|cx| {
             let watch_tower = WatchTower::new(key, window, cx);
             match content {
@@ -250,17 +505,23 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, cx: &mut 
                 Content::Layout(Some(layout)) => WatchTower::restore_layout(*layout, window, cx),
                 Content::Layout(None) => {}
             }
+            finish_requests(pending, window, cx);
             watch_tower
         })
     });
     cx.spawn(async move |cx| {
         let result = opening.await;
         cx.update(|cx| {
-            cx.global_mut::<MainWindows>().opening -= 1;
+            cx.global_mut::<MainWindows>()
+                .opening
+                .retain(|(id, _)| *id != opening_id);
             if let Err(err) = result {
                 error!(error = %err, "Failed to open a main window");
+                for (_, request) in joins.borrow_mut().take().unwrap_or_default() {
+                    request.window_failed("the window couldn't be opened");
+                }
                 SessionStore::global(cx).update(cx, |session, _| session.remove_window(key));
-                if is_unused(cx) {
+                if is_unused(cx) && cx.global::<MainWindows>().server.is_none() {
                     // Without a window there is nothing to show the error in, and on
                     // macOS quitting doesn't return to `main`, so report it and exit.
                     eprintln!("Watch Tower couldn't open its window: {err:#}");
@@ -643,6 +904,181 @@ mod tests {
         assert!(titles[0].contains("c.log"), "{titles:?}");
         let saved = crate::session_state::SessionState::load_from(&state_dir);
         assert_eq!(saved.windows.len(), 1, "the others are forgotten");
+    }
+
+    mod handed_on {
+        use super::*;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::mpsc;
+        use watch_tower_ipc::client::{self, Opened};
+        use watch_tower_ipc::scope::Scope;
+        use watch_tower_ipc::server::{self, Requests, Start};
+
+        fn serve() -> (Server, Requests) {
+            serve_scope().1
+        }
+
+        fn serve_scope() -> (Scope, (Server, Requests)) {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            // Repeats from run to run, so that endpoint files don't pile up on macOS.
+            let dir = format!(
+                "/watch-tower-ui-test/{}",
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let scope = watch_tower_ipc::scope::current(Path::new(&dir));
+            let server::Bind::Bound(endpoint) = server::bind(&scope).expect("bind") else {
+                panic!("already running");
+            };
+            (scope, endpoint.start().expect("start"))
+        }
+
+        fn send(files: Vec<PathBuf>, new_window: bool, (server, requests): &(Server, Requests), cx: &TestAppContext) {
+            server.open_own_files(files.clone(), new_window);
+            let Ok(request) = requests.try_recv() else {
+                panic!("no request");
+            };
+            let Start::Started(active) = request.start() else {
+                panic!("not started");
+            };
+            cx.update(|cx| open_for_client(ResolvedFile::unresolved(files), active, cx));
+        }
+
+        #[gpui_kit::test]
+        fn files_go_to_the_most_recently_active_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let [a, b, c] = logs(tmp.path(), ["a.log", "b.log", "c.log"]);
+            cx.executor().allow_parking();
+            start(&tmp.path().join("state"), cx);
+            let endpoint = serve();
+            let first = open_with(vec![a], cx);
+            let second = open_with(Vec::new(), cx);
+            activate(first, cx);
+            send(vec![b], false, &endpoint, cx);
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), 2, "no window was opened");
+            let shown = titles(cx);
+            assert!(shown[0].contains("b.log"), "{shown:?}");
+            assert!(!shown[1].contains(".log"), "{shown:?}");
+
+            activate(second, cx);
+            send(vec![c], true, &endpoint, cx);
+            cx.run_until_parked();
+            let shown = titles(cx);
+            assert_eq!(shown.len(), 3, "{shown:?}");
+            assert!(shown[2].contains("c.log"), "{shown:?}");
+        }
+
+        #[gpui_kit::test]
+        fn requests_without_a_window_share_the_one_being_opened(cx: &TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
+            cx.executor().allow_parking();
+            start(&tmp.path().join("state"), cx);
+            let endpoint = serve();
+            send(vec![a], false, &endpoint, cx);
+            send(vec![b], false, &endpoint, cx);
+            assert!(!cx.update(|cx| is_unused(cx)), "a window is being opened");
+            cx.run_until_parked();
+            let shown = titles(cx);
+            assert_eq!(shown.len(), 1, "{shown:?}");
+            assert!(
+                shown[0].contains("b.log"),
+                "the last file is in front: {shown:?}"
+            );
+            let window = cx.update(|cx| most_recent(cx)).expect("a window");
+            let tabs = cx.update(|cx| {
+                let view = cx.global::<MainWindows>().views[&window.window_id()].clone();
+                view.upgrade().expect("open").read(cx).tab_count()
+            });
+            assert_eq!(tabs, 2);
+        }
+
+        #[gpui_kit::test]
+        fn the_first_request_without_files_restores_the_last_windows(first: &TestAppContext, second: &TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
+            first.executor().allow_parking();
+            let state_dir = tmp.path().join("state");
+            start(&state_dir, first);
+            open_with(vec![a], first);
+            open_with(vec![b], first);
+            first.update(App::shutdown);
+
+            second.executor().allow_parking();
+            start(&state_dir, second);
+            let endpoint = serve();
+            send(Vec::new(), false, &endpoint, second);
+            second.run_until_parked();
+            assert_eq!(titles(second).len(), 2, "both windows are back");
+            send(Vec::new(), false, &endpoint, second);
+            second.run_until_parked();
+            assert_eq!(titles(second).len(), 3, "later ones open a new window");
+        }
+
+        #[gpui_kit::test]
+        fn a_waiting_client_returns_when_its_tab_closes(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
+            cx.executor().allow_parking();
+            start(&tmp.path().join("state"), cx);
+            let (scope, (server, requests)) = serve_scope();
+            server.mark_ready();
+            let window = open_with(vec![b], cx);
+
+            let (done, finished) = mpsc::channel();
+            let files = client::OpenFiles {
+                paths: vec![a.clone()],
+                new_window: false,
+                wait_until_closed: true,
+            };
+            std::thread::spawn(move || {
+                let opened = client::open_in_server(&scope, &files, &mut || {
+                    Err(std::io::Error::other("no server"))
+                });
+                let Ok(Opened::Waiting(waiting)) = opened else {
+                    panic!("not waiting: {opened:?}");
+                };
+                done.send(waiting.wait()).expect("send");
+            });
+            let request = requests.recv_blocking().expect("a request");
+            let Start::Started(active) = request.start() else {
+                panic!("not started");
+            };
+            cx.update(|cx| open_for_client(ResolvedFile::unresolved(vec![a]), active, cx));
+            cx.run_until_parked();
+            assert_eq!(titles(cx).len(), 1, "the file went to the open window");
+            assert!(
+                finished.recv_timeout(Duration::from_millis(100)).is_err(),
+                "the tab is still open"
+            );
+
+            let view = cx.update(|cx| cx.global::<MainWindows>().views[&window.window_id()].clone());
+            window
+                .update(cx, |_, window, cx| {
+                    view.update(cx, |this, cx| this.close_active_tab(window, cx))
+                })
+                .expect("the window is open")
+                .expect("the view is open");
+            cx.run_until_parked();
+            let result = finished
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the client returned");
+            assert_eq!(result, Ok(()));
+            let tabs = cx.update(|cx| view.upgrade().expect("open").read(cx).tab_count());
+            assert_eq!(tabs, 1, "the other tab stays");
+        }
+
+        #[gpui_kit::test]
+        fn quitting_shuts_the_server_down(cx: &TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            start(tmp.path(), cx);
+            let (server, _requests) = serve();
+            cx.update(|cx| {
+                set_server(server.clone(), cx);
+                quit(cx);
+            });
+            assert!(server.is_shutting_down());
+        }
     }
 
     #[gpui_kit::test]

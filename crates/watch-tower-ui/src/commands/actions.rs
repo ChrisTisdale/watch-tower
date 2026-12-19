@@ -110,7 +110,7 @@ pub struct RemoveRecentFile {
 
 pub fn quit_action(_: &Quit, cx: &mut App) {
     info!("Gracefully quitting the application via Quit action");
-    cx.quit();
+    main_windows::quit(cx);
 }
 
 fn new_window_action(_: &NewWindow, cx: &mut App) {
