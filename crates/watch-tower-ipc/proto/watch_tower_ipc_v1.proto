@@ -47,6 +47,10 @@ message OpenRequest {
   // Keep the connection open and send `FilesClosed` once the files' tabs are
   // closed. Without paths, once the new window is closed.
   bool wait_until_closed = 3;
+  // The client's XDG_ACTIVATION_TOKEN, which lets the server bring its window
+  // to the front on Wayland. Empty if the client has none. A server that
+  // ignores it only leaves the window where it is.
+  string activation_token = 4;
 }
 
 // The server's answer to an `OpenRequest`.

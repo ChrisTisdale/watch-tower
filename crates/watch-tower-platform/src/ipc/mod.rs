@@ -101,21 +101,6 @@ pub fn has_display() -> bool {
     sys::has_display()
 }
 
-/// Whether windows open on a Wayland compositor: never on macOS and Windows.
-#[cfg(any(target_os = "macos", windows))]
-#[must_use]
-pub const fn is_wayland() -> bool {
-    sys::is_wayland()
-}
-
-/// Whether windows open on a Wayland compositor, where a running process
-/// can't yet bring its window to the front for a later launch.
-#[cfg(not(any(target_os = "macos", windows)))]
-#[must_use]
-pub fn is_wayland() -> bool {
-    sys::is_wayland()
-}
-
 /// The name of an endpoint: the protocol's name and major version, such as
 /// `watch-tower-v1`, and the hash of the scope as hexadecimal digits.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -18,7 +18,8 @@
 
 //! Platform integration: the application ID, the application icon at
 //! runtime, [detaching](launch) from the terminal, the [endpoint](ipc) through
-//! which later launches reach the running process, and the look of the
+//! which later launches reach the running process, bringing a window to the
+//! front for a later launch on Wayland, and the look of the
 //! [KDE Plasma](plasma) desktop.
 //!
 //! Each platform takes the icon differently:
@@ -38,6 +39,33 @@
 pub mod ipc;
 pub mod launch;
 pub mod plasma;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod wayland;
+
+/// Asks the system to bring `window` to the front with the activation token
+/// of a later launch. Only Wayland takes such a token; elsewhere this sends
+/// nothing and returns `false`.
+///
+/// # Errors
+///
+/// Talking to the compositor failed.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub use wayland::activate_with_token;
+
+/// Asks the system to bring `window` to the front with the activation token
+/// of a later launch. Only Wayland takes such a token; elsewhere this sends
+/// nothing and returns `false`.
+///
+/// # Errors
+///
+/// Never on this platform.
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+pub const fn activate_with_token(
+    _window: &(impl raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle),
+    _token: &str,
+) -> std::io::Result<bool> {
+    Ok(false)
+}
 
 /// The application ID: the Wayland `app_id`, the X11 window class, and the
 /// name of the desktop entry and themed icon under `resources/linux/`.

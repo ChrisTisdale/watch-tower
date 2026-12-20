@@ -54,10 +54,6 @@ pub fn has_display() -> bool {
     non_empty("WAYLAND_DISPLAY").is_some() || non_empty("DISPLAY").is_some()
 }
 
-pub fn is_wayland() -> bool {
-    non_empty("WAYLAND_DISPLAY").is_some()
-}
-
 /// The display GPUI would use: Wayland's socket first, as GPUI tries it first.
 fn display() -> Vec<u8> {
     if let Some(wayland) = non_empty("WAYLAND_DISPLAY") {

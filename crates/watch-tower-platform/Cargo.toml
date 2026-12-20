@@ -1,7 +1,7 @@
 [package]
 name = "watch-tower-platform"
 version = { workspace = true }
-description = "Platform integration for Watch Tower: the application ID and icon, detaching from the terminal, the endpoint of the running process, and the KDE Plasma color scheme. The only crate with unsafe code."
+description = "Platform integration for Watch Tower: the application ID and icon, detaching from the terminal, the endpoint of the running process, bringing a window to the front on Wayland, and the KDE Plasma color scheme. The only crate with unsafe code."
 publish = false
 authors = { workspace = true }
 rust-version = { workspace = true }
@@ -15,6 +15,7 @@ workspace = true
 
 [dependencies]
 image = { workspace = true }
+raw-window-handle = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
@@ -25,6 +26,10 @@ libc = { workspace = true }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true }
 objc2-foundation = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+wayland-client = { workspace = true }
+wayland-protocols = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["net", "process"] }

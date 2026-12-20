@@ -67,12 +67,22 @@ mod tests {
                 paths: vec![b"/a.log".to_vec()],
                 new_window: true,
                 wait_until_closed: true,
+                activation_token: String::new(),
             })),
         };
         assert_eq!(
             hex(&request.encode_to_vec()),
             "0a0c0a062f612e6c6f6710011801"
         );
+        let with_token = ClientMessage {
+            message: Some(client_message::Message::OpenRequest(OpenRequest {
+                paths: Vec::new(),
+                new_window: false,
+                wait_until_closed: false,
+                activation_token: "t".to_owned(),
+            })),
+        };
+        assert_eq!(hex(&with_token.encode_to_vec()), "0a03220174");
         let response = ServerMessage {
             message: Some(server_message::Message::OpenResponse(OpenResponse {
                 status: open_response::Status::Opened.into(),

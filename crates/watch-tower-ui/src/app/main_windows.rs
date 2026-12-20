@@ -521,8 +521,9 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
                 view.update(cx, |this, cx| this.open_resolved_files(files, window, cx))
             });
             if let Ok(Ok(tabs)) = opened {
+                let token = request.activation_token.clone();
                 add_waiter(handle.window_id(), tabs, request.opened(), cx);
-                raise(handle, cx);
+                raise(handle, token, cx);
             } else {
                 request.window_failed("the window closed");
             }
@@ -594,10 +595,22 @@ pub fn tabs_changed(window: WindowId, open: &HashSet<EntityId>, cx: &mut App) {
 }
 
 /// Brings a window to the front for files a client sent. The system may
-/// keep it in the background; it then asks for attention instead.
-fn raise(handle: AnyWindowHandle, cx: &mut App) {
+/// keep it in the background; it then asks for attention instead. On Wayland
+/// only the client's activation token, if it has one, lets it come forward.
+fn raise(handle: AnyWindowHandle, token: Option<String>, cx: &mut App) {
     cx.activate(true);
     single_window::bring_to_front(Some(handle), cx);
+    if let Some(token) = token {
+        let activated = handle.update(cx, |_, window, _| {
+            watch_tower_platform::activate_with_token(window, &token)
+        });
+        match activated {
+            Ok(Ok(true)) => debug!("Asked the compositor to activate the window"),
+            Ok(Ok(false)) => trace!("The activation token isn't used here"),
+            Ok(Err(err)) => warn!(error = %err, "Couldn't activate the window with the token"),
+            Err(_) => trace!("The window closed before it could be activated"),
+        }
+    }
     cx.spawn(async move |cx| {
         cx.background_executor().timer(ATTENTION_DELAY).await;
         cx.update(|cx| {
@@ -623,11 +636,14 @@ fn finish_requests(pending: Vec<Pending>, window: &gpui_kit::Window, cx: &mut gp
     }
     cx.defer_in(window, move |this, window, cx| {
         let handle = window.window_handle();
+        // A token is used once, so the newest request's is the one to use.
+        let mut token = None;
         for (files, request) in pending {
             let tabs = this.open_resolved_files(files, window, cx);
+            token = request.activation_token.clone().or(token);
             add_waiter(handle.window_id(), tabs, request.opened(), cx);
         }
-        cx.defer(move |cx| raise(handle, cx));
+        cx.defer(move |cx| raise(handle, token, cx));
     });
 }
 
@@ -1626,6 +1642,7 @@ mod tests {
                 paths: vec![a.clone()],
                 new_window: false,
                 wait_until_closed: true,
+                activation_token: None,
             };
             std::thread::spawn(move || {
                 let opened = client::open_in_server(&scope, &files, &mut || {

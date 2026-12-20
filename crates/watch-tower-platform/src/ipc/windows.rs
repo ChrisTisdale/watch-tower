@@ -94,10 +94,6 @@ pub const fn has_display() -> bool {
     true
 }
 
-pub const fn is_wayland() -> bool {
-    false
-}
-
 fn last_error() -> u32 {
     // SAFETY: takes no arguments.
     unsafe { GetLastError() }

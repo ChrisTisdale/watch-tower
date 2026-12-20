@@ -210,6 +210,7 @@ impl Server {
             paths,
             new_window,
             wait_until_closed: false,
+            activation_token: None,
             shared: Arc::clone(&self.shared),
             ticket: None,
         };
@@ -282,6 +283,8 @@ pub struct PendingRequest {
     pub new_window: bool,
     /// Whether the client waits until the files' tabs are closed.
     pub wait_until_closed: bool,
+    /// The client's token for bringing the window to the front on Wayland.
+    pub activation_token: Option<String>,
     shared: Arc<Shared>,
     ticket: Option<u64>,
 }
@@ -292,6 +295,7 @@ impl fmt::Debug for PendingRequest {
             .field("paths", &self.paths.len())
             .field("new_window", &self.new_window)
             .field("wait_until_closed", &self.wait_until_closed)
+            .field("activation_token", &self.activation_token.is_some())
             .field("ticket", &self.ticket)
             .finish_non_exhaustive()
     }
@@ -318,6 +322,7 @@ impl PendingRequest {
             paths,
             new_window,
             wait_until_closed,
+            activation_token,
             shared,
             ticket,
         } = self;
@@ -353,6 +358,7 @@ impl PendingRequest {
             paths,
             new_window,
             wait_until_closed,
+            activation_token,
             shared,
             ticket,
             answered: false,
@@ -369,6 +375,8 @@ pub struct ActiveRequest {
     pub new_window: bool,
     /// Whether the client waits until the files' tabs are closed.
     pub wait_until_closed: bool,
+    /// The client's token for bringing the window to the front on Wayland.
+    pub activation_token: Option<String>,
     shared: Arc<Shared>,
     ticket: Option<u64>,
     answered: bool,
@@ -380,6 +388,7 @@ impl fmt::Debug for ActiveRequest {
             .field("paths", &self.paths.len())
             .field("new_window", &self.new_window)
             .field("wait_until_closed", &self.wait_until_closed)
+            .field("activation_token", &self.activation_token.is_some())
             .field("ticket", &self.ticket)
             .finish_non_exhaustive()
     }
@@ -635,6 +644,24 @@ struct Valid {
     paths: Vec<PathBuf>,
     new_window: bool,
     wait_until_closed: bool,
+    activation_token: Option<String>,
+}
+
+/// The longest activation token taken. Compositors hand out far shorter ones.
+const MAX_ACTIVATION_TOKEN: usize = 1024;
+
+/// The activation token of a request, if it has one that Wayland can carry.
+/// One that can't only means the window isn't brought to the front, so it
+/// doesn't refuse the request.
+fn activation_token(token: &str) -> Option<String> {
+    if token.is_empty() {
+        return None;
+    }
+    if token.len() > MAX_ACTIVATION_TOKEN || token.contains('\0') {
+        debug!("Ignored an activation token that Wayland can't carry");
+        return None;
+    }
+    Some(token.to_owned())
 }
 
 /// The request with its paths decoded, or why it breaks a rule.
@@ -656,6 +683,7 @@ fn validate(request: &OpenRequest) -> Result<Valid, String> {
         paths,
         new_window: request.new_window,
         wait_until_closed: request.wait_until_closed,
+        activation_token: activation_token(&request.activation_token),
     })
 }
 
@@ -684,6 +712,7 @@ fn carry_out(shared: &Arc<Shared>, valid: Valid) -> (Option<Status>, String, Opt
         paths: valid.paths,
         new_window: valid.new_window,
         wait_until_closed: wait,
+        activation_token: valid.activation_token,
         shared: Arc::clone(shared),
         ticket: Some(id),
     };
@@ -821,6 +850,7 @@ mod tests {
             paths: Vec::new(),
             new_window: true,
             wait_until_closed,
+            activation_token: None,
             shared: Arc::clone(shared),
             ticket: Some(id),
         }
@@ -976,5 +1006,16 @@ mod tests {
         let relative = crate::to_wire(std::path::Path::new("a.log"));
         assert!(validate(&request(vec![relative])).is_err());
         assert!(validate(&request(vec![absolute; MAX_PATHS + 1])).is_err());
+    }
+
+    #[test]
+    fn only_tokens_that_wayland_can_carry_are_kept() {
+        assert_eq!(activation_token(""), None);
+        assert_eq!(activation_token("kwin-12"), Some("kwin-12".to_owned()));
+        assert_eq!(activation_token("a\0b"), None, "not a C string");
+        assert_eq!(
+            activation_token(&"t".repeat(MAX_ACTIVATION_TOKEN + 1)),
+            None
+        );
     }
 }

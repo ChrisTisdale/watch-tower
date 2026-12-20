@@ -45,6 +45,9 @@ pub struct OpenFiles {
     pub new_window: bool,
     /// Whether to wait until the files' tabs are closed.
     pub wait_until_closed: bool,
+    /// The token that lets the server bring its window to the front on
+    /// Wayland: this process's `XDG_ACTIVATION_TOKEN`.
+    pub activation_token: Option<String>,
 }
 
 /// The server opened the files.
@@ -208,6 +211,7 @@ fn request(files: &OpenFiles) -> Result<Vec<u8>, OpenHere> {
             paths: files.paths.iter().map(|path| to_wire(path)).collect(),
             new_window: files.new_window,
             wait_until_closed: files.wait_until_closed,
+            activation_token: files.activation_token.clone().unwrap_or_default(),
         })),
     };
     let bytes = message.encode_to_vec();
@@ -281,6 +285,7 @@ mod tests {
             paths: vec![std::path::absolute("a.log").expect("absolute")],
             new_window: false,
             wait_until_closed,
+            activation_token: None,
         }
     }
 

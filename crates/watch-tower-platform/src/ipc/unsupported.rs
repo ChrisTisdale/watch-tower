@@ -36,10 +36,6 @@ pub fn has_display() -> bool {
         || std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty())
 }
 
-pub fn is_wayland() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
-}
-
 pub fn bind(_: &EndpointName) -> io::Result<Bind> {
     Err(unsupported())
 }

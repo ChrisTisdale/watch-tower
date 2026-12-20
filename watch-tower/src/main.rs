@@ -112,18 +112,20 @@ fn current_scope() -> Result<Scope, String> {
         .map_err(|err| err.to_string())
 }
 
+/// The token that lets the server bring its window to the front on Wayland,
+/// which the launcher of this process passed in its environment.
+fn activation_token() -> Option<String> {
+    std::env::var("XDG_ACTIVATION_TOKEN")
+        .ok()
+        .filter(|token| !token.is_empty())
+}
+
 /// Sends `files` to the server, or becomes it, or opens a window of its own.
 fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: bool) {
     let wait_until_closed = role == Role::WaitingClient;
     let from_desktop = role == Role::Desktop || (role == Role::Client && !connected);
     // From a terminal, a window of its own is a detached child.
     let detach = role == Role::Client && connected;
-    if ipc::is_wayland() {
-        // A running process can't yet bring its window to the front for a
-        // later launch on Wayland, so every launch keeps a window of its own.
-        open_standalone(files, detach, None);
-        return;
-    }
     let scope = match current_scope() {
         Ok(scope) => scope,
         Err(err) => {
@@ -154,6 +156,7 @@ fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: bool) {
         paths: files,
         new_window,
         wait_until_closed,
+        activation_token: activation_token(),
     };
     let mut start_server = || launch::spawn_detached(cli::server_args());
     match client::open_in_server(&scope, &request, &mut start_server) {

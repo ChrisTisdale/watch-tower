@@ -50,10 +50,6 @@ pub const fn has_display() -> bool {
     true
 }
 
-pub const fn is_wayland() -> bool {
-    false
-}
-
 #[derive(Debug)]
 pub struct Listener {
     listener: UnixListener,
