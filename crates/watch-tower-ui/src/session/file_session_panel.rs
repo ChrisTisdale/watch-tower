@@ -22,10 +22,11 @@ use crate::commands::actions::{
 };
 use crate::controls::{display_file_name, display_path, short_path, toggle_button, toolbar_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
-use crate::search::pane::SearchPane;
+use crate::search::pane::{SavedSearch, SearchPane};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::LogOutputView;
 use crate::session_state::SessionStore;
+use crate::state::AppState;
 use crate::style::{
     LOG_PANE_MIN_HEIGHT, NARROW_WINDOW_WIDTH, SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT,
     TOOLBAR_HEIGHT,
@@ -40,6 +41,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div,
     prelude::*, px, relative,
 };
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tracing::{debug, info, trace};
@@ -67,15 +69,33 @@ pub fn search_pane_height(saved: Option<f32>) -> Pixels {
 /// The name of a file's tab in a saved layout, which must stay the same.
 const PANEL_NAME: &str = "FileSessionPanel";
 
+/// What a tab saves besides its file, so a restored tab looks the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTab {
+    pub search_visible: bool,
+    pub follow_tail: bool,
+    pub search: SavedSearch,
+}
+
 pub fn register_panel(cx: &mut App) {
     gpui_kit::component::dock::register_panel(cx, PANEL_NAME, |context, window, cx| {
-        let path = match context.info() {
-            PanelInfo::Panel(info) => info["path"].as_str().unwrap_or_default(),
-            _ => "",
+        let (path, saved) = match context.info() {
+            PanelInfo::Panel(info) => (
+                info["path"].as_str().unwrap_or_default(),
+                // Tabs saved before their search was have none.
+                info.get("tab")
+                    .and_then(|tab| serde_json::from_value::<SavedTab>(tab.clone()).ok()),
+            ),
+            _ => ("", None),
         };
         let path = PathBuf::from(path);
         let height = search_pane_height(SessionStore::global(cx).read(cx).state().search_pane_height);
-        panel_handle(cx.new(|cx| FileSessionPanel::new(path, height, window, cx)))
+        let panel = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
+        if let Some(saved) = saved.filter(|_| AppState::config(cx).startup.restore_search) {
+            panel.update(cx, |panel, cx| panel.restore(saved, window, cx));
+        }
+        panel_handle(panel)
     });
 }
 
@@ -175,6 +195,26 @@ impl FileSessionPanel {
     pub fn search_mode<'a>(&self, cx: &'a App) -> Option<&'a MatchOptions> {
         let pane = self.search_pane.read(cx);
         pane.has_query(cx).then(|| pane.options())
+    }
+
+    /// What the tab saves besides its file.
+    #[must_use]
+    pub fn saved(&self, cx: &App) -> SavedTab {
+        SavedTab {
+            search_visible: self.search_visible,
+            follow_tail: self.log_view.read(cx).is_following(),
+            search: self.search_pane.read(cx).saved(cx),
+        }
+    }
+
+    /// Shows the tab as it was saved, and runs its search again.
+    pub fn restore(&mut self, saved: SavedTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_visible = saved.search_visible;
+        self.log_view
+            .update(cx, |view, cx| view.set_follow_tail(saved.follow_tail, cx));
+        self.search_pane
+            .update(cx, |pane, cx| pane.restore(saved.search, window, cx));
+        cx.notify();
     }
 
     fn toggle_search(&mut self, cx: &mut Context<Self>) {
@@ -356,9 +396,10 @@ impl BasePanel for FileSessionPanel {
         cx.notify();
     }
 
-    fn dump(&self, _cx: &App) -> PanelState {
+    fn dump(&self, cx: &App) -> PanelState {
+        let tab = serde_json::to_value(self.saved(cx)).unwrap_or_default();
         PanelState {
-            info: PanelInfo::panel(serde_json::json!({ "path": self.path.to_string_lossy() })),
+            info: PanelInfo::panel(serde_json::json!({ "path": self.path.to_string_lossy(), "tab": tab })),
             ..PanelState::new(PANEL_NAME)
         }
     }

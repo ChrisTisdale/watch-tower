@@ -25,6 +25,7 @@
 //! the buttons, in the order the desktop sets, and moves the window. Everywhere
 //! else the system draws the title bar and none of this applies.
 
+use crate::app::main_windows;
 use crate::style::{TAB_STRIP_IS_TITLE_BAR, WINDOW_HAS_MENU_BAR};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, Sizable as _, h_flex, window_paddings,
@@ -239,7 +240,11 @@ fn window_button(button: WindowButton, maximized: bool, cx: &App) -> AnyElement 
             match button {
                 WindowButton::Minimize => window.minimize_window(),
                 WindowButton::Maximize => window.zoom_window(),
-                WindowButton::Close => window.remove_window(),
+                WindowButton::Close => {
+                    // The window is still handling the click.
+                    let handle = window.window_handle();
+                    cx.defer(move |cx| main_windows::close(handle, cx));
+                }
             }
         })
         .child(

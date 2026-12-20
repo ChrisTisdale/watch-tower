@@ -19,6 +19,7 @@
 mod appearance;
 mod choice;
 mod diagnostics;
+mod general;
 mod highlighting;
 mod language;
 mod menu_button;
@@ -336,6 +337,7 @@ impl Render for SettingsView {
                     .header_style(&div().invisible().style().clone())
                     .sidebar_width(SIDEBAR_WIDTH)
                     .sidebar_size_range(SIDEBAR_WIDTH..SIDEBAR_WIDTH)
+                    .page(Self::general_page(&keywords))
                     .page(Self::tailing_page(&keywords))
                     .page(Self::appearance_page(&keywords, cx))
                     .page(Self::language_page(&keywords))

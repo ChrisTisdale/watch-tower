@@ -25,6 +25,7 @@ use crate::session_state::RecentFile;
 use crate::style::EMPTY_STATE_WIDTH;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{Action, App, FontWeight, IntoElement, ParentElement as _, Styled as _, Window, div, prelude::*, px};
 use watch_tower_localization::translate;
@@ -111,6 +112,7 @@ impl EmptyStateView {
         let theme = cx.theme();
         v_flex()
             .w(EMPTY_STATE_WIDTH)
+            .min_h_0()
             .gap_1()
             .child(
                 div()
@@ -121,18 +123,28 @@ impl EmptyStateView {
                     .child(translate!("empty-recent")),
             )
             .child(
+                // Shows every recent file, scrolling when the window is too
+                // short for them all.
                 v_flex()
+                    .min_h_0()
                     .p_1()
-                    .gap_1()
                     .border_1()
                     .border_color(theme.border)
                     .rounded_lg()
-                    .children(
-                        recent
-                            .iter()
-                            .take(5)
-                            .enumerate()
-                            .map(|(ix, entry)| Self::recent_row(ix, entry, muted, cx)),
+                    .child(
+                        div()
+                            .id("empty-recent-list")
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .child(
+                                // Leaves room for the scrollbar, which draws over the right edge.
+                                v_flex().gap_1().pr_4().children(
+                                    recent
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(ix, entry)| Self::recent_row(ix, entry, muted, cx)),
+                                ),
+                            ),
                     ),
             )
             .child(

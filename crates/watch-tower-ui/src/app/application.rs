@@ -54,6 +54,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 use tracing::{debug, error, info, trace, warn};
+use watch_tower_config::OpenFilesIn;
 use watch_tower_localization::{isolate, translate};
 
 /// How long the window must stay still after a move or resize before its
@@ -77,6 +78,16 @@ impl StartupFiles {
     pub fn new(paths: Vec<PathBuf>, cx: &App) -> Self {
         Self {
             resolving: resolve_files(paths.clone(), false, cx),
+            paths,
+        }
+    }
+
+    /// Like [`Self::new`], but leaves out paths that aren't files, such as
+    /// dropped folders.
+    #[must_use]
+    pub fn files_only(paths: Vec<PathBuf>, cx: &App) -> Self {
+        Self {
+            resolving: resolve_files(paths.clone(), true, cx),
             paths,
         }
     }
@@ -142,6 +153,10 @@ pub struct WatchTower {
     pending_geometry: Option<PendingGeometry>,
     save_bounds_task: Option<Task<()>>,
     status_age: Option<String>,
+    /// Whether closing was confirmed, so the window closes without asking again.
+    close_confirmed: bool,
+    /// Whether the window is asking to be closed.
+    confirming_close: bool,
     _status_ticker: Task<()>,
     _appearance_subscription: Subscription,
     _activation_subscription: Subscription,
@@ -275,7 +290,12 @@ impl WatchTower {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         Self::notify_config_problem(window, cx);
-        main_windows::add(window.window_handle(), key, cx);
+        main_windows::add(window.window_handle(), key, cx.weak_entity(), cx);
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            view.update(cx, |this, cx| this.may_close(window, cx))
+                .unwrap_or(true)
+        });
         let activation_subscription = cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 main_windows::mark_active(window.window_handle(), cx);
@@ -322,6 +342,8 @@ impl WatchTower {
             pending_geometry: None,
             save_bounds_task: None,
             status_age: None,
+            close_confirmed: false,
+            confirming_close: false,
             _status_ticker: Self::start_status_ticker(cx),
             _appearance_subscription: appearance_subscription,
             _activation_subscription: activation_subscription,
@@ -424,6 +446,61 @@ impl WatchTower {
         self.session.update(cx, |session, _| {
             session.set_geometry(key, geometry, display);
         });
+    }
+
+    #[must_use]
+    pub const fn tab_count(&self) -> usize {
+        self.open_sessions.len()
+    }
+
+    #[cfg(test)]
+    pub fn sessions(&self) -> &[Entity<FileSessionPanel>] {
+        &self.open_sessions
+    }
+
+    /// Whether the window may close now. With several tabs, and the setting
+    /// on, it asks first and closes itself once that is confirmed.
+    pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let tabs = self.open_sessions.len();
+        let config = AppState::config(cx);
+        let asks = config.windows.confirm_close.on_close_window()
+            || (main_windows::closing_quits(cx)
+                && config
+                    .windows
+                    .confirm_close
+                    .on_quit(config.startup.session_restore));
+        if self.close_confirmed || tabs < 2 || !asks {
+            return true;
+        }
+        if !self.confirming_close {
+            self.confirming_close = true;
+            info!(tabs, "Asking before closing a window with several tabs");
+            let view = cx.weak_entity();
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let confirmed = view.clone();
+                let closed = view.clone();
+                alert
+                    .title(translate!("close-window-title", { "count" => tabs }))
+                    .description(translate!("close-window-description"))
+                    .ok_text(translate!("close-window-confirm"))
+                    .show_cancel(true)
+                    .on_ok(move |_, window, cx| {
+                        if confirmed
+                            .update(cx, |this, _| this.close_confirmed = true)
+                            .is_ok()
+                        {
+                            window.remove_window();
+                        }
+                        true
+                    })
+                    .on_close(move |_, _, cx| {
+                        closed
+                            .update(cx, |this, _| this.confirming_close = false)
+                            .ok();
+                    })
+            });
+        }
+        false
     }
 
     fn save_layout(&self, cx: &mut App) {
@@ -587,6 +664,26 @@ impl WatchTower {
         .detach();
         self.file_keys.insert(session.entity_id(), key);
         self.open_sessions.push(session);
+    }
+
+    /// Opens dropped files here, or in a new window if the settings say so and
+    /// this one already has tabs.
+    fn open_dropped(&self, paths: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
+        let in_new_window = match AppState::config(cx).windows.open_files_in {
+            OpenFilesIn::NewTab => false,
+            OpenFilesIn::NewWindow => !self.open_sessions.is_empty(),
+        };
+        if in_new_window {
+            info!(count = paths.len(), "Opening dropped files in a new window");
+            // This window is still handling the drop, and the new one is placed
+            // next to it.
+            cx.defer(move |cx| {
+                let files = StartupFiles::files_only(paths, cx);
+                main_windows::open(files, cx);
+            });
+        } else {
+            Self::open_files(paths, true, window, cx);
+        }
     }
 
     pub fn open_files(paths: Vec<PathBuf>, only_files: bool, window: &Window, cx: &Context<Self>) {
@@ -853,10 +950,10 @@ impl Render for WatchTower {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .on_drop(cx.listener(|_this, paths: &ExternalPaths, window, cx| {
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let mut paths = paths.paths().to_vec();
                 paths.sort_by(|a, b| crate::natural_sort::natural_path_cmp(a, b));
-                Self::open_files(paths, true, window, cx);
+                this.open_dropped(paths, window, cx);
             }))
             .on_action(cx.listener(|_this, _: &OpenFile, window, cx| {
                 open_file_dialog(cx.weak_entity(), window.window_handle(), cx);

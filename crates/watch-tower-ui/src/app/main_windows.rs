@@ -24,16 +24,19 @@ use crate::commands::menus;
 use crate::session::file_session_panel;
 use crate::session_state::{SavedWindow, SessionStore, WindowGeometry, WindowKey};
 use crate::settings;
+use crate::state::AppState;
 use crate::style::{
     TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_POSITION, WINDOW_HAS_MENU_BAR, WINDOW_MIN_SIZE, default_window_bounds,
 };
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dock::DockAreaState;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, Global, Pixels, PlatformDisplay, TitlebarOptions,
-    WindowBounds, WindowId, WindowOptions, point, px,
+    WeakEntity, WindowBounds, WindowId, WindowOptions, point, px,
 };
 use std::collections::HashMap;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
+use watch_tower_config::{MissingRecentFiles, OpenFilesIn, SessionRestore};
 use watch_tower_localization::translate;
 use watch_tower_platform as app_icon;
 
@@ -54,9 +57,13 @@ struct MainWindows {
     by_activity: Vec<AnyWindowHandle>,
     /// What each window is saved as.
     keys: HashMap<WindowId, WindowKey>,
+    /// Each window's view, which decides whether it may close.
+    views: HashMap<WindowId, WeakEntity<WatchTower>>,
     /// How many windows were asked for and don't exist yet: GPUI opens a
     /// window in a later turn of the main thread.
     opening: usize,
+    /// Whether a window is asking before the application quits.
+    confirming_quit: bool,
 }
 
 impl Global for MainWindows {}
@@ -79,6 +86,7 @@ pub fn init(cx: &mut App) {
             .retain(|window| window.window_id() != id);
         // Quitting doesn't come here, so the windows open then stay saved.
         let key = windows.keys.remove(&id);
+        windows.views.remove(&id);
         let before = windows.open.len();
         windows
             .open
@@ -96,15 +104,34 @@ pub fn init(cx: &mut App) {
 
 /// Lists a main window that was just created. It counts as the most recently
 /// active one, even if it never gets the focus.
-pub fn add(window: AnyWindowHandle, key: WindowKey, cx: &mut App) {
+pub fn add(window: AnyWindowHandle, key: WindowKey, view: WeakEntity<WatchTower>, cx: &mut App) {
     let windows = cx.default_global::<MainWindows>();
     windows.keys.insert(window.window_id(), key);
+    windows.views.insert(window.window_id(), view);
     windows.open.push(OpenWindow {
         handle: window,
         title: translate!("app-title"),
     });
     mark_active(window, cx);
     update_menu(cx);
+}
+
+/// Closes `window`. A main window with several tabs may ask first; the
+/// Settings window closes at once.
+pub fn close(window: AnyWindowHandle, cx: &mut App) {
+    let view = cx
+        .try_global::<MainWindows>()
+        .and_then(|windows| windows.views.get(&window.window_id()))
+        .and_then(WeakEntity::upgrade);
+    let closed = window.update(cx, |_, window, cx| {
+        let may_close = view.is_none_or(|view| view.update(cx, |view, cx| view.may_close(window, cx)));
+        if may_close {
+            window.remove_window();
+        }
+    });
+    if let Err(err) = closed {
+        warn!(error = %err, "Failed to close the window");
+    }
 }
 
 pub fn mark_active(window: AnyWindowHandle, cx: &mut App) {
@@ -155,10 +182,97 @@ fn is_unused(cx: &App) -> bool {
     cx.windows().is_empty() && cx.global::<MainWindows>().opening == 0 && !settings::is_opening(cx)
 }
 
-/// Quits if nothing is open any more. GPUI can do this itself, but it doesn't
-/// know about windows that are still being opened.
+/// How many main windows are open, and how many tabs they have in all.
+fn open_tabs(cx: &App) -> (usize, usize) {
+    let Some(windows) = cx.try_global::<MainWindows>() else {
+        return (0, 0);
+    };
+    let views: Vec<_> = windows
+        .views
+        .values()
+        .filter_map(WeakEntity::upgrade)
+        .collect();
+    let tabs = views.iter().map(|view| view.read(cx).tab_count()).sum();
+    (views.len(), tabs)
+}
+
+/// Whether quitting with `tabs` open should ask first.
+fn quit_asks(tabs: usize, cx: &App) -> bool {
+    if tabs < 2 {
+        return false;
+    }
+    let config = AppState::config(cx);
+    config
+        .windows
+        .confirm_close
+        .on_quit(config.startup.session_restore)
+}
+
+/// Quits, asking first in the window used last if more than one tab is open
+/// and the settings say so.
+pub fn quit(cx: &mut App) {
+    let (windows, tabs) = open_tabs(cx);
+    let asking_in = most_recent(cx).filter(|_| quit_asks(tabs, cx));
+    let Some(window) = asking_in else {
+        info!("Quitting");
+        cx.quit();
+        return;
+    };
+    let main_windows = cx.global_mut::<MainWindows>();
+    if main_windows.confirming_quit {
+        return;
+    }
+    main_windows.confirming_quit = true;
+    info!(windows, tabs, "Asking before quitting");
+    let description = match AppState::config(cx).startup.session_restore {
+        SessionRestore::PreviousWindows => translate!("quit-description-restored"),
+        SessionRestore::EmptyWindow => translate!("quit-description"),
+    };
+    let asked = window.update(cx, |_, window, cx| {
+        window.activate_window();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title(translate!("quit-title", { "windows" => windows, "tabs" => tabs }))
+                .description(description.clone())
+                .ok_text(translate!("quit-confirm"))
+                .show_cancel(true)
+                .on_ok(|_, _, cx| {
+                    info!("Quitting, as confirmed");
+                    cx.quit();
+                    true
+                })
+                .on_close(|_, _, cx| cx.global_mut::<MainWindows>().confirming_quit = false)
+        });
+    });
+    if let Err(err) = asked {
+        warn!(error = %err, "Couldn't ask before quitting; quitting");
+        cx.quit();
+    }
+}
+
+/// Whether the application stays open with no windows, as macOS
+/// applications can. It reopens one from the Dock.
+fn keeps_running(cx: &App) -> bool {
+    cfg!(target_os = "macos") && AppState::config(cx).windows.keep_running
+}
+
+/// Whether closing the one window left quits the application, as it does
+/// unless the settings keep it running.
+#[must_use]
+pub fn closing_quits(cx: &App) -> bool {
+    cx.windows().len() == 1
+        && cx
+            .try_global::<MainWindows>()
+            .is_none_or(|windows| windows.opening == 0)
+        && !settings::is_opening(cx)
+        && !keeps_running(cx)
+}
+
+/// Quits if nothing is open any more, unless the settings keep the
+/// application running. GPUI can do this itself, but it doesn't know about
+/// windows that are still being opened.
 pub fn quit_if_unused(cx: &App) {
-    if is_unused(cx) {
+    if is_unused(cx) && !keeps_running(cx) {
         info!("The last window closed; quitting");
         cx.quit();
     }
@@ -167,27 +281,80 @@ pub fn quit_if_unused(cx: &App) {
 #[derive(Debug)]
 enum Content {
     Files(StartupFiles),
-    Layout(Option<Box<DockAreaState>>),
+    /// The tabs a window had, and files to open in it after them.
+    Layout(Option<Box<DockAreaState>>, Option<StartupFiles>),
 }
 
 /// Opens the windows the application starts with: those that were open when it
-/// last quit, or one for `files` if there are any, which replaces them.
+/// last quit, unless the settings ask for an empty window. `files` open in
+/// the window used last, or in a window of their own, as the settings say.
 pub fn open_first(files: StartupFiles, cx: &mut App) {
+    match AppState::config(cx).recent_files.missing {
+        MissingRecentFiles::Keep => {}
+        MissingRecentFiles::RemoveOnStartup => SessionStore::remove_missing_recent(cx),
+    }
     let saved = SessionStore::global(cx).update(cx, |session, _| session.take_windows());
-    if saved.is_empty() || !files.is_empty() {
+    let saved = match AppState::config(cx).startup.session_restore {
+        SessionRestore::PreviousWindows => saved,
+        SessionRestore::EmptyWindow => {
+            if !saved.is_empty() {
+                info!(
+                    windows = saved.len(),
+                    "Not restoring the windows of the last run, as set"
+                );
+            }
+            Vec::new()
+        }
+    };
+    if saved.is_empty() {
         open(files, cx);
         return;
     }
+    if files.is_empty() {
+        restore(saved, None, cx);
+        return;
+    }
+    match AppState::config(cx).windows.open_files_in {
+        OpenFilesIn::NewTab => restore(saved, Some(files), cx),
+        OpenFilesIn::NewWindow => {
+            restore(saved, None, cx);
+            open(files, cx);
+        }
+    }
+}
+
+/// Opens the windows that were open when the application last quit, with
+/// `files` in the one used last.
+fn restore(saved: Vec<SavedWindow>, mut files: Option<StartupFiles>, cx: &mut App) {
     info!(
         windows = saved.len(),
         "Restoring the windows of the last run"
     );
-    for window in saved {
+    let last = saved.len().saturating_sub(1);
+    for (ix, window) in saved.into_iter().enumerate() {
         let placement = match window.geometry {
             Some(geometry) => saved_placement(geometry, window.display.as_deref(), cx),
             None => placement(cx),
         };
-        open_at(placement, Content::Layout(window.layout.map(Box::new)), cx);
+        let files = if ix == last { files.take() } else { None };
+        open_at(
+            placement,
+            Content::Layout(window.layout.map(Box::new), files),
+            cx,
+        );
+    }
+}
+
+/// Opens a window when the application is asked to come back with none open,
+/// as macOS does when its Dock icon is clicked.
+pub fn reopen(cx: &mut App) {
+    let none_open = cx
+        .try_global::<MainWindows>()
+        .is_some_and(|windows| windows.open.is_empty() && windows.opening == 0);
+    if none_open {
+        info!("Reopening a window");
+        let files = StartupFiles::new(Vec::new(), cx);
+        open(files, cx);
     }
 }
 
@@ -215,7 +382,7 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, cx: &mut 
         }),
         layout: match &content {
             Content::Files(_) => None,
-            Content::Layout(layout) => layout.as_deref().cloned(),
+            Content::Layout(layout, _) => layout.as_deref().cloned(),
         },
         ..SavedWindow::default()
     };
@@ -247,8 +414,15 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, cx: &mut 
             let watch_tower = WatchTower::new(key, window, cx);
             match content {
                 Content::Files(files) => WatchTower::open_startup_files(files, window, cx),
-                Content::Layout(Some(layout)) => WatchTower::restore_layout(*layout, window, cx),
-                Content::Layout(None) => {}
+                Content::Layout(layout, files) => {
+                    // Both are deferred, so the files open after the tabs.
+                    if let Some(layout) = layout {
+                        WatchTower::restore_layout(*layout, window, cx);
+                    }
+                    if let Some(files) = files {
+                        WatchTower::open_startup_files(files, window, cx);
+                    }
+                }
             }
             watch_tower
         })
@@ -355,10 +529,13 @@ fn cascaded(bounds: Bounds<Pixels>, visible: Option<Bounds<Pixels>>) -> Bounds<P
 mod tests {
     use super::*;
     use crate::commands::actions::{ActivateWindow, CloseWindow, NewWindow, register_global_actions};
-    use crate::state::AppState;
-    use gpui_kit::{TestAppContext, size};
+    use crate::search::pane::{SavedResults, SavedSearch};
+    use crate::session::file_session_panel::{FileSessionPanel, SavedTab};
+    use crate::state::Changed;
+    use gpui_kit::{Entity, TestAppContext, size};
     use std::path::{Path, PathBuf};
     use watch_tower_config::AppConfig;
+    use watch_tower_config::{ConfirmClose, MatchOptions};
 
     fn start(state_dir: &Path, cx: &TestAppContext) {
         cx.update(|cx| {
@@ -536,9 +713,21 @@ mod tests {
     }
 
     fn restart(state_dir: &Path, files: Vec<PathBuf>, cx: &TestAppContext) {
+        restart_with(state_dir, files, |_| {}, cx);
+    }
+
+    /// Starts again from what `state_dir` saved, with settings changed by
+    /// `configure`.
+    fn restart_with(
+        state_dir: &Path,
+        files: Vec<PathBuf>,
+        configure: impl FnOnce(&mut watch_tower_config::Config),
+        cx: &TestAppContext,
+    ) {
         cx.executor().allow_parking();
         start(state_dir, cx);
         cx.update(|cx| {
+            AppState::update(cx, Changed::empty(), configure);
             let files = StartupFiles::new(files, cx);
             open_first(files, cx);
         });
@@ -629,7 +818,33 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn files_on_the_command_line_replace_the_saved_windows(first: &TestAppContext, second: &TestAppContext) {
+    fn an_empty_window_opens_instead_of_the_saved_ones_when_set(first: &TestAppContext, second: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        open_with(vec![a], first);
+        open_with(vec![b], first);
+        let recent = crate::session_state::SessionState::load_from(&state_dir).recent_files;
+
+        first.update(App::shutdown);
+        restart_with(
+            &state_dir,
+            Vec::new(),
+            |config| config.startup.session_restore = SessionRestore::EmptyWindow,
+            second,
+        );
+        let titles = titles(second);
+        assert_eq!(titles.len(), 1, "{titles:?}");
+        assert!(!titles[0].contains(".log"), "{titles:?}");
+        let saved = crate::session_state::SessionState::load_from(&state_dir);
+        assert_eq!(saved.windows.len(), 1, "the others are forgotten");
+        assert_eq!(saved.recent_files, recent, "the recent files are kept");
+    }
+
+    #[gpui_kit::test]
+    fn files_on_the_command_line_open_in_the_window_used_last(first: &TestAppContext, second: &TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let [a, b, c] = logs(tmp.path(), ["a.log", "b.log", "c.log"]);
         first.executor().allow_parking();
@@ -639,10 +854,366 @@ mod tests {
         open_with(vec![b], first);
         restart(&state_dir, vec![c], second);
         let titles = titles(second);
-        assert_eq!(titles.len(), 1);
-        assert!(titles[0].contains("c.log"), "{titles:?}");
+        assert_eq!(titles.len(), 2, "{titles:?}");
+        assert!(titles[0].contains("a.log"), "{titles:?}");
+        assert!(titles[1].contains("c.log"), "{titles:?}");
+        let window = second.update(|cx| most_recent(cx)).expect("restored");
+        assert_eq!(tab_count(window, second), 2, "b.log and c.log");
+    }
+
+    #[gpui_kit::test]
+    fn files_on_the_command_line_open_in_a_new_window_when_set(first: &TestAppContext, second: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b, c] = logs(tmp.path(), ["a.log", "b.log", "c.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        open_with(vec![a], first);
+        open_with(vec![b], first);
+        restart_with(
+            &state_dir,
+            vec![c],
+            |config| config.windows.open_files_in = OpenFilesIn::NewWindow,
+            second,
+        );
+        let titles = titles(second);
+        assert_eq!(titles.len(), 3, "{titles:?}");
+        assert!(titles[2].contains("c.log"), "{titles:?}");
         let saved = crate::session_state::SessionState::load_from(&state_dir);
-        assert_eq!(saved.windows.len(), 1, "the others are forgotten");
+        assert_eq!(saved.windows.len(), 3);
+    }
+
+    #[gpui_kit::test]
+    fn files_on_the_command_line_replace_an_empty_start(first: &TestAppContext, second: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        open_with(vec![a], first);
+        restart_with(
+            &state_dir,
+            vec![b],
+            |config| config.startup.session_restore = SessionRestore::EmptyWindow,
+            second,
+        );
+        let titles = titles(second);
+        assert_eq!(titles.len(), 1, "{titles:?}");
+        assert!(titles[0].contains("b.log"), "{titles:?}");
+    }
+
+    fn view(window: AnyWindowHandle, cx: &TestAppContext) -> Entity<WatchTower> {
+        cx.update(|cx| {
+            cx.global::<MainWindows>().views[&window.window_id()]
+                .upgrade()
+                .expect("the window is open")
+        })
+    }
+
+    fn tab_count(window: AnyWindowHandle, cx: &TestAppContext) -> usize {
+        view(window, cx).read_with(cx, |view, _| view.sessions().len())
+    }
+
+    fn first_tab(window: AnyWindowHandle, cx: &TestAppContext) -> Entity<FileSessionPanel> {
+        view(window, cx).read_with(cx, |view, _| view.sessions()[0].clone())
+    }
+
+    fn searched_tab() -> SavedTab {
+        SavedTab {
+            search_visible: false,
+            follow_tail: false,
+            search: SavedSearch {
+                query: "error".to_owned(),
+                options: MatchOptions {
+                    is_regex: true,
+                    case_sensitive: true,
+                },
+                results: SavedResults::Live,
+            },
+        }
+    }
+
+    fn search_and_restart(restore_search: bool, first: &mut TestAppContext, second: &TestAppContext) -> SavedTab {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a] = logs(tmp.path(), ["a.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        let window = open_with(vec![a], first);
+        let tab = first_tab(window, first);
+        window
+            .update(first, |_, window, cx| {
+                tab.update(cx, |tab, cx| tab.restore(searched_tab(), window, cx));
+            })
+            .expect("the window is open");
+        first.run_until_parked();
+        first.update(App::shutdown);
+
+        restart_with(
+            &state_dir,
+            Vec::new(),
+            |config| config.startup.restore_search = restore_search,
+            second,
+        );
+        let window = second.update(|cx| most_recent(cx)).expect("restored");
+        let tab = first_tab(window, second);
+        second.update(|cx| tab.read(cx).saved(cx))
+    }
+
+    #[gpui_kit::test]
+    fn restored_tabs_get_back_their_search(first: &mut TestAppContext, second: &TestAppContext) {
+        assert_eq!(search_and_restart(true, first, second), searched_tab());
+    }
+
+    #[gpui_kit::test]
+    fn restored_tabs_start_a_new_search_when_set(first: &mut TestAppContext, second: &TestAppContext) {
+        let restored = search_and_restart(false, first, second);
+        assert_eq!(restored.search, SavedSearch::default());
+        assert!(restored.search_visible);
+    }
+
+    #[gpui_kit::test]
+    fn the_recent_files_follow_their_settings(cx: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b, c] = logs(tmp.path(), ["a.log", "b.log", "c.log"]);
+        cx.executor().allow_parking();
+        start(&tmp.path().join("state"), cx);
+        let recent = |cx: &TestAppContext| {
+            cx.update(|cx| {
+                SessionStore::global(cx)
+                    .read(cx)
+                    .state()
+                    .recent_files
+                    .clone()
+            })
+        };
+        cx.update(|cx| {
+            AppState::update(cx, Changed::empty(), |config| config.recent_files.limit = 2);
+        });
+        for file in [a, b.clone(), c.clone()] {
+            open_with(vec![file], cx);
+        }
+        assert_eq!(recent(cx), vec![c.clone(), b], "only two are kept");
+
+        cx.update(|cx| {
+            AppState::update(cx, Changed::empty(), |config| config.recent_files.limit = 1);
+            SessionStore::global(cx).update(cx, SessionStore::apply_recent_limit);
+        });
+        assert_eq!(
+            recent(cx),
+            vec![c.clone()],
+            "lowering the limit drops the rest"
+        );
+
+        cx.update(|cx| {
+            AppState::update(cx, Changed::empty(), |config| {
+                config.recent_files.remember = false;
+            });
+            SessionStore::global(cx).update(cx, SessionStore::apply_recent_limit);
+        });
+        assert_eq!(
+            recent(cx),
+            Vec::<PathBuf>::new(),
+            "turning them off clears them"
+        );
+        open_with(vec![c], cx);
+        assert_eq!(recent(cx), Vec::<PathBuf>::new(), "and none are added");
+    }
+
+    #[gpui_kit::test]
+    fn missing_recent_files_are_removed_at_startup_when_set(first: &mut TestAppContext, second: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        for file in [a.clone(), b.clone()] {
+            let window = open_with(vec![file], first);
+            close(window, first);
+        }
+        std::fs::remove_file(&a).expect("delete the log");
+        restart_with(
+            &state_dir,
+            Vec::new(),
+            |config| config.recent_files.missing = MissingRecentFiles::RemoveOnStartup,
+            second,
+        );
+        let recent = second.update(|cx| {
+            SessionStore::global(cx)
+                .read(cx)
+                .state()
+                .recent_files
+                .clone()
+        });
+        assert_eq!(recent, vec![b]);
+    }
+
+    #[gpui_kit::test]
+    fn missing_recent_files_are_kept_by_default(first: &mut TestAppContext, second: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a] = logs(tmp.path(), ["a.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        let window = open_with(vec![a.clone()], first);
+        close(window, first);
+        std::fs::remove_file(&a).expect("delete the log");
+        restart(&state_dir, Vec::new(), second);
+        let recent = second.update(|cx| {
+            SessionStore::global(cx)
+                .read(cx)
+                .state()
+                .recent_files
+                .clone()
+        });
+        assert_eq!(recent, vec![a]);
+    }
+
+    fn close_with_command(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        activate(window, cx);
+        cx.dispatch_action(window, CloseWindow);
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn closing_a_window_with_several_tabs_asks_first(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b, c] = logs(tmp.path(), ["a.log", "b.log", "c.log"]);
+        cx.executor().allow_parking();
+        start(&tmp.path().join("state"), cx);
+        let several = open_with(vec![a, b], cx);
+        let one = open_with(vec![c], cx);
+
+        close_with_command(several, cx);
+        assert!(cx.windows().contains(&several), "it asks first");
+        let asking = several
+            .update(cx, |_, window, cx| window.has_active_dialog(cx))
+            .expect("the window is open");
+        assert!(asking);
+        close_with_command(several, cx);
+        assert!(
+            cx.windows().contains(&several),
+            "asking again doesn't close it"
+        );
+
+        close_with_command(one, cx);
+        assert!(!cx.windows().contains(&one), "one tab closes at once");
+    }
+
+    #[gpui_kit::test]
+    fn closing_the_last_window_asks_when_quitting_asks(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b, c, d] = logs(tmp.path(), ["a.log", "b.log", "c.log", "d.log"]);
+        cx.executor().allow_parking();
+        start(&tmp.path().join("state"), cx);
+        cx.update(|cx| {
+            AppState::update(cx, Changed::empty(), |config| {
+                config.windows.confirm_close = ConfirmClose::Quit;
+            });
+        });
+        let first = open_with(vec![a, b], cx);
+        let last = open_with(vec![c, d], cx);
+
+        close_with_command(first, cx);
+        assert!(
+            !cx.windows().contains(&first),
+            "closing a window that doesn't quit doesn't ask"
+        );
+        close_with_command(last, cx);
+        assert!(
+            cx.windows().contains(&last),
+            "closing the last one quits, so it asks"
+        );
+        let asking = last
+            .update(cx, |_, window, cx| window.has_active_dialog(cx))
+            .expect("the window is open");
+        assert!(asking);
+    }
+
+    #[gpui_kit::test]
+    fn closing_several_tabs_doesnt_ask_when_set(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
+        cx.executor().allow_parking();
+        start(&tmp.path().join("state"), cx);
+        cx.update(|cx| {
+            AppState::update(cx, Changed::empty(), |config| {
+                config.windows.confirm_close = ConfirmClose::Never;
+            });
+        });
+        let several = open_with(vec![a, b], cx);
+        let other = open_with(Vec::new(), cx);
+        close_with_command(several, cx);
+        assert!(!cx.windows().contains(&several));
+        assert!(cx.windows().contains(&other));
+    }
+
+    #[gpui_kit::test]
+    fn quitting_with_several_tabs_asks_when_set(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
+        cx.executor().allow_parking();
+        start(&tmp.path().join("state"), cx);
+        let first = open_with(vec![a], cx);
+        let second = open_with(vec![b], cx);
+        let asking = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| window.has_active_dialog(cx))
+                .expect("the window is open")
+        };
+        cx.update(|cx| {
+            AppState::update(cx, Changed::empty(), |config| {
+                config.windows.confirm_close = ConfirmClose::Quit;
+            });
+        });
+        assert!(
+            cx.update(|cx| quit_asks(2, cx)),
+            "two tabs across two windows"
+        );
+        assert!(!cx.update(|cx| quit_asks(1, cx)), "one tab doesn't ask");
+
+        cx.update(quit);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2, "nothing closed yet");
+        assert!(asking(second, cx), "it asks in the window used last");
+        assert!(!asking(first, cx));
+        cx.update(quit);
+        cx.run_until_parked();
+        assert!(!asking(first, cx), "asking again doesn't ask twice");
+
+        cx.update(|cx| {
+            AppState::update(cx, Changed::empty(), |config| {
+                config.windows.confirm_close = ConfirmClose::QuitWhenNotRestored;
+            });
+        });
+        assert!(
+            !cx.update(|cx| quit_asks(2, cx)),
+            "the tabs will be restored"
+        );
+        cx.update(|cx| {
+            AppState::update(cx, Changed::empty(), |config| {
+                config.startup.session_restore = SessionRestore::EmptyWindow;
+            });
+        });
+        assert!(
+            cx.update(|cx| quit_asks(2, cx)),
+            "the tabs won't be restored"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_window_reopens_only_when_none_is_open(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        start(tmp.path(), cx);
+        let window = open_with(Vec::new(), cx);
+        cx.update(reopen);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "one is open already");
+
+        close(window, cx);
+        cx.update(reopen);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
     }
 
     #[gpui_kit::test]

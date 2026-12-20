@@ -109,8 +109,9 @@ pub struct RemoveRecentFile {
 }
 
 pub fn quit_action(_: &Quit, cx: &mut App) {
-    info!("Gracefully quitting the application via Quit action");
-    cx.quit();
+    info!("Quitting the application via Quit action");
+    // A window may still be handling this action, and asking shows in one.
+    cx.defer(main_windows::quit);
 }
 
 fn new_window_action(_: &NewWindow, cx: &mut App) {
@@ -120,6 +121,17 @@ fn new_window_action(_: &NewWindow, cx: &mut App) {
     cx.defer(|cx| {
         let files = StartupFiles::new(Vec::new(), cx);
         main_windows::open(files, cx);
+    });
+}
+
+fn close_window_action(_: &CloseWindow, cx: &mut App) {
+    // The window in use is still handling this action.
+    cx.defer(|cx| {
+        if let Some(window) = cx.active_window() {
+            main_windows::close(window, cx);
+        } else {
+            warn!("No window is active to close");
+        }
     });
 }
 
@@ -208,7 +220,7 @@ pub fn register_global_actions(cx: &mut App) {
     info!("Registering application-level action handlers");
     cx.on_action(quit_action);
     cx.on_action(new_window_action);
-    cx.on_action(|_: &CloseWindow, cx| in_active_window("CloseWindow", cx, Window::remove_window));
+    cx.on_action(close_window_action);
     cx.on_action(|_: &MinimizeWindow, cx| in_active_window("MinimizeWindow", cx, |window| window.minimize_window()));
     cx.on_action(|_: &ZoomWindow, cx| in_active_window("ZoomWindow", cx, |window| window.zoom_window()));
     cx.on_action(|_: &ToggleFullScreen, cx| {

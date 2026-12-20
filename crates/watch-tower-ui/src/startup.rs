@@ -64,9 +64,11 @@ pub fn run(app_config: AppConfig, files: Vec<PathBuf>) {
         &locale.number_format(),
         locale.group_line_numbers,
     );
-    gpui_kit::application()
+    let application = gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         // `main_windows` quits when the last window closes.
-        .with_quit_mode(QuitMode::Explicit)
-        .run(|cx: &mut App| on_run(app_config, files, cx));
+        .with_quit_mode(QuitMode::Explicit);
+    // Clicking the Dock icon of an application kept running without windows.
+    application.on_reopen(main_windows::reopen);
+    application.run(|cx: &mut App| on_run(app_config, files, cx));
 }

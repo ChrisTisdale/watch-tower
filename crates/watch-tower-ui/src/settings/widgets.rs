@@ -23,13 +23,14 @@ use crate::session::line_gutter::gutter_width;
 use crate::session::log_row::{HorizontalScroll, RowContext, RowSpec, render_row};
 use crate::state::{AppState, Changed};
 use crate::style::{CONTROL_WIDTH, ContentMetrics};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, App, IntoElement, Window, div};
+use gpui_kit::{Anchor, AnyElement, App, IntoElement, SharedString, Window, div};
 use std::sync::Arc;
 use watch_tower_config::LogViewConfig;
 
@@ -39,7 +40,7 @@ pub(super) fn choice_menu(menu: PopupMenu) -> PopupMenu {
         .scrollable(true)
 }
 
-pub(super) fn choice_item(label: impl Into<gpui_kit::SharedString>, current: bool) -> PopupMenuItem {
+pub(super) fn choice_item(label: impl Into<SharedString>, current: bool) -> PopupMenuItem {
     let item = PopupMenuItem::new(label);
     if current {
         item.icon(IconName::Check)
@@ -85,37 +86,58 @@ impl SettingDef {
     }
 }
 
-pub(super) fn setting_row(cx: &App, title: String, description: String, control: impl IntoElement) -> AnyElement {
+/// A setting's title beside its control. The description shows in a card on
+/// hovering the info button after the title, keeping the rows short. The card,
+/// unlike a tooltip, wraps the description at a set width and stays open while
+/// the pointer is over it.
+pub(super) fn setting_row(title: String, description: String, control: impl IntoElement) -> AnyElement {
+    let info = Button::new(SharedString::from(format!("setting-info-{title}")))
+        .icon(IconName::Info)
+        .ghost()
+        .xsmall()
+        .accessibility_label(description.clone());
+    let details = HoverCard::new(SharedString::from(format!("setting-details-{title}")))
+        .anchor(Anchor::TopLeft)
+        .open_delay(DETAILS_DELAY)
+        .trigger(info)
+        .content(move |_, _, _| {
+            div()
+                .max_w(DETAILS_WIDTH)
+                .text_sm()
+                .child(description.clone())
+        });
     h_flex()
         .w_full()
         .justify_between()
         .items_center()
         .gap_3()
         .child(
-            v_flex()
+            h_flex()
                 .flex_1()
                 .min_w_0()
+                .gap_1()
+                .items_center()
                 .child(Label::new(title).text_sm())
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(description),
-                ),
+                .child(details),
         )
         .child(div().flex_shrink_0().child(control))
         .into_any_element()
 }
 
+/// How long the pointer rests on the info button before the description
+/// shows: as long as a tooltip waits.
+const DETAILS_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How wide a setting's description gets before it wraps.
+const DETAILS_WIDTH: gpui_kit::Pixels = gpui_kit::px(280.0);
+
 pub(super) fn switch_row(
-    cx: &App,
     id: &'static str,
     def: &SettingDef,
     checked: bool,
     toggle: impl Fn(bool, &mut App) + 'static,
 ) -> AnyElement {
     setting_row(
-        cx,
         def.title(),
         def.description(),
         Switch::new(id)
@@ -159,7 +181,6 @@ pub(super) fn dropdown(
 }
 
 pub(super) fn choice_row<T>(
-    cx: &App,
     id: &'static str,
     title: String,
     description: String,
@@ -173,7 +194,6 @@ where
     let apply = std::rc::Rc::new(apply);
     let spoken = format!("{title}: {}", current.label());
     setting_row(
-        cx,
         title,
         description,
         MenuButton::new(
@@ -198,7 +218,6 @@ where
 }
 
 pub(super) fn render_log_view_choice<T>(
-    cx: &App,
     id: &'static str,
     def: &SettingDef,
     current: T,
@@ -209,7 +228,6 @@ where
     T: Choice,
 {
     choice_row(
-        cx,
         id,
         def.title(),
         def.description(),
@@ -273,4 +291,92 @@ pub(super) fn render_preview(
         .bg(theme.background)
         .children(rows)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Bounds, Context, Modifiers, Pixels, Render, TestAppContext, VisualTestContext, point, px};
+    use std::time::Duration;
+    use watch_tower_config::AppConfig;
+
+    const LONG_DESCRIPTION: &str = "A description long enough that it can't fit on one line of a \
+        card, so it has to wrap onto several lines to be read at all.";
+
+    struct Row;
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(setting_row(
+                "Title".to_owned(),
+                LONG_DESCRIPTION.to_owned(),
+                div(),
+            ))
+        }
+    }
+
+    fn open_row(cx: &TestAppContext) -> VisualTestContext {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            cx.set_global(AppState::new(AppConfig::default()));
+            cx.set_reduce_motion(true);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Row)
+            })
+        });
+        cx.run_until_parked();
+        let (window, _) = cx
+            .foreground_executor()
+            .block_test(opening)
+            .expect("the window opens");
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx
+    }
+
+    /// The surfaces painted in the popover color that weren't there in
+    /// `before`: the card, which the row itself doesn't use.
+    fn cards(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            drop(window.draw(cx));
+            let popover = gpui_kit::Background::from(cx.theme().tokens.popover);
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background == popover)
+                .map(|quad| quad.bounds.map(|edge| px(edge.0 / scale)))
+                .collect()
+        })
+    }
+
+    /// Moves along the row until hovering shows the description, and
+    /// returns the card it shows in.
+    fn hover_info(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+        let nothing = cards(cx);
+        (0..40_u16)
+            .map(|step| point(px(f32::from(step) * 4.0), px(10.0)))
+            .find_map(|at| {
+                cx.simulate_mouse_move(at, None, Modifiers::default());
+                cards(cx).into_iter().find(|card| !nothing.contains(card))
+            })
+    }
+
+    #[gpui_kit::test]
+    fn hovering_the_info_button_shows_the_description_wrapped(cx: &TestAppContext) {
+        let mut cx = open_row(cx);
+        let card = hover_info(&mut cx).expect("hovering the info button shows a card");
+        assert!(
+            card.size.width <= DETAILS_WIDTH + px(40.0),
+            "the card is no wider than the description wraps at: {card:?}"
+        );
+        assert!(
+            card.size.height > px(40.0),
+            "the long description takes several lines: {card:?}"
+        );
+    }
 }

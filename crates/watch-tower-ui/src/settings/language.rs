@@ -79,7 +79,6 @@ impl SettingsView {
                 .map(|locale| (Some(locale.id), locale.label)),
         );
         setting_row(
-            cx,
             translate!("settings-locale"),
             translate!("settings-locale-description", { "language" => watch_tower_localization::current_language_name() }),
             dropdown(
@@ -109,7 +108,6 @@ impl SettingsView {
                 .map(|locale| (Some(locale.id), locale.label)),
         );
         setting_row(
-            cx,
             translate!("settings-number-format"),
             translate!("settings-number-format-description", { "example" => 1_234_567 }),
             dropdown(
@@ -127,7 +125,6 @@ impl SettingsView {
 
     fn render_group_line_numbers_item(cx: &App) -> AnyElement {
         switch_row(
-            cx,
             "switch-group-line-numbers",
             &GROUP_LINE_NUMBERS,
             Self::locale_config(cx).group_line_numbers,

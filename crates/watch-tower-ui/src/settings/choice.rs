@@ -17,7 +17,8 @@
  */
 
 use watch_tower_config::{
-    AnsiMode, LoggingFormat, LoggingLevel, RotationType, RowDensity, ShortcutDisplay, ThemeSource,
+    AnsiMode, ConfirmClose, LoggingFormat, LoggingLevel, MissingRecentFiles, OpenFilesIn, RotationType, RowDensity,
+    SessionRestore, ShortcutDisplay, ThemeSource,
 };
 use watch_tower_localization::translate;
 
@@ -78,6 +79,45 @@ impl Choice for ThemeSource {
             Self::Desktop => translate!("settings-theme-source-desktop"),
             Self::System => translate!("settings-theme-source-system"),
             Self::Fixed => translate!("settings-theme-source-fixed"),
+        }
+    }
+}
+
+impl Choice for SessionRestore {
+    fn label(self) -> String {
+        match self {
+            Self::PreviousWindows => translate!("settings-session-restore-previous-windows"),
+            Self::EmptyWindow => translate!("settings-session-restore-empty-window"),
+        }
+    }
+}
+
+impl Choice for MissingRecentFiles {
+    fn label(self) -> String {
+        match self {
+            Self::Keep => translate!("settings-missing-recent-keep"),
+            Self::RemoveOnStartup => translate!("settings-missing-recent-remove"),
+        }
+    }
+}
+
+impl Choice for ConfirmClose {
+    fn label(self) -> String {
+        match self {
+            Self::Never => translate!("settings-confirm-close-never"),
+            Self::CloseWindow => translate!("settings-confirm-close-window"),
+            Self::Quit => translate!("settings-confirm-close-quit"),
+            Self::QuitWhenNotRestored => translate!("settings-confirm-close-quit-not-restored"),
+            Self::CloseWindowOrQuit => translate!("settings-confirm-close-window-or-quit"),
+        }
+    }
+}
+
+impl Choice for OpenFilesIn {
+    fn label(self) -> String {
+        match self {
+            Self::NewTab => translate!("settings-open-files-in-new-tab"),
+            Self::NewWindow => translate!("settings-open-files-in-new-window"),
         }
     }
 }

@@ -38,6 +38,7 @@ use gpui_kit::{
     Animation, AnimationExt as _, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, WeakEntity, Window, div, prelude::*, px,
 };
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -158,6 +159,28 @@ pub fn mode_text(options: &MatchOptions) -> String {
 }
 
 #[must_use]
+/// A tab's search as it is saved with the window's tabs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedSearch {
+    pub query: String,
+    pub options: MatchOptions,
+    pub results: SavedResults,
+}
+
+/// Whether a saved search kept up with the file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SavedResults {
+    /// Lines added to the file weren't searched.
+    #[default]
+    Paused,
+    /// Lines added to the file were searched as they arrived.
+    Live,
+    /// As live, and the results followed the newest match.
+    Tailing,
+}
+
 pub fn placeholder_for(use_regex: bool) -> String {
     if use_regex {
         translate!("search-placeholder-regex")
@@ -382,6 +405,47 @@ impl SearchPane {
             new_matches_batch: 0,
             hide_new_matches: None,
         }
+    }
+
+    /// The search to save with the tab.
+    pub fn saved(&self, cx: &App) -> SavedSearch {
+        let results = if self.is_tailing_results(cx) {
+            SavedResults::Tailing
+        } else if self.is_live() {
+            SavedResults::Live
+        } else {
+            SavedResults::Paused
+        };
+        SavedSearch {
+            query: self.query_input.read(cx).value().to_string(),
+            options: self.options.clone(),
+            results,
+        }
+    }
+
+    /// Takes back a saved search and runs it again.
+    pub fn restore(&mut self, saved: SavedSearch, window: &mut Window, cx: &mut Context<Self>) {
+        debug!(path = %self.file_path.display(), ?saved, "Restoring the tab's search");
+        let SavedSearch {
+            query,
+            options,
+            results,
+        } = saved;
+        let use_regex = options.is_regex;
+        self.options = options;
+        self.freshness = match results {
+            SavedResults::Paused => Freshness::Paused,
+            SavedResults::Live | SavedResults::Tailing => Freshness::Live,
+        };
+        self.query_input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder_for(use_regex), window, cx);
+            input.set_value(query, window, cx);
+        });
+        let tailing = results == SavedResults::Tailing;
+        self.results_view
+            .update(cx, |view, cx| view.set_following(tailing, cx));
+        self.start_search(None, cx);
+        cx.notify();
     }
 
     pub fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {

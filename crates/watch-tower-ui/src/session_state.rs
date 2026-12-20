@@ -16,13 +16,14 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::state::AppState;
 use gpui_kit::component::dock::DockAreaState;
 use gpui_kit::{App, AppContext as _, Bounds, Context, Entity, Global, Pixels, point, px, size};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tracing::{debug, warn};
+use watch_tower_config::DEFAULT_RECENT_FILES_LIMIT;
 
-pub const MAX_RECENT_FILES: usize = 10;
 const STATE_FILE: &str = "session.toml";
 const STATE_VERSION: u32 = 1;
 
@@ -165,10 +166,12 @@ impl SessionState {
         }
     }
 
-    pub fn add_recent(&mut self, path: &Path) {
+    /// Puts `path` first, keeping at most `limit` files. A limit of zero
+    /// remembers nothing.
+    pub fn add_recent(&mut self, path: &Path, limit: usize) {
         self.recent_files.retain(|p| p != path);
         self.recent_files.insert(0, path.to_path_buf());
-        self.recent_files.truncate(MAX_RECENT_FILES);
+        self.recent_files.truncate(limit);
     }
 
     pub fn clear_recent_files(&mut self) {
@@ -302,9 +305,56 @@ impl SessionStore {
     }
 
     pub fn add_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.state.add_recent(path);
+        let limit = recent_files_kept(cx);
+        if limit == 0 && self.state.recent_files.is_empty() {
+            return;
+        }
+        self.state.add_recent(path, limit);
         self.save();
         cx.notify();
+    }
+
+    /// Drops the files past the number the settings keep, all of them when
+    /// recent files aren't remembered.
+    pub fn apply_recent_limit(&mut self, cx: &mut Context<Self>) {
+        let limit = recent_files_kept(cx);
+        if self.state.recent_files.len() > limit {
+            self.state.recent_files.truncate(limit);
+            self.save();
+            cx.notify();
+        }
+    }
+
+    /// Takes the recent files that no longer exist out of the list. Whether
+    /// each exists is checked away from the main thread.
+    pub fn remove_missing_recent(cx: &App) {
+        let store = Self::global(cx);
+        let paths = store.read(cx).state.recent_files.clone();
+        if paths.is_empty() {
+            return;
+        }
+        let checking = cx.background_executor().spawn(async move {
+            paths
+                .into_iter()
+                .filter(|path| !path.is_file())
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |cx| {
+            let missing = checking.await;
+            if missing.is_empty() {
+                return;
+            }
+            store.update(cx, |store, cx| {
+                debug!(count = missing.len(), "Removing missing recent files");
+                store
+                    .state
+                    .recent_files
+                    .retain(|path| !missing.contains(path));
+                store.save();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn remove_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -336,6 +386,15 @@ impl SessionStore {
     }
 }
 
+/// How many recent files the settings keep.
+fn recent_files_kept(cx: &App) -> usize {
+    if cx.has_global::<AppState>() {
+        AppState::config(cx).recent_files.kept()
+    } else {
+        DEFAULT_RECENT_FILES_LIMIT
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,10 +403,13 @@ mod tests {
     fn recent_files_are_unique_newest_first_and_capped() {
         let mut state = SessionState::default();
         for ix in 0..12 {
-            state.add_recent(Path::new(&format!("/logs/{ix}.log")));
+            state.add_recent(
+                Path::new(&format!("/logs/{ix}.log")),
+                DEFAULT_RECENT_FILES_LIMIT,
+            );
         }
-        state.add_recent(Path::new("/logs/5.log"));
-        assert_eq!(state.recent_files.len(), MAX_RECENT_FILES);
+        state.add_recent(Path::new("/logs/5.log"), DEFAULT_RECENT_FILES_LIMIT);
+        assert_eq!(state.recent_files.len(), DEFAULT_RECENT_FILES_LIMIT);
         assert_eq!(state.recent_files[0], PathBuf::from("/logs/5.log"));
         assert_eq!(
             state
@@ -360,10 +422,17 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_of_zero_remembers_nothing() {
+        let mut state = SessionState::default();
+        state.add_recent(Path::new("/logs/a.log"), 0);
+        assert_eq!(state.recent_files, Vec::<PathBuf>::new());
+    }
+
+    #[test]
     fn clear_recent_files_empties_the_list() {
         let mut state = SessionState::default();
-        state.add_recent(Path::new("/logs/a.log"));
-        state.add_recent(Path::new("/logs/b.log"));
+        state.add_recent(Path::new("/logs/a.log"), DEFAULT_RECENT_FILES_LIMIT);
+        state.add_recent(Path::new("/logs/b.log"), DEFAULT_RECENT_FILES_LIMIT);
         state.clear_recent_files();
         assert_eq!(state.recent_files, Vec::<PathBuf>::new());
     }
@@ -376,8 +445,8 @@ mod tests {
         std::fs::write(&present, "x").unwrap();
         let missing = dir.join("missing.log");
         let mut state = SessionState::default();
-        state.add_recent(&missing);
-        state.add_recent(&present);
+        state.add_recent(&missing, DEFAULT_RECENT_FILES_LIMIT);
+        state.add_recent(&present, DEFAULT_RECENT_FILES_LIMIT);
         let entries = state.recent_entries(Path::is_file);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
@@ -429,7 +498,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let dir = tmp.path().join("state");
         let mut state = SessionState::default();
-        state.add_recent(Path::new("/logs/app.log"));
+        state.add_recent(Path::new("/logs/app.log"), DEFAULT_RECENT_FILES_LIMIT);
         state.window = Some(WindowGeometry {
             x: 10.0,
             y: 20.0,

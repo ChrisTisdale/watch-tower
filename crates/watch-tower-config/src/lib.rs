@@ -30,10 +30,13 @@ mod log_view_config;
 mod logging_config;
 mod logging_error;
 pub mod path_resolver;
+mod recent_files_config;
 mod resolve_error;
 mod search_config;
 mod shortcuts_config;
+mod startup_config;
 mod visitor;
+mod windows_config;
 
 use crate::error::{ParseSnafu, ReadSnafu, ResolveSnafu, SerializeSnafu, WriteSnafu};
 pub use app_directories::{AppDirectories, app_dirs};
@@ -50,17 +53,22 @@ pub use log_view_config::{
 };
 pub use logging_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan};
 pub use logging_error::LoggingError;
+pub use recent_files_config::{
+    DEFAULT_RECENT_FILES_LIMIT, MAX_RECENT_FILES_LIMIT, MissingRecentFiles, RecentFilesConfig,
+};
 pub use resolve_error::ResolveError;
 pub use search_config::SearchConfig;
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
 pub use shortcuts_config::{ShortcutDisplay, ShortcutsConfig};
 use snafu::ResultExt;
+pub use startup_config::{SessionRestore, StartupConfig};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 use toml::de::DeTable;
 use tracing::{debug, error, info, trace, warn};
 pub use visitor::StringOrI64Visitor;
+pub use windows_config::{ConfirmClose, OpenFilesIn, WindowsConfig};
 
 /// The name of the global configuration file in the configuration folder.
 pub const GLOBAL_CONFIG_FILE: &str = "config.toml";
@@ -83,6 +91,15 @@ pub struct Config {
     /// How the window looks.
     #[serde(default)]
     pub appearance: AppearanceConfig,
+    /// What the application opens when it starts.
+    #[serde(default)]
+    pub startup: StartupConfig,
+    /// The list of recently opened files.
+    #[serde(default)]
+    pub recent_files: RecentFilesConfig,
+    /// How the main windows behave.
+    #[serde(default)]
+    pub windows: WindowsConfig,
     /// How file content is shown and followed.
     #[serde(default)]
     pub log_view: LogViewConfig,
@@ -274,6 +291,9 @@ impl Default for Config {
             locale: LocaleConfig::default(),
             logging: LoggingConfig::default(),
             appearance: AppearanceConfig::default(),
+            startup: StartupConfig::default(),
+            recent_files: RecentFilesConfig::default(),
+            windows: WindowsConfig::default(),
             log_view: LogViewConfig::default(),
             search: SearchConfig::default(),
             shortcuts: ShortcutsConfig::default(),
@@ -555,6 +575,9 @@ mod tests {
             .set("view.zoom_in", vec!["Mod+K".to_string()], false);
         let text = toml::to_string_pretty(&cfg).unwrap();
         for table in [
+            "[startup]",
+            "[recent_files]",
+            "[windows]",
             "[log_view]",
             "[search]",
             "[shortcuts]",
