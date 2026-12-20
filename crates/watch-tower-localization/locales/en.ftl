@@ -72,6 +72,7 @@ monitoring-pause-tooltip = Pause: stop reading new lines from the file
 monitoring-resume-tooltip = Resume: read the lines added while paused, and keep reading new ones
 jump-bottom = Bottom
 jump-bottom-tooltip = Jump to the bottom and follow new lines
+log-view-label = Log
 file-read-error = Can't read { $name }: { $error }
 file-read-error-retry-hint = { -product-name } will read it again when it changes.
 file-read-retry = Retry
@@ -441,6 +442,7 @@ search-tail-tooltip = Tail results: jump to the newest match and follow new ones
 search-clear = Clear search
 search-copy-all = Copy all
 search-copy-all-tooltip = Copy all results to the clipboard
+search-results-label = Search results
 search-searching = Searching…
 search-match-count = { $count ->
     [one] { $count } match

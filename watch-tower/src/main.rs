@@ -105,7 +105,6 @@ fn serve(scope: &Scope) {
     }
 }
 
-/// The scope of this process, or why it has none.
 fn current_scope() -> Result<Scope, String> {
     watch_tower_config::app_dirs()
         .map(|dirs| scope::current(&dirs.config_dir))
@@ -168,7 +167,6 @@ fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: bool) {
             }
         }
         Err(OpenHere::CantStartServer(err)) => {
-            // No server could be started, so this process tries to be it.
             debug!(error = %err, "Couldn't start a server; becoming it");
             match server::bind(&scope) {
                 Ok(Bind::Bound(endpoint)) => run_server(*endpoint, Some((request.paths, new_window))),

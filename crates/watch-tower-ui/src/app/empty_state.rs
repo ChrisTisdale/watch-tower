@@ -290,7 +290,6 @@ mod tests {
     use gpui_kit::{Context, Entity, Render, TestAppContext, VisualTestContext};
     use std::path::{Path, PathBuf};
 
-    /// What the empty state asked the window to do.
     #[derive(Debug, Default, PartialEq, Eq)]
     enum Asked {
         #[default]

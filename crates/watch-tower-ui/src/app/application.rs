@@ -1287,7 +1287,6 @@ mod tests {
         cx.update(crate::test_support::assert_controls_are_named);
     }
 
-    /// The tabs' files in the order the tab bar shows them.
     fn tab_order(cx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
         use gpui_kit::test::TestWindowExt as _;
         cx.update(|window, cx| {

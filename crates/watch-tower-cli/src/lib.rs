@@ -125,7 +125,6 @@ where
                 (None, false) => Role::Client,
             };
             if role == Role::Server && (!args.files.is_empty() || args.new_window) {
-                // A server gets its files from clients.
                 return Err(Cli::command().error(
                     ErrorKind::ArgumentConflict,
                     "the server role takes no files and no --new-window",

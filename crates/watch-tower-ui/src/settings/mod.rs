@@ -516,7 +516,6 @@ mod window_tests {
         switches.len()
     }
 
-    /// Opens the dropdown `id` and lists what it offers.
     fn open_menu(cx: &mut VisualTestContext, id: &ElementId) -> Vec<String> {
         cx.update(|window, cx| window.click(id.clone(), cx));
         cx.run_until_parked();
@@ -865,7 +864,6 @@ mod window_tests {
                 assert!(recording(cx, id), "{id} records");
                 return;
             }
-            // The page lies right of the list of pages.
             cx.simulate_event(ScrollEvent {
                 position: page,
                 delta: ScrollDelta::Lines(point(0.0, -1.0)),

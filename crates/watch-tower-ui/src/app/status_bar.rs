@@ -125,7 +125,6 @@ pub fn status_items(session: Option<&FileSessionPanel>, cx: &App) -> StatusItems
     items
 }
 
-/// `texts` with a separator between each.
 fn separated(texts: Vec<String>, cx: &App) -> Vec<AnyElement> {
     let mut elements = Vec::with_capacity(texts.len() * 2);
     for text in texts {

@@ -743,7 +743,6 @@ mod tests {
         panel.read_with(cx, FileSessionPanel::is_following)
     }
 
-    /// Searches for `query` from the search field, then waits for the results.
     fn search_for(panel: &Entity<FileSessionPanel>, cx: &mut VisualTestContext, query: &str) {
         let search = panel.read_with(cx, |panel, _| panel.search_pane.clone());
         search.update_in(cx, |search, window, cx| search.focus_input(window, cx));
@@ -764,7 +763,6 @@ mod tests {
         })
     }
 
-    /// `count` lines, each saying its number.
     fn numbered_lines(count: usize) -> String {
         (0..count)
             .map(|n| format!("line {n}"))
@@ -997,7 +995,6 @@ mod tests {
         assert!(!retry_shown(cx));
     }
 
-    /// The name of the control that has the focus, if a named one does.
     fn focused_control(cx: &mut VisualTestContext) -> Option<String> {
         use gpui_kit::test::TestQueryExt as _;
         cx.update(|window, cx| {
@@ -1008,6 +1005,25 @@ mod tests {
                 .filter(|element| element.role().is_some() && element.try_focused() == Ok(Some(true)))
                 .find_map(|element| element.label().map(str::to_owned))
         })
+    }
+
+    fn focused_stop(panel: &Entity<FileSessionPanel>, cx: &mut VisualTestContext) -> Option<String> {
+        let (log, results) = panel.read_with(cx, |panel, cx| {
+            (
+                panel.log_view.focus_handle(cx),
+                panel.search_pane.read(cx).results_view().focus_handle(cx),
+            )
+        });
+        let list = cx.update(|window, _| {
+            if log.is_focused(window) {
+                Some(translate!("log-view-label"))
+            } else if results.is_focused(window) {
+                Some(translate!("search-results-label"))
+            } else {
+                None
+            }
+        });
+        list.or_else(|| focused_control(cx))
     }
 
     #[gpui_kit::test]
@@ -1032,16 +1048,17 @@ mod tests {
                 // The field's clear button is left out on purpose: Escape
                 // clears the field.
                 .filter(|label| *label != translate!("search-clear"))
+                .chain([translate!("log-view-label"), translate!("search-results-label")])
                 .collect()
         });
-        assert!(enabled.len() >= 9, "the tab's controls: {enabled:?}");
+        assert!(enabled.len() >= 11, "the tab's stops: {enabled:?}");
 
         focus_log(&panel, cx);
         let mut order = Vec::new();
         loop {
             cx.update(gpui_kit::Window::focus_next);
             cx.run_until_parked();
-            let control = focused_control(cx).expect("Tab moves to a named control");
+            let control = focused_stop(&panel, cx).expect("Tab moves to a named stop");
             if order.first() == Some(&control) {
                 break;
             }
@@ -1050,11 +1067,31 @@ mod tests {
         }
         let reached: std::collections::BTreeSet<String> = order.iter().cloned().collect();
         assert_eq!(reached, enabled, "in the order {order:?}");
+        // Tab follows the screen from top to bottom: the toolbar, then the
+        // log, then the search pane. Starting from the log, the toolbar comes
+        // last, just before the log again.
+        let at = |name: String| order.iter().position(|stop| *stop == name);
+        let log = at(translate!("log-view-label"));
+        assert_eq!(log, Some(order.len() - 1), "in the order {order:?}");
+        assert_eq!(
+            at(translate!("menu-toggle-search")),
+            Some(order.len() - 2),
+            "in the order {order:?}"
+        );
+        assert_eq!(
+            at(translate!("follow-tail")),
+            Some(order.len() - 5),
+            "in the order {order:?}"
+        );
+        assert!(
+            at(translate!("search-results-label")) < at(translate!("follow-tail")),
+            "the results come before the toolbar wraps around: {order:?}"
+        );
 
         for expected in order.iter().rev() {
             cx.update(gpui_kit::Window::focus_prev);
             cx.run_until_parked();
-            assert_eq!(focused_control(cx).as_ref(), Some(expected));
+            assert_eq!(focused_stop(&panel, cx).as_ref(), Some(expected));
         }
     }
 

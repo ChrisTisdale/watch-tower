@@ -141,7 +141,6 @@ struct State {
     ready: bool,
     /// Connections, without those waiting for files to close.
     serving: usize,
-    /// All connections.
     connections: usize,
 }
 

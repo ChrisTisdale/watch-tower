@@ -104,7 +104,6 @@ struct MainWindows {
     started: bool,
     /// Requests received and not yet carried out.
     in_flight: usize,
-    /// The server, if this process is it.
     server: Option<Server>,
 }
 

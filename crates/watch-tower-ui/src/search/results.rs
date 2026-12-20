@@ -39,13 +39,14 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::{
     App, Context, Div, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Render, ScrollEvent, ScrollStrategy, Stateful, Styled as _, Task, TestSupportExt as _,
-    UniformList, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
+    ParentElement as _, Pixels, Render, Role, ScrollEvent, ScrollStrategy, Stateful, Styled as _, Task,
+    TestSupportExt as _, UniformList, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use tracing::{debug, info, trace, warn};
+use watch_tower_localization::translate;
 use watch_tower_search::SearchMatch;
 use watch_tower_tail::{LineCopy, LineCopyError, MAX_COPY_BYTES};
 
@@ -73,7 +74,7 @@ impl SearchResultsView {
             matcher: None,
             scroll_handle: UniformListScrollHandle::new(),
             h_scroll: HorizontalScroll::default(),
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             selection: RowSelection::default(),
             // Tailing the results is its own choice, so it starts off even
             // when live search is on.
@@ -506,6 +507,8 @@ impl Render for SearchResultsView {
 
         let root = div()
             .id("search-results-container")
+            .role(Role::ListBox)
+            .aria_label(translate!("search-results-label"))
             .key_context(SEARCH_RESULTS_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()

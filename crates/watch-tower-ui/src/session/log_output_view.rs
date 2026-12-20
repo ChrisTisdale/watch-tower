@@ -39,7 +39,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, ScrollStrategy, Size,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollEvent, ScrollStrategy, Size,
     Styled as _, Task, TestSupportExt as _, UniformList, UniformListScrollHandle, Window, div, prelude::*, px,
     uniform_list,
 };
@@ -251,7 +251,7 @@ impl LogOutputView {
             buffer,
             scroll_handle,
             h_scroll: HorizontalScroll::default(),
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             selection: RowSelection::default(),
             content_generation,
             flash_row: None,
@@ -581,6 +581,8 @@ impl LogOutputView {
     fn container(&self, cx: &Context<Self>) -> impl ParentElement + IntoElement {
         div()
             .id("log-output-container")
+            .role(Role::ListBox)
+            .aria_label(translate!("log-view-label"))
             .key_context(LOG_VIEW_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()

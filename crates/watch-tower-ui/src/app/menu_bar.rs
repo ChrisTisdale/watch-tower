@@ -160,7 +160,6 @@ mod tests {
         bar: Entity<MenuBar>,
         log: FocusHandle,
         other: FocusHandle,
-        /// How many times About was chosen.
         abouts: Rc<Cell<usize>>,
     }
 

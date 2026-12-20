@@ -36,7 +36,11 @@ const BUG_REPORT_URL: &str = concat!(
 
 pub fn open(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, _, cx| {
-        dialog.w(px(DIALOG_WIDTH)).centered().child(content(cx))
+        dialog
+            .title(translate!("about-title"))
+            .w(px(DIALOG_WIDTH))
+            .centered()
+            .child(content(cx))
     });
 }
 
@@ -152,7 +156,11 @@ mod tests {
     fn about_opens_with_named_buttons_and_closes(cx: &mut TestAppContext) {
         let cx = open_about(cx);
         assert!(is_open(cx));
-        assert_eq!(dialogs(cx).len(), 1);
+        assert_eq!(
+            dialogs(cx),
+            vec![Some(translate!("about-title"))],
+            "the dialog is named"
+        );
         assert!(cx.update(crate::test_support::assert_controls_are_named) >= 3);
         for label in [translate!("about-report-bug"), translate!("about-license")] {
             let button = cx.update(|window, _| window.find_by_label(&label));

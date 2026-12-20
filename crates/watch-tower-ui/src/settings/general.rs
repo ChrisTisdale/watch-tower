@@ -292,7 +292,6 @@ mod tests {
         cx.update(|_, cx| read(AppState::config(cx)))
     }
 
-    /// Opens the dropdown `id` and picks `value` from it.
     fn choose<T: Choice>(cx: &mut VisualTestContext, id: &'static str, value: T) {
         cx.update(|window, cx| window.click(id, cx));
         cx.run_until_parked();
