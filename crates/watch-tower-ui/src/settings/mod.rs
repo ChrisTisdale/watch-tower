@@ -31,6 +31,7 @@ use crate::app::{main_windows, single_window};
 use crate::commands::actions::{CloseActiveTab, CloseSettings};
 use crate::commands::recorder::ShortcutRecorder;
 use crate::commands::registry::SETTINGS_WINDOW_CONTEXT;
+use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::window_frame::draws_window_buttons;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -108,12 +109,21 @@ impl Render for SettingsWindow {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(ensure_contrast(
+                                theme.muted_foreground,
+                                theme.background,
+                                MIN_TEXT_CONTRAST,
+                            ))
                             .child(translate!("settings-auto-save")),
                     )
                     .child(
                         Button::new("settings-done")
                             .primary()
+                            .text_color(ensure_contrast(
+                                theme.button_primary_foreground,
+                                theme.button_primary,
+                                MIN_TEXT_CONTRAST,
+                            ))
                             .label(translate!("done"))
                             .on_click(|_, window, _| window.remove_window()),
                     ),
@@ -414,5 +424,546 @@ mod placement_tests {
         let visible = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(500.0)));
         let bounds = centered_over(parent, size(px(850.0), px(580.0)), Some(visible));
         assert_eq!(bounds, visible);
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use crate::commands::accelerator::ShortcutOs;
+    use crate::commands::conflicts::{BlockReason, Warning};
+    use crate::commands::recorder::Feedback;
+    use crate::session_state::SessionStore;
+    use crate::state::AppState;
+    use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{ElementId, Modifiers, Role, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
+
+    const MENU_BUTTON: &str = "watch_tower_ui::settings::menu_button::MenuButton";
+
+    fn open_settings<'a>(cx: &'a mut TestAppContext, state_dir: &std::path::Path) -> &'a mut VisualTestContext {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(state_dir));
+            SessionStore::init_in(state_dir.to_path_buf(), cx);
+            crate::theme::load_bundled_themes(cx);
+            ShortcutRecorder::init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = SettingsView::build(window, cx);
+            let settings = cx.new(|_| SettingsWindow { view });
+            gpui_kit::component::Root::new(settings, window, cx)
+        });
+        cx.run_until_parked();
+        cx
+    }
+
+    fn snapshot(cx: &mut VisualTestContext) -> Vec<ElementSnapshot> {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.elements()
+        })
+    }
+
+    /// The settings as written out, to compare.
+    fn config(cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| format!("{:?}", AppState::config(cx)))
+    }
+
+    fn click_at(cx: &mut VisualTestContext, element: &ElementSnapshot) {
+        cx.simulate_click(element.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn by_label(cx: &mut VisualTestContext, role: Role, label: &str) -> ElementSnapshot {
+        snapshot(cx)
+            .into_iter()
+            .find(|element| element.role() == Some(role) && element.label() == Some(label))
+            .unwrap_or_else(|| panic!("no {role:?} labelled {label:?}"))
+    }
+
+    fn page_names(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(Role::TreeItem)
+                .iter()
+                .filter(|item| item.path().last() == Some(&ElementId::from("sidebar-item")))
+                .filter_map(|item| item.label().map(str::to_owned))
+                .collect()
+        })
+    }
+
+    fn controls(cx: &mut VisualTestContext, keep: impl Fn(&ElementSnapshot) -> bool) -> Vec<ElementId> {
+        snapshot(cx)
+            .iter()
+            .filter(|element| element.disabled() != Some(true) && keep(element))
+            .filter_map(|element| element.path().last().cloned())
+            .collect()
+    }
+
+    /// Returns how many it tried.
+    fn switches_change_their_setting_and_back(cx: &mut VisualTestContext, page: &str) -> usize {
+        let switches = controls(cx, |element| element.role() == Some(Role::Switch));
+        for id in &switches {
+            let before = config(cx);
+            cx.update(|window, cx| window.click(id.clone(), cx));
+            cx.run_until_parked();
+            assert_ne!(config(cx), before, "{page}: {id:?} changes a setting");
+            cx.update(|window, cx| window.click(id.clone(), cx));
+            cx.run_until_parked();
+            assert_eq!(config(cx), before, "{page}: {id:?} changes it back");
+        }
+        switches.len()
+    }
+
+    /// Opens the dropdown `id` and lists what it offers.
+    fn open_menu(cx: &mut VisualTestContext, id: &ElementId) -> Vec<String> {
+        cx.update(|window, cx| window.click(id.clone(), cx));
+        cx.run_until_parked();
+        snapshot(cx)
+            .iter()
+            .filter(|element| element.role() == Some(Role::MenuItem))
+            .filter_map(|element| element.label().map(str::to_owned))
+            .collect()
+    }
+
+    /// Picks `label` from the open dropdown, scrolling it into view first.
+    fn pick(cx: &mut VisualTestContext, label: &str) {
+        for _ in 0..200 {
+            let elements = snapshot(cx);
+            let menu = elements
+                .iter()
+                .find(|element| element.role() == Some(Role::Menu))
+                .expect("the dropdown is open")
+                .bounds();
+            let item = elements
+                .iter()
+                .find(|element| element.role() == Some(Role::MenuItem) && element.label() == Some(label))
+                .unwrap_or_else(|| panic!("the dropdown offers {label:?}"))
+                .bounds();
+            if item.top() >= menu.top() && item.bottom() <= menu.bottom() {
+                cx.simulate_click(item.center(), Modifiers::default());
+                cx.run_until_parked();
+                return;
+            }
+            let lines = if item.top() < menu.top() { 1.0 } else { -1.0 };
+            cx.simulate_event(ScrollEvent {
+                position: menu.center(),
+                delta: ScrollDelta::Lines(point(0.0, lines)),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
+        panic!("{label:?} never scrolled into view");
+    }
+
+    fn shown(cx: &mut VisualTestContext, id: &ElementId) -> String {
+        snapshot(cx)
+            .into_iter()
+            .find(|element| element.path().last() == Some(id))
+            .and_then(|element| element.label().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    /// Picks every choice from each dropdown, then the one it had. Returns
+    /// how many dropdowns it tried.
+    fn choices_change_their_setting_and_back(cx: &mut VisualTestContext, page: &str) -> usize {
+        // Choices are named "Setting: choice"; action menus aren't choices.
+        // The logging choices reconfigure the process's own logging, which
+        // tests leave alone.
+        let menus = controls(cx, |element| {
+            element.role() == Some(Role::Button)
+                && element.path().contains(&ElementId::from(MENU_BUTTON))
+                && element.label().is_some_and(|label| label.contains(": "))
+                && element
+                    .path()
+                    .last()
+                    .is_none_or(|id| !format!("{id:?}").contains("logging-"))
+        });
+        for id in &menus {
+            let before = config(cx);
+            // The button is named for its setting and the current choice.
+            let label = shown(cx, id);
+            let current = label
+                .rsplit_once(": ")
+                .map_or(label.as_str(), |(_, choice)| choice)
+                .to_owned();
+            let offered = open_menu(cx, id);
+            cx.update(|window, cx| window.press("escape", cx));
+            cx.run_until_parked();
+            assert!(offered.len() >= 2, "{page}: {id:?} offers a choice");
+            assert!(
+                offered.contains(&current),
+                "{page}: {id:?} offers {current}"
+            );
+            for choice in &offered {
+                open_menu(cx, id);
+                pick(cx, choice);
+                if *choice != current {
+                    assert_ne!(config(cx), before, "{page}: {id:?} writes {choice}");
+                    assert!(
+                        shown(cx, id).ends_with(choice.as_str()),
+                        "{page}: {id:?} shows {choice}"
+                    );
+                }
+            }
+            open_menu(cx, id);
+            pick(cx, &current);
+            // A stored setting can show as another choice, as the desktop's
+            // theme where there is none shows as the system's, so this
+            // compares what is shown.
+            assert_eq!(shown(cx, id), label, "{page}: {id:?} changes back");
+        }
+        menus.len()
+    }
+
+    #[gpui_kit::test]
+    fn every_settings_page_names_its_controls_and_its_controls_change_settings(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        let pages = page_names(cx);
+        assert!(pages.len() >= 7, "{pages:?}");
+        let (mut switches, mut menus) = (0, 0);
+        for page in &pages {
+            let item = by_label(cx, Role::TreeItem, page);
+            click_at(cx, &item);
+            assert_eq!(
+                by_label(cx, Role::TreeItem, page).selected(),
+                Some(true),
+                "{page} opens"
+            );
+            cx.update(crate::test_support::assert_controls_are_named);
+            switches += switches_change_their_setting_and_back(cx, page);
+            menus += choices_change_their_setting_and_back(cx, page);
+        }
+        assert!(
+            switches >= 10 && menus >= 13,
+            "tried {switches} switches and {menus} menus"
+        );
+    }
+
+    fn keys(cx: &mut VisualTestContext, id: &str) -> Option<Vec<String>> {
+        cx.update(|_, cx| {
+            AppState::config(cx)
+                .shortcuts
+                .get(id)
+                .map(<[String]>::to_vec)
+        })
+    }
+
+    fn recording(cx: &mut VisualTestContext, id: &str) -> bool {
+        cx.update(|_, cx| ShortcutRecorder::is_recording_any(id, cx))
+    }
+
+    fn open_shortcuts<'a>(cx: &'a mut TestAppContext, state_dir: &std::path::Path) -> &'a mut VisualTestContext {
+        let cx = open_settings(cx, state_dir);
+        let page = by_label(cx, Role::TreeItem, &translate!("settings-shortcuts"));
+        click_at(cx, &page);
+        cx
+    }
+
+    fn press(cx: &mut VisualTestContext, key: &str) {
+        cx.update(|window, cx| window.press(key, cx));
+        cx.run_until_parked();
+    }
+
+    fn click_id(cx: &mut VisualTestContext, id: &str) {
+        let id = ElementId::from(gpui_kit::SharedString::from(id.to_owned()));
+        cx.update(|window, cx| window.click(id, cx));
+        cx.run_until_parked();
+    }
+
+    fn exists(cx: &mut VisualTestContext, id: &str) -> bool {
+        let id = ElementId::from(gpui_kit::SharedString::from(id.to_owned()));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+    }
+
+    fn open_highlighting<'a>(cx: &'a mut TestAppContext, state_dir: &std::path::Path) -> &'a mut VisualTestContext {
+        let cx = open_settings(cx, state_dir);
+        let page = by_label(cx, Role::TreeItem, &translate!("settings-highlighting"));
+        click_at(cx, &page);
+        cx
+    }
+
+    fn highlight_rules(cx: &mut VisualTestContext) -> Vec<watch_tower_config::HighlightRuleConfig> {
+        cx.update(|_, cx| AppState::config(cx).highlight_rules.clone())
+    }
+
+    fn click_rule(cx: &mut VisualTestContext, control: &'static str, ix: usize) {
+        cx.update(|window, cx| window.click((control, ix), cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn typing_in_the_search_field_keeps_only_the_pages_that_match(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        let all = page_names(cx);
+        let field = snapshot(cx)
+            .into_iter()
+            .find(|element| element.role() == Some(Role::TextInput))
+            .expect("the search field");
+        click_at(cx, &field);
+        let search = |cx: &mut VisualTestContext, text: &str| {
+            cx.update(|window, cx| window.input(text, cx));
+            cx.run_until_parked();
+            page_names(cx)
+        };
+        let found = search(cx, "follow");
+        assert!(
+            !found.is_empty() && found.len() < all.len(),
+            "{found:?} of {all:?}"
+        );
+        assert!(found.iter().all(|page| all.contains(page)));
+        assert!(search(cx, "zqxj").is_empty(), "nothing matches");
+        for _ in 0.."followzqxj".len() {
+            press(cx, "backspace");
+        }
+        assert_eq!(page_names(cx), all, "an empty search shows every page");
+    }
+
+    #[gpui_kit::test]
+    fn a_new_rule_is_added_and_each_of_its_controls_changes_it(cx: &mut TestAppContext) {
+        use watch_tower_config::HighlightScope;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_highlighting(cx, tmp.path());
+        let before = highlight_rules(cx);
+        click_id(cx, "add-highlight-rule");
+        let rules = highlight_rules(cx);
+        assert_eq!(rules.len(), before.len() + 1);
+        let ix = before.len();
+        let added = rules[ix].clone();
+        assert!(added.enabled && !added.match_options.is_regex && !added.match_options.case_sensitive);
+        cx.update(crate::test_support::assert_controls_are_named);
+        let rule = |cx: &mut VisualTestContext| highlight_rules(cx)[ix].clone();
+
+        click_rule(cx, "rule-enabled", ix);
+        assert!(!rule(cx).enabled);
+        click_rule(cx, "rule-enabled", ix);
+        assert!(rule(cx).enabled);
+        click_rule(cx, "rule-regex", ix);
+        assert!(rule(cx).match_options.is_regex);
+        click_rule(cx, "rule-case", ix);
+        assert!(rule(cx).match_options.case_sensitive);
+
+        assert!(!cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(("rule-bold", ix)).is_some()
+        }));
+        click_rule(cx, "rule-disclosure", ix);
+        cx.update(crate::test_support::assert_controls_are_named);
+        click_rule(cx, "rule-bold", ix);
+        assert!(rule(cx).bold);
+        click_rule(cx, "rule-scope-match", ix);
+        assert_eq!(rule(cx).scope, HighlightScope::Match);
+        click_rule(cx, "rule-scope-row", ix);
+        assert_eq!(rule(cx).scope, HighlightScope::Row);
+        assert_eq!(
+            highlight_rules(cx)[..ix],
+            before[..],
+            "the other rules are untouched"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_rule_menu_moves_and_deletes_its_rule_and_undo_restores_it(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_highlighting(cx, tmp.path());
+        let ids = |cx: &mut VisualTestContext| {
+            highlight_rules(cx)
+                .into_iter()
+                .map(|rule| rule.id)
+                .collect::<Vec<_>>()
+        };
+        let start = ids(cx);
+        assert!(start.len() >= 2, "{start:?}");
+
+        let menu = ElementId::from(("rule-menu", 0_usize));
+        open_menu(cx, &menu);
+        let up = by_label(cx, Role::MenuItem, &translate!("settings-move-up"));
+        assert_eq!(up.disabled(), Some(true), "the first rule can't move up");
+        cx.update(crate::test_support::assert_controls_are_named);
+        pick(cx, &translate!("settings-move-down"));
+        let moved = ids(cx);
+        assert_eq!((&moved[0], &moved[1]), (&start[1], &start[0]));
+
+        open_menu(cx, &ElementId::from(("rule-menu", 1_usize)));
+        pick(cx, &translate!("settings-move-up"));
+        assert_eq!(ids(cx), start, "moved back");
+
+        open_menu(cx, &menu);
+        pick(cx, &translate!("delete"));
+        assert_eq!(ids(cx), start[1..], "deleted");
+        assert!(exists(cx, "undo-delete-rule"), "deleting offers to undo");
+        // Let the notification slide in.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        cx.update(crate::test_support::assert_controls_are_named);
+        click_id(cx, "undo-delete-rule");
+        assert_eq!(ids(cx), start, "restored in its place");
+    }
+
+    #[gpui_kit::test]
+    fn a_recorded_key_is_added_and_removing_or_resetting_takes_it_away(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_shortcuts(cx, tmp.path());
+        assert_eq!(keys(cx, "file.open"), None, "the default");
+
+        click_id(cx, "shortcut-file.open-add");
+        assert!(recording(cx, "file.open"));
+        press(cx, "secondary-alt-shift-k");
+        assert!(!recording(cx, "file.open"), "one key is recorded");
+        assert_eq!(keys(cx, "file.open").map(|keys| keys.len()), Some(2));
+        assert!(exists(cx, "shortcut-file.open-1"), "the new key shows");
+
+        click_id(cx, "shortcut-file.open-1-remove");
+        assert_eq!(keys(cx, "file.open"), None, "back to the default");
+        assert!(!exists(cx, "shortcut-file.open-1"));
+
+        click_id(cx, "shortcut-file.open-add");
+        press(cx, "secondary-alt-shift-k");
+        assert!(keys(cx, "file.open").is_some());
+        click_id(cx, "shortcut-file.open-reset");
+        assert_eq!(keys(cx, "file.open"), None, "reset");
+    }
+
+    #[gpui_kit::test]
+    fn escape_stops_recording_without_a_change(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_shortcuts(cx, tmp.path());
+        click_id(cx, "shortcut-file.open-add");
+        assert!(
+            exists(cx, "shortcut-file.open-adding"),
+            "shows it is recording"
+        );
+        press(cx, "escape");
+        assert!(!recording(cx, "file.open"));
+        assert!(!exists(cx, "shortcut-file.open-adding"));
+        assert_eq!(keys(cx, "file.open"), None);
+    }
+
+    fn feedback(cx: &mut VisualTestContext, id: &str) -> Option<Feedback> {
+        cx.update(|_, cx| ShortcutRecorder::feedback(id, cx))
+    }
+
+    /// Starts recording another key for `id`, scrolling its row into view.
+    fn record(cx: &mut VisualTestContext, id: &str) {
+        let add = format!("shortcut-{id}-add");
+        for _ in 0..200 {
+            let (button, page) = cx.update(|window, cx| {
+                window.render_frame(cx);
+                let size = window.viewport_size();
+                let page = point(size.width * 0.7, size.height * 0.5);
+                (window.find(gpui_kit::SharedString::from(add.clone())), page)
+            });
+            if button.visible() {
+                click_id(cx, &add);
+                assert!(recording(cx, id), "{id} records");
+                return;
+            }
+            // The page lies right of the list of pages.
+            cx.simulate_event(ScrollEvent {
+                position: page,
+                delta: ScrollDelta::Lines(point(0.0, -1.0)),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
+        panic!("{add} never scrolled into view");
+    }
+
+    #[gpui_kit::test]
+    fn a_key_that_types_is_refused_where_text_is_typed_and_recording_goes_on(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_shortcuts(cx, tmp.path());
+        record(cx, "file.open");
+        for key in ["k", "shift-k", "space", "backspace"] {
+            press(cx, key);
+            assert!(
+                matches!(
+                    feedback(cx, "file.open"),
+                    Some(Feedback::Blocked(BlockReason::NeedsModifier, _))
+                ),
+                "{key} needs a modifier"
+            );
+            assert!(recording(cx, "file.open"), "{key}: still recording");
+            assert_eq!(keys(cx, "file.open"), None, "{key} changes nothing");
+        }
+
+        press(cx, "secondary-alt-shift-k");
+        assert!(!recording(cx, "file.open"));
+        assert_eq!(feedback(cx, "file.open"), None, "the refusal is gone");
+        assert_eq!(keys(cx, "file.open").map(|keys| keys.len()), Some(2));
+    }
+
+    #[gpui_kit::test]
+    fn a_function_key_alone_is_taken_where_text_is_typed(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_shortcuts(cx, tmp.path());
+        record(cx, "file.open");
+        press(cx, "f6");
+        assert!(!recording(cx, "file.open"));
+        assert_eq!(feedback(cx, "file.open"), None);
+        assert_eq!(
+            keys(cx, "file.open").and_then(|keys| keys.last().cloned()),
+            Some("F6".to_owned())
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_plain_letter_is_taken_where_nothing_is_typed(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_shortcuts(cx, tmp.path());
+        record(cx, "follow.toggle_in_log");
+        press(cx, "j");
+        assert!(!recording(cx, "follow.toggle_in_log"));
+        assert_eq!(feedback(cx, "follow.toggle_in_log"), None);
+        assert_eq!(
+            keys(cx, "follow.toggle_in_log"),
+            Some(vec!["F".to_owned(), "J".to_owned()])
+        );
+    }
+
+    #[gpui_kit::test]
+    fn option_and_a_letter_is_taken_with_a_warning_on_a_mac(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_shortcuts(cx, tmp.path());
+        record(cx, "file.open");
+        press(cx, "alt-k");
+        assert!(!recording(cx, "file.open"));
+        assert_eq!(keys(cx, "file.open").map(|keys| keys.len()), Some(2));
+        let warned = matches!(
+            feedback(cx, "file.open"),
+            Some(Feedback::Warn(Warning::TypesCharacter, _))
+        );
+        // Only macOS types a character for Option and a letter.
+        assert_eq!(warned, ShortcutOs::current() == ShortcutOs::Mac);
+    }
+
+    #[gpui_kit::test]
+    fn a_key_another_shortcut_has_can_be_moved_here(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_shortcuts(cx, tmp.path());
+        click_id(cx, "shortcut-file.open-add");
+        press(cx, "secondary-n");
+        assert_eq!(
+            keys(cx, "file.open"),
+            None,
+            "a conflict changes nothing yet"
+        );
+        assert!(exists(cx, "shortcut-file.open-use-here"));
+
+        click_id(cx, "shortcut-file.open-use-here");
+        assert_eq!(keys(cx, "file.open").map(|keys| keys.len()), Some(2));
+        assert_eq!(
+            keys(cx, "window.new"),
+            Some(Vec::new()),
+            "taken from New Window"
+        );
+        assert!(!exists(cx, "shortcut-file.open-use-here"));
     }
 }

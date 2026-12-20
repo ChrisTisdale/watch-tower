@@ -281,3 +281,169 @@ impl EmptyStateView {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::actions::{About, OpenFile, OpenSettings};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Context, Entity, Render, TestAppContext, VisualTestContext};
+    use std::path::{Path, PathBuf};
+
+    /// What the empty state asked the window to do.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    enum Asked {
+        #[default]
+        Nothing,
+        Open(PathBuf),
+        Remove(PathBuf),
+        ClearAll,
+        /// A command, by its action's name.
+        Command(&'static str),
+    }
+
+    struct Host {
+        recent: Vec<RecentFile>,
+        asked: Asked,
+        focus: gpui_kit::FocusHandle,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|host, action: &OpenRecentFile, _, _| {
+                    host.asked = Asked::Open(action.path.clone());
+                }))
+                .on_action(cx.listener(|host, action: &RemoveRecentFile, _, _| {
+                    host.asked = Asked::Remove(action.path.clone());
+                }))
+                .on_action(cx.listener(|host, _: &ClearRecentFiles, _, _| host.asked = Asked::ClearAll))
+                .on_action(cx.listener(|host, action: &OpenFile, _, _| {
+                    host.asked = Asked::Command(action.name());
+                }))
+                .on_action(cx.listener(|host, action: &OpenSettings, _, _| {
+                    host.asked = Asked::Command(action.name());
+                }))
+                .on_action(cx.listener(|host, action: &About, _, _| {
+                    host.asked = Asked::Command(action.name());
+                }))
+                .child(EmptyStateView::render(&self.recent, window, cx))
+        }
+    }
+
+    /// Opens the empty state listing `recent`. Settings save under `dir`.
+    fn open<'a>(
+        cx: &'a mut TestAppContext,
+        dir: &Path,
+        recent: Vec<RecentFile>,
+    ) -> (Entity<Host>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(dir));
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            recent,
+            asked: Asked::Nothing,
+            focus: cx.focus_handle(),
+        });
+        host.update_in(cx, |host, window, cx| host.focus.focus(window, cx));
+        (host, cx)
+    }
+
+    fn recent_files() -> Vec<RecentFile> {
+        vec![
+            RecentFile {
+                path: PathBuf::from("/var/log/app.log"),
+                exists: true,
+            },
+            RecentFile {
+                path: PathBuf::from("/var/log/gone.log"),
+                exists: false,
+            },
+        ]
+    }
+
+    fn click(host: &Entity<Host>, cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Asked {
+        let id = id.into();
+        cx.update(|window, cx| window.click(id, cx));
+        cx.run_until_parked();
+        host.update(cx, |host, _| std::mem::take(&mut host.asked))
+    }
+
+    #[gpui_kit::test]
+    fn each_command_button_runs_its_command(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (host, cx) = open(cx, tmp.path(), Vec::new());
+        for (id, action) in [
+            ("empty-open-file", OpenFile.name()),
+            ("empty-settings", OpenSettings.name()),
+            ("empty-about", About.name()),
+        ] {
+            assert_eq!(click(&host, cx, id), Asked::Command(action), "{id}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn recent_rows_open_remove_and_clear_their_files(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (host, cx) = open(cx, tmp.path(), recent_files());
+        assert_eq!(
+            click(&host, cx, ("empty-recent", 0_usize)),
+            Asked::Open(PathBuf::from("/var/log/app.log"))
+        );
+        assert_eq!(
+            click(&host, cx, ("empty-recent", 1_usize)),
+            Asked::Open(PathBuf::from("/var/log/gone.log")),
+            "a missing file is still offered, to say it's gone"
+        );
+        assert_eq!(
+            click(&host, cx, ("empty-recent-remove", 1_usize)),
+            Asked::Remove(PathBuf::from("/var/log/gone.log"))
+        );
+        assert_eq!(click(&host, cx, "clear-recent"), Asked::ClearAll);
+    }
+
+    #[gpui_kit::test]
+    fn a_missing_recent_file_says_so_to_a_screen_reader(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_host, cx) = open(cx, tmp.path(), recent_files());
+        let labels = cx.update(|window, cx| {
+            window.render_frame(cx);
+            [0_usize, 1].map(|ix| {
+                window
+                    .find(("empty-recent", ix))
+                    .label()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+        });
+        let missing = translate!("empty-recent-missing");
+        assert!(!labels[0].contains(&missing), "{labels:?}");
+        assert!(labels[1].contains(&missing), "{labels:?}");
+        assert!(
+            labels.iter().all(|label| label.contains(".log")),
+            "{labels:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn without_recent_files_there_is_no_list(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_host, cx) = open(cx, tmp.path(), Vec::new());
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("clear-recent").is_none());
+            assert!(window.try_find(("empty-recent", 0_usize)).is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn every_empty_state_control_has_an_accessible_name(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_host, cx) = open(cx, tmp.path(), recent_files());
+        let checked = cx.update(crate::test_support::assert_controls_are_named);
+        assert!(checked >= 5, "checked {checked} controls");
+    }
+}

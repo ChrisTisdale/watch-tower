@@ -836,13 +836,12 @@ mod tests {
     use crate::state::Changed;
     use gpui_kit::{Entity, TestAppContext, size};
     use std::path::{Path, PathBuf};
-    use watch_tower_config::AppConfig;
     use watch_tower_config::{ConfirmClose, MatchOptions};
 
     fn start(state_dir: &Path, cx: &TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            cx.set_global(AppState::new(AppConfig::default()));
+            cx.set_global(crate::test_support::app_state(state_dir));
             SessionStore::init_in(state_dir.to_path_buf(), cx);
             init(cx);
             register_global_actions(cx);

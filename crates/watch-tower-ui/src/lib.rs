@@ -38,6 +38,8 @@ mod settings;
 mod startup;
 mod state;
 mod style;
+#[cfg(test)]
+mod test_support;
 mod theme;
 #[cfg(test)]
 mod translation_keys;

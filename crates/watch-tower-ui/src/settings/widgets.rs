@@ -142,6 +142,7 @@ pub(super) fn switch_row(
         def.description(),
         Switch::new(id)
             .checked(checked)
+            .accessibility_label(def.title())
             .on_click(move |checked, _, cx| toggle(*checked, cx)),
     )
 }
@@ -298,7 +299,6 @@ mod tests {
     use super::*;
     use gpui_kit::{Bounds, Context, Modifiers, Pixels, Render, TestAppContext, VisualTestContext, point, px};
     use std::time::Duration;
-    use watch_tower_config::AppConfig;
 
     const LONG_DESCRIPTION: &str = "A description long enough that it can't fit on one line of a \
         card, so it has to wrap onto several lines to be read at all.";
@@ -315,10 +315,10 @@ mod tests {
         }
     }
 
-    fn open_row(cx: &TestAppContext) -> VisualTestContext {
+    fn open_row(cx: &TestAppContext, dir: &std::path::Path) -> VisualTestContext {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
-            cx.set_global(AppState::new(AppConfig::default()));
+            cx.set_global(crate::test_support::app_state(dir));
             cx.set_reduce_motion(true);
         });
         let opening = cx.update(|cx| {
@@ -368,7 +368,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn hovering_the_info_button_shows_the_description_wrapped(cx: &TestAppContext) {
-        let mut cx = open_row(cx);
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let mut cx = open_row(cx, tmp.path());
         let card = hover_info(&mut cx).expect("hovering the info button shows a card");
         assert!(
             card.size.width <= DETAILS_WIDTH + px(40.0),

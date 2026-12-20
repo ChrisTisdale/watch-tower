@@ -24,6 +24,7 @@ use crate::press_focus::focus_on_press;
 use crate::session::file_session_panel::FileSessionPanel;
 use crate::style::{TAB_BAR_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_INSET};
 use crate::window_frame::{CornerButtons, window_drag_region};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{
     AnyDrag, BasePanelView, DockAreaRenderer, DockContext, DockPlacement, DockSkin, DragPanel, DropIndicator, NodeId,
@@ -231,6 +232,9 @@ impl Render for TabFinder {
                 let ix = entry.ix;
                 h_flex()
                     .id(("tab-finder-row", ix))
+                    .role(gpui_kit::Role::ListBoxOption)
+                    .aria_label(entry.label.clone())
+                    .aria_selected(entry.active)
                     .w_full()
                     .px_2()
                     .py_1()
@@ -255,6 +259,7 @@ impl Render for TabFinder {
                         row.child(gpui_kit::component::Icon::new(IconName::Check).xsmall())
                     })
                     .on_click(cx.listener(move |finder, _, window, cx| finder.select(ix, window, cx)))
+                    .test_support()
                     .into_any_element()
             })
             .collect();
@@ -500,6 +505,7 @@ impl SessionTabs {
                         move |item: &AnyDrag, window, cx| group.drop_item(item.clone(), None, window, cx)
                     })
             })
+            .test_support()
             .into_any_element()
     }
 

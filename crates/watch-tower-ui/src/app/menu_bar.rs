@@ -153,18 +153,25 @@ mod tests {
     use gpui_kit::{
         FocusHandle, Menu, MenuItem, Modifiers, TestAppContext, VisualContext as _, VisualTestContext, point,
     };
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     struct TestView {
         bar: Entity<MenuBar>,
         log: FocusHandle,
         other: FocusHandle,
+        /// How many times About was chosen.
+        abouts: Rc<Cell<usize>>,
     }
 
     impl Render for TestView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
-                .on_action(|_: &About, _, _| {})
+                .on_action({
+                    let abouts = Rc::clone(&self.abouts);
+                    move |_: &About, _, _| abouts.set(abouts.get() + 1)
+                })
                 .child(self.bar.clone())
                 .child(
                     div()
@@ -207,6 +214,7 @@ mod tests {
             bar: MenuBar::new(window.window_handle(), cx),
             log: cx.focus_handle(),
             other: cx.focus_handle(),
+            abouts: Rc::default(),
         });
         let (log, other) = view.read_with(cx, |view, _| (view.log.clone(), view.other.clone()));
         let copy = gpui_kit::Action::name(&CopySelection);
@@ -267,5 +275,57 @@ mod tests {
                 assert_eq!(marked, [window]);
             }
         });
+    }
+
+    #[gpui_kit::test]
+    fn every_menu_names_its_items_and_choosing_one_runs_it(cx: &mut TestAppContext) {
+        use gpui_kit::Role;
+        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            menus::rebuild(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| TestView {
+            bar: MenuBar::new(window.window_handle(), cx),
+            log: cx.focus_handle(),
+            other: cx.focus_handle(),
+            abouts: Rc::default(),
+        });
+        let log = view.read_with(cx, |view, _| view.log.clone());
+        focus(&log, cx);
+        let titles = cx.update(|window, cx| {
+            crate::test_support::assert_controls_are_named(window, cx);
+            window.find_all("menu")
+        });
+        assert!(titles.len() >= 5, "the menus: {titles:?}");
+        let about = watch_tower_localization::translate!("about-title");
+        let open_menu = |cx: &mut VisualTestContext, title: &gpui_kit::test::ElementSnapshot| {
+            cx.simulate_click(title.bounds().center(), Modifiers::default());
+            cx.run_until_parked();
+        };
+        let mut about_menu = None;
+        for title in &titles {
+            open_menu(cx, title);
+            let items = cx.update(|window, cx| {
+                crate::test_support::assert_controls_are_named(window, cx);
+                window.find_all_by_role(Role::MenuItem).len()
+            });
+            assert!(items > 0, "{:?} opens and lists its items", title.label());
+            if cx.update(|window, _| window.try_find_by_label(&about).is_some()) {
+                about_menu.get_or_insert(title);
+            }
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+
+        open_menu(cx, about_menu.expect("a menu has About"));
+        let item = cx.update(|window, _| window.find_by_label(&about));
+        cx.simulate_click(item.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.abouts.get()), 1);
+        assert!(
+            cx.update(|window, _| window.try_find_by_label(&about).is_none()),
+            "choosing closes the menu"
+        );
     }
 }

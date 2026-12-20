@@ -39,8 +39,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::{
     App, Context, Div, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Render, ScrollEvent, ScrollStrategy, Stateful, Styled as _, Task, UniformList,
-    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
+    ParentElement as _, Pixels, Render, ScrollEvent, ScrollStrategy, Stateful, Styled as _, Task, TestSupportExt as _,
+    UniformList, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 use std::cell::Cell;
 use std::ops::Range;
@@ -75,7 +75,9 @@ impl SearchResultsView {
             h_scroll: HorizontalScroll::default(),
             focus_handle: cx.focus_handle(),
             selection: RowSelection::default(),
-            follow: Follow::On,
+            // Tailing the results is its own choice, so it starts off even
+            // when live search is on.
+            follow: Follow::Off,
             scrollbar_moved: Rc::default(),
             stale: false,
             copy_task: None,
@@ -390,18 +392,20 @@ impl SearchResultsView {
                             search,
                             current_search: current.then_some(0),
                         };
-                        render_row(spec, &row_cx).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                window.focus(&this.focus_handle, cx);
-                                this.handle_row_click(
-                                    ix,
-                                    ev.modifiers.shift,
-                                    ev.modifiers.platform || ev.modifiers.control,
-                                    cx,
-                                );
-                            }),
-                        )
+                        render_row(spec, &row_cx)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    window.focus(&this.focus_handle, cx);
+                                    this.handle_row_click(
+                                        ix,
+                                        ev.modifiers.shift,
+                                        ev.modifiers.platform || ev.modifiers.control,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .test_support()
                     })
                     .collect::<Vec<_>>();
                 if !is_measure_pass(&measured_range, count) {
@@ -571,10 +575,13 @@ mod tests {
         };
         let view = cx.new(|cx| SearchResultsView::new(WeakEntity::new_invalid(), cx));
         view.update(cx, |view, cx| {
+            assert!(!view.is_following(), "off until asked for");
+            assert!(!view.append_matches(vec![found(0)], cx));
+            view.set_following(true, cx);
             assert!(view.append_matches(vec![found(0)], cx));
             view.step(true, cx);
             assert!(!view.append_matches(vec![found(1)], cx));
-            assert_eq!(view.len(), 2);
+            assert_eq!(view.len(), 3);
             view.set_following(true, cx);
             assert_eq!(view.current(), None);
             assert!(view.append_matches(vec![found(2)], cx));

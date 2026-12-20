@@ -313,7 +313,6 @@ impl SettingsView {
 mod tests {
     use super::*;
     use gpui_kit::{Context, IntoElement, KeyUpEvent, Keystroke, Render, TestAppContext};
-    use watch_tower_config::AppConfig;
 
     struct TestView;
 
@@ -327,8 +326,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_timestamp_codes_link_opens_with_the_keyboard(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
         cx.update(gpui_kit::init);
-        cx.update(|cx| cx.set_global(AppState::new(AppConfig::default())));
+        cx.update(|cx| cx.set_global(crate::test_support::app_state(tmp.path())));
         let (_, cx) = cx.add_window_view(|_, _| TestView);
         cx.update(|window, cx| window.draw(cx).clear(cx));
 

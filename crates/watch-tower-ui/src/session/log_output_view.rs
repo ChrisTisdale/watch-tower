@@ -40,7 +40,8 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_f
 use gpui_kit::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, ScrollStrategy, Size,
-    Styled as _, Task, UniformList, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    Styled as _, Task, TestSupportExt as _, UniformList, UniformListScrollHandle, Window, div, prelude::*, px,
+    uniform_list,
 };
 use std::cell::Cell;
 use std::ops::Range;
@@ -714,18 +715,20 @@ impl LogOutputView {
                             search,
                             current_search: None,
                         };
-                        render_row(spec, &row_cx).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                window.focus(&this.focus_handle, cx);
-                                this.handle_row_click(
-                                    ix,
-                                    ev.modifiers.shift,
-                                    ev.modifiers.platform || ev.modifiers.control,
-                                    cx,
-                                );
-                            }),
-                        )
+                        render_row(spec, &row_cx)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    window.focus(&this.focus_handle, cx);
+                                    this.handle_row_click(
+                                        ix,
+                                        ev.modifiers.shift,
+                                        ev.modifiers.platform || ev.modifiers.control,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .test_support()
                     })
                     .collect::<Vec<_>>();
                 if is_measure_pass(&measured_range, line_count) {
