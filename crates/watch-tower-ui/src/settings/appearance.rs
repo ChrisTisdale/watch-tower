@@ -111,7 +111,6 @@ impl SettingsView {
             options.insert(0, ThemeSource::Desktop);
         }
         choice_row(
-            cx,
             "theme-source",
             THEME_SOURCE.title(),
             THEME_SOURCE.description(),
@@ -157,7 +156,6 @@ impl SettingsView {
             );
 
         setting_row(
-            cx,
             title.clone(),
             description,
             MenuButton::new(
@@ -201,7 +199,6 @@ impl SettingsView {
                 options.sort_unstable();
             }
             render_log_view_choice(
-                cx,
                 "tab-width",
                 &TAB_WIDTH,
                 TabWidth(current),
@@ -214,7 +211,6 @@ impl SettingsView {
     fn show_whitespace_item() -> SettingItem {
         SettingItem::render(|_, _, cx| {
             switch_row(
-                cx,
                 "switch-show-whitespace",
                 &SHOW_WHITESPACE,
                 AppState::log_view(cx).show_whitespace,
@@ -270,7 +266,6 @@ impl SettingsView {
             .item(
                 SettingItem::render(|_, _, cx| {
                     render_log_view_choice(
-                        cx,
                         "content-font-size",
                         &CONTENT_FONT_SIZE,
                         FontSize(AppState::log_view(cx).clamped_font_size()),
@@ -288,7 +283,6 @@ impl SettingsView {
             .item(
                 SettingItem::render(|_, _, cx| {
                     render_log_view_choice(
-                        cx,
                         "row-density",
                         &ROW_DENSITY,
                         AppState::log_view(cx).row_density,
@@ -302,7 +296,6 @@ impl SettingsView {
             .item(
                 SettingItem::render(|_, _, cx| {
                     render_log_view_choice(
-                        cx,
                         "ansi-mode",
                         &ANSI,
                         AppState::log_view(cx).ansi,
@@ -359,7 +352,6 @@ impl SettingsView {
         };
         let input = holder.read(cx).input.clone();
         setting_row(
-            cx,
             translate!("settings-content-font"),
             description,
             div()

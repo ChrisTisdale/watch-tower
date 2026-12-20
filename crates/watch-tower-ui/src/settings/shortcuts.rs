@@ -426,7 +426,6 @@ impl ShortcutsEditor {
 
 fn render_shortcut_display_item(cx: &App) -> AnyElement {
     choice_row(
-        cx,
         "shortcut-display",
         SHORTCUT_DISPLAY.title(),
         SHORTCUT_DISPLAY.description(),

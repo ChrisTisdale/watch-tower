@@ -69,7 +69,6 @@ impl SettingsView {
             .item(
                 SettingItem::render(|_, _, cx| {
                     Self::render_logging_choice(
-                        cx,
                         "logging-level",
                         &LOG_LEVEL,
                         AppState::config(cx).logging.level,
@@ -91,7 +90,6 @@ impl SettingsView {
             .item(
                 SettingItem::render(|_, _, cx| {
                     Self::render_logging_choice(
-                        cx,
                         "logging-rotation",
                         &LOG_ROTATION,
                         AppState::config(cx).logging.rotation,
@@ -112,7 +110,6 @@ impl SettingsView {
                         options.sort_unstable();
                     }
                     Self::render_logging_choice(
-                        cx,
                         "logging-retention",
                         &LOG_RETENTION,
                         current,
@@ -133,7 +130,6 @@ impl SettingsView {
             .item(
                 SettingItem::render(|_, _, cx| {
                     Self::render_logging_choice(
-                        cx,
                         "logging-format",
                         &LOG_FORMAT,
                         AppState::config(cx).logging.format,
@@ -208,11 +204,10 @@ impl SettingsView {
                         }),
                 )
             });
-        setting_row(cx, LOG_SPANS.title(), LOG_SPANS.description(), checkboxes)
+        setting_row(LOG_SPANS.title(), LOG_SPANS.description(), checkboxes)
     }
 
     fn render_logging_choice<T>(
-        cx: &App,
         id: &'static str,
         def: &SettingDef,
         current: T,
@@ -223,7 +218,6 @@ impl SettingsView {
         T: Choice,
     {
         choice_row(
-            cx,
             id,
             def.title(),
             def.description(),
@@ -274,7 +268,6 @@ impl SettingsView {
         let invalid = input.read(cx).value().parse::<TimestampFormat>().is_err();
         let danger = cx.theme().danger;
         setting_row(
-            cx,
             TIMESTAMP_FORMAT.title(),
             TIMESTAMP_FORMAT.description(),
             v_flex()
@@ -339,7 +332,9 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| TestView);
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
+        // The info button, the field, then the link.
         cx.update(|window, cx| {
+            window.focus_next(cx);
             window.focus_next(cx);
             window.focus_next(cx);
         });

@@ -27,6 +27,7 @@ use tracing::info;
 use watch_tower_localization::translate;
 
 const ICON_SIZE: f32 = 96.0;
+const COPYRIGHT_YEAR: &str = "2026";
 const DIALOG_WIDTH: f32 = 360.0;
 const BUG_REPORT_URL: &str = concat!(
     env!("CARGO_PKG_REPOSITORY"),
@@ -62,6 +63,10 @@ fn content(cx: &App) -> impl IntoElement {
                 .text_color(muted)
                 .child(translate!("about-version", { "version" => env!("CARGO_PKG_VERSION") })),
         )
+        .child(div().text_xs().text_color(muted).child(translate!(
+            "about-copyright",
+            { "year" => COPYRIGHT_YEAR, "author" => env!("CARGO_PKG_AUTHORS") }
+        )))
         .child(
             div()
                 .pt_2()

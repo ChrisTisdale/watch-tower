@@ -55,7 +55,6 @@ impl SettingsView {
 
     fn render_follow_tail_item(cx: &App) -> AnyElement {
         switch_row(
-            cx,
             "switch-follow-tail",
             &FOLLOW_TAIL,
             AppState::log_view(cx).follow_tail,
@@ -73,7 +72,6 @@ impl SettingsView {
 
     fn render_live_search_item(cx: &App) -> AnyElement {
         switch_row(
-            cx,
             "switch-live-search",
             &LIVE_SEARCH,
             AppState::search(cx).live,
@@ -86,7 +84,6 @@ impl SettingsView {
 
     fn render_regex_search_item(cx: &App) -> AnyElement {
         switch_row(
-            cx,
             "switch-regex-search",
             &REGEX_DEFAULT,
             AppState::search(cx).regex,
