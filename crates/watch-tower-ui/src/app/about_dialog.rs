@@ -36,11 +36,7 @@ const BUG_REPORT_URL: &str = concat!(
 
 pub fn open(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, _, cx| {
-        dialog
-            .title(translate!("about-title"))
-            .w(px(DIALOG_WIDTH))
-            .centered()
-            .child(content(cx))
+        dialog.w(px(DIALOG_WIDTH)).centered().child(content(cx))
     });
 }
 
@@ -54,6 +50,14 @@ fn content(cx: &App) -> impl IntoElement {
         .items_center()
         .gap_1()
         .pb_2()
+        // Drawn here, not as the dialog's title, which can't be centered.
+        .child(
+            div()
+                .mb_2()
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(translate!("about-title")),
+        )
         .child(img(icon).size(px(ICON_SIZE)).mb_2())
         .child(
             div()
@@ -156,11 +160,7 @@ mod tests {
     fn about_opens_with_named_buttons_and_closes(cx: &mut TestAppContext) {
         let cx = open_about(cx);
         assert!(is_open(cx));
-        assert_eq!(
-            dialogs(cx),
-            vec![Some(translate!("about-title"))],
-            "the dialog is named"
-        );
+        assert_eq!(dialogs(cx).len(), 1);
         assert!(cx.update(crate::test_support::assert_controls_are_named) >= 3);
         for label in [translate!("about-report-bug"), translate!("about-license")] {
             let button = cx.update(|window, _| window.find_by_label(&label));
