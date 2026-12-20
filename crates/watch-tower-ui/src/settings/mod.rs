@@ -271,6 +271,7 @@ impl SettingsView {
             let search_focus = gpui_kit::Focusable::focus_handle(view.read(cx).search.read(cx), cx);
             // Focus the search field, so no other control shows a focus ring on open.
             window.defer(cx, move |window, cx| window.focus(&search_focus, cx));
+            crate::window_frame::close_when_asked(window, cx, |_, _| true);
             cx.new(|_| SettingsWindow { view })
         });
         cx.set_global(SettingsWindowOpening);

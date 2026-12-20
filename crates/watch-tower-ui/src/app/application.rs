@@ -302,7 +302,7 @@ impl WatchTower {
         Self::notify_config_problem(window, cx);
         main_windows::add(window.window_handle(), key, cx.weak_entity(), cx);
         let view = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
+        crate::window_frame::close_when_asked(window, cx, move |window, cx| {
             view.update(cx, |this, cx| this.may_close(window, cx))
                 .unwrap_or(true)
         });

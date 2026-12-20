@@ -122,6 +122,20 @@ impl CornerButtons {
     }
 }
 
+/// Closes `window` when the system asks to, such as from its close button, if
+/// `may_close` agrees.
+pub fn close_when_asked(window: &Window, cx: &App, may_close: impl Fn(&mut Window, &mut App) -> bool + 'static) {
+    window.on_window_should_close(cx, move |window, cx| {
+        if may_close(window, cx) {
+            window.remove_window();
+        }
+        // The window is removed here instead of letting the system close it:
+        // a window the system closes reports losing focus once GPUI has
+        // already removed it, and GPUI logs that as an error.
+        false
+    });
+}
+
 /// Whether the application draws the title bar of `window`, because the
 /// desktop left it to the application.
 #[must_use]
