@@ -445,6 +445,9 @@ mod window_tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(state_dir));
+            AppState::update(cx, crate::state::Changed::THEME, |config| {
+                config.appearance.theme.mode = watch_tower_config::ThemeSource::System;
+            });
             SessionStore::init_in(state_dir.to_path_buf(), cx);
             crate::theme::load_bundled_themes(cx);
             ShortcutRecorder::init(cx);
@@ -635,8 +638,9 @@ mod window_tests {
             switches += switches_change_their_setting_and_back(cx, page);
             menus += choices_change_their_setting_and_back(cx, page);
         }
+        let min_switches = if cfg!(target_os = "macos") { 10 } else { 9 };
         assert!(
-            switches >= 10 && menus >= 13,
+            switches >= min_switches && menus >= 14,
             "tried {switches} switches and {menus} menus"
         );
     }
@@ -851,6 +855,8 @@ mod window_tests {
     /// Starts recording another key for `id`, scrolling its row into view.
     fn record(cx: &mut VisualTestContext, id: &str) {
         let add = format!("shortcut-{id}-add");
+        let mut first_shown: Option<Bounds<Pixels>> = None;
+        let mut last_top = None;
         for _ in 0..200 {
             let (button, page) = cx.update(|window, cx| {
                 window.render_frame(cx);
@@ -858,11 +864,17 @@ mod window_tests {
                 let page = point(size.width * 0.7, size.height * 0.5);
                 (window.find(gpui_kit::SharedString::from(add.clone())), page)
             });
+            let bounds = button.bounds();
             if button.visible() {
-                click_id(cx, &add);
-                assert!(recording(cx, id), "{id} records");
-                return;
+                let first = *first_shown.get_or_insert(bounds);
+                let risen = first.top() - bounds.top() >= bounds.size.height;
+                if risen || last_top == Some(bounds.top()) {
+                    click_id(cx, &add);
+                    assert!(recording(cx, id), "{id} records");
+                    return;
+                }
             }
+            last_top = Some(bounds.top());
             cx.simulate_event(ScrollEvent {
                 position: page,
                 delta: ScrollDelta::Lines(point(0.0, -1.0)),

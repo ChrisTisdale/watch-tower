@@ -149,6 +149,7 @@ pub(super) fn switch_row(
 
 pub(super) fn dropdown(
     id: &'static str,
+    title: &str,
     current: Option<String>,
     options: Vec<(Option<String>, String)>,
     select: fn(Option<String>, &mut Window, &mut App),
@@ -163,6 +164,7 @@ pub(super) fn dropdown(
     MenuButton::new(
         Button::new(id)
             .w(CONTROL_WIDTH)
+            .accessibility_label(format!("{title}: {current_label}"))
             .label(current_label)
             .dropdown_caret(true)
             .outline(),
