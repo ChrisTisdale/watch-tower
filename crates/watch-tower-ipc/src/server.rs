@@ -316,15 +316,14 @@ impl PendingRequest {
     /// choosing the window, and open its files in that turn if the window
     /// exists.
     #[must_use]
-    pub fn start(self) -> Start {
-        let Self {
-            paths,
-            new_window,
-            wait_until_closed,
-            activation_token,
-            shared,
-            ticket,
-        } = self;
+    pub fn start(mut self) -> Start {
+        let ticket = self.ticket.take();
+        let paths = std::mem::take(&mut self.paths);
+        let activation_token = self.activation_token.take();
+        let new_window = self.new_window;
+        let wait_until_closed = self.wait_until_closed;
+        let shared = Arc::clone(&self.shared);
+        drop(self);
         let mut state = shared.lock();
         let shutting_down = state.shutting_down;
         if let Some(id) = ticket {
@@ -362,6 +361,24 @@ impl PendingRequest {
             ticket,
             answered: false,
         })
+    }
+}
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        let Some(id) = self.ticket else {
+            return;
+        };
+        self.shared.change(|state| {
+            state.busy.remove(&id);
+            match state.tickets.get_mut(&id) {
+                Some(ticket) if ticket.phase == Phase::Pending => {
+                    ticket.phase = Phase::Answered(Status::ShuttingDown, SHUTTING_DOWN.to_owned());
+                }
+                Some(_) => drop(state.tickets.remove(&id)),
+                None => {}
+            }
+        });
     }
 }
 
@@ -742,6 +759,10 @@ fn carry_out(shared: &Arc<Shared>, valid: Valid) -> (Option<Status>, String, Opt
         let now = Instant::now();
         let phase = state.tickets.get(&id).map(|ticket| ticket.phase.clone());
         let next = match phase {
+            Some(Phase::Pending) if state.shutting_down => {
+                state.tickets.remove(&id);
+                return (Some(Status::ShuttingDown), SHUTTING_DOWN.to_owned(), None);
+            }
             Some(Phase::Pending) if now >= start_by => {
                 if let Some(ticket) = state.tickets.get_mut(&id) {
                     ticket.phase = Phase::Cancelled;
@@ -947,6 +968,74 @@ mod tests {
             ),
             "never OPENED once shutting down"
         );
+    }
+
+    #[test]
+    fn a_pending_request_is_answered_once_the_server_shuts_down() {
+        let shared = shared();
+        let connection = {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || {
+                carry_out(
+                    &shared,
+                    Valid {
+                        paths: Vec::new(),
+                        new_window: true,
+                        wait_until_closed: false,
+                        activation_token: None,
+                    },
+                )
+            })
+        };
+        while !shared
+            .lock()
+            .tickets
+            .values()
+            .any(|ticket| ticket.phase == Phase::Pending)
+        {
+            thread::yield_now();
+        }
+        let started = Instant::now();
+        shared.change(|state| state.shutting_down = true);
+        let (status, _, waiting) = connection.join().expect("connection thread");
+        assert_eq!(status, Some(Status::ShuttingDown));
+        assert_eq!(waiting, None);
+        assert!(
+            started.elapsed() < limits::START,
+            "answered without waiting to start"
+        );
+        assert!(shared.lock().tickets.is_empty());
+    }
+
+    #[test]
+    fn dropping_a_pending_request_answers_it() {
+        let shared = shared();
+        let request = pending(&shared, false);
+        let id = request.ticket.expect("ticket");
+        drop(request);
+        assert!(matches!(
+            phase(&shared, id),
+            Some(Phase::Answered(Status::ShuttingDown, _))
+        ));
+    }
+
+    #[test]
+    fn dropping_a_cancelled_request_ends_the_busy_state() {
+        let shared = shared();
+        let request = pending(&shared, false);
+        let id = request.ticket.expect("ticket");
+        shared.change(|state| {
+            if let Some(ticket) = state.tickets.get_mut(&id) {
+                ticket.phase = Phase::Cancelled;
+            }
+            state.busy.insert(id);
+        });
+        drop(request);
+        let state = shared.lock();
+        let tickets = state.tickets.len();
+        let busy = state.busy.len();
+        drop(state);
+        assert_eq!((tickets, busy), (0, 0));
     }
 
     #[test]

@@ -25,19 +25,22 @@
 //!
 //! GPUI takes such a token only for the first window of its own process, so
 //! this makes the request itself, on GPUI's connection: a second view of it,
-//! with a queue of its own, that lives only for the call.
+//! with a queue of its own. `wl_registry` can't be destroyed, so the view,
+//! its registry and the bound `xdg_activation_v1` are made once and kept for
+//! the life of the process.
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use std::io;
+use std::sync::{Mutex, PoisonError};
 use tracing::debug;
 use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::{self, XdgActivationV1};
 
-/// The state of the short-lived queue. It handles no events.
+/// The state of the queue. It handles no events.
 #[derive(Debug)]
 struct Activation;
 
@@ -86,28 +89,82 @@ pub fn activate_with_token(window: &(impl HasWindowHandle + HasDisplayHandle), t
 
     #[expect(
         unsafe_code,
-        reason = "GPUI's Wayland display and surface are only reachable as raw pointers"
+        reason = "GPUI's Wayland surface is only reachable as a raw pointer"
     )]
-    // SAFETY: both pointers come from handles borrowed from `window` for the
-    // whole call, so the display and surface stay alive while they are used.
-    // The backend borrows the display without owning it, and everything made
-    // on it, the backend included, is dropped before this returns. The
-    // surface's interface is checked against `WlSurface`.
-    let (connection, surface) = unsafe {
-        let backend = Backend::from_foreign_display(display.display.as_ptr().cast());
+    // SAFETY: the pointer comes from a handle borrowed from `window` for the
+    // whole call, so the surface stays alive while it is used. Its interface
+    // is checked against `WlSurface`.
+    let surface = unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast()) }
+        .map_err(io::Error::other)?;
+
+    let address = display.display.as_ptr().addr();
+    let mut bound = BOUND.lock().unwrap_or_else(PoisonError::into_inner);
+    if bound.is_none() {
+        *bound = Some(Bound::new(display.display.as_ptr(), address)?);
+    }
+    let sent = match bound.as_mut() {
+        Some(bound) if bound.display == address => bound.activate(surface, token),
+        Some(_) => {
+            debug!("The window is on another Wayland display than the first one");
+            Ok(false)
+        }
+        None => Ok(false),
+    };
+    drop(bound);
+    sent
+}
+
+/// The view of GPUI's display, made on the first activation. GPUI has one
+/// display for the life of the process.
+static BOUND: Mutex<Option<Bound>> = Mutex::new(None);
+
+/// A view of GPUI's display with a queue of its own, and what was bound on it.
+struct Bound {
+    /// The address of the display it views.
+    display: usize,
+    connection: Connection,
+    queue: EventQueue<Activation>,
+    /// `None` when the compositor has no `xdg_activation_v1`.
+    activation: Option<XdgActivationV1>,
+}
+
+impl Bound {
+    fn new(display: *mut std::ffi::c_void, address: usize) -> io::Result<Self> {
+        #[expect(
+            unsafe_code,
+            reason = "GPUI's Wayland display is only reachable as a raw pointer"
+        )]
+        // SAFETY: the display is GPUI's, which keeps it open for the life of
+        // the process; this view is kept in a static that is never dropped,
+        // so it is never used after the display is closed. The backend
+        // borrows the display without owning it.
+        let backend = unsafe { Backend::from_foreign_display(display.cast()) };
         let connection = Connection::from_backend(backend);
-        let id =
-            ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast()).map_err(io::Error::other)?;
-        (connection, id)
-    };
-    let surface = WlSurface::from_id(&connection, surface).map_err(io::Error::other)?;
-    let (globals, queue) = registry_queue_init::<Activation>(&connection).map_err(io::Error::other)?;
-    let Ok(activation) = globals.bind::<XdgActivationV1, _, _>(&queue.handle(), 1..=1, ()) else {
-        debug!("The compositor has no xdg_activation_v1");
-        return Ok(false);
-    };
-    activation.activate(token.to_owned(), &surface);
-    activation.destroy();
-    connection.flush().map_err(io::Error::other)?;
-    Ok(true)
+        let (globals, queue) = registry_queue_init::<Activation>(&connection).map_err(io::Error::other)?;
+        let activation = globals
+            .bind::<XdgActivationV1, _, _>(&queue.handle(), 1..=1, ())
+            .ok();
+        if activation.is_none() {
+            debug!("The compositor has no xdg_activation_v1");
+        }
+        Ok(Self {
+            display: address,
+            connection,
+            queue,
+            activation,
+        })
+    }
+
+    fn activate(&mut self, surface: ObjectId, token: &str) -> io::Result<bool> {
+        self.queue
+            .dispatch_pending(&mut Activation)
+            .map_err(io::Error::other)?;
+        let Some(activation) = &self.activation else {
+            return Ok(false);
+        };
+        let surface = WlSurface::from_id(&self.connection, surface).map_err(io::Error::other)?;
+        activation.activate(token.to_owned(), &surface);
+        self.connection.flush().map_err(io::Error::other)?;
+        Ok(true)
+    }
 }

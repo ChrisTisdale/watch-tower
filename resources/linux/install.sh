@@ -30,9 +30,9 @@ install -d "$data/applications" \
 # Quote the path for the Exec key: inside quotes, \ " ` and $ take a
 # backslash, and the key's own escaping doubles every backslash.
 # Desktops may track the process they start, so it must be the one with the
-# window: --wait keeps it from handing over to a detached one.
+# window: --role desktop makes it the running Watch Tower if there is none.
 quoted=$(printf '%s' "$exe" | sed 's/[\\"`$]/\\&/g; s/\\/\\\\/g')
-EXEC_LINE="Exec=\"$quoted\" --wait %F" awk '/^Exec=/ { print ENVIRON["EXEC_LINE"]; next } { print }' \
+EXEC_LINE="Exec=\"$quoted\" --role desktop %F" awk '/^Exec=/ { print ENVIRON["EXEC_LINE"]; next } { print }' \
     "$here/$app_id.desktop" > "$data/applications/$app_id.desktop"
 install -m 644 "$icons/watch-tower.svg" "$data/icons/hicolor/scalable/apps/$app_id.svg"
 install -m 644 "$icons/watch-tower.png" "$data/icons/hicolor/256x256/apps/$app_id.png"

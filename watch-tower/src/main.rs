@@ -164,8 +164,20 @@ fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: bool) {
                 std::process::exit(1);
             }
         }
+        Err(OpenHere::CantStartServer(err)) if wait_until_closed => {
+            open_standalone(
+                request.paths,
+                false,
+                Some(format!("couldn't start Watch Tower: {err}")),
+            );
+        }
         Err(OpenHere::CantStartServer(err)) => {
             debug!(error = %err, "Couldn't start a server; becoming it");
+            if detach {
+                eprintln!(
+                    "Warning: couldn't start Watch Tower in the background ({err}); it runs in this terminal until it quits"
+                );
+            }
             match server::bind(&scope) {
                 Ok(Bind::Bound(endpoint)) => run_server(*endpoint, Some((request.paths, new_window))),
                 _ => open_standalone(
