@@ -23,7 +23,7 @@ use gpui_kit::{
     App, FontWeight, Image, ImageFormat, IntoElement, ParentElement as _, Styled as _, Window, div, img, px,
 };
 use std::sync::Arc;
-use tracing::info;
+use tracing::debug;
 use watch_tower_localization::translate;
 
 const ICON_SIZE: f32 = 96.0;
@@ -92,7 +92,7 @@ fn content(cx: &App) -> impl IntoElement {
                         .outline()
                         .label(translate!("about-report-bug"))
                         .on_click(|_, _, cx| {
-                            info!(url = BUG_REPORT_URL, "Opening the bug report form");
+                            debug!(url = BUG_REPORT_URL, "Opening the bug report form");
                             cx.open_url(BUG_REPORT_URL);
                         }),
                 )

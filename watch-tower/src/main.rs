@@ -33,42 +33,108 @@
 use std::path::PathBuf;
 use tracing::{debug, error, info, trace, warn};
 use watch_tower_cli::{self as cli, CliError, Command, Role};
-use watch_tower_config::AppConfig;
-use watch_tower_ipc::client::{self, OpenFiles, OpenHere, Opened};
+use watch_tower_config::error_field;
+use watch_tower_config::{AppConfig, LoggingError};
+use watch_tower_ipc::client::{self, OpenFiles, OpenHere};
 use watch_tower_ipc::scope::{self, Scope};
 use watch_tower_ipc::server::{self, Bind, Endpoint};
 use watch_tower_platform::{ipc, launch};
 use watch_tower_ui::Mode;
 
-/// Loads the configuration, sets up logging and runs the application until it
-/// quits. `warning` is what made this process open a window of its own.
-fn open_window(mode: Mode, warning: Option<String>) {
-    info!("Loading application configuration for open command");
+/// Logs a panic, with its thread, place and backtrace, before the default
+/// hook prints it to stderr, which a desktop launch doesn't have.
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("a value that isn't text");
+        error!(
+            thread = std::thread::current().name().unwrap_or("unnamed"),
+            location = info.location().map(tracing::field::display),
+            payload,
+            backtrace = %std::backtrace::Backtrace::force_capture(),
+            "Panicked"
+        );
+        previous(info);
+    }));
+}
+
+/// The name of `role` in the log.
+const fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Client | Role::WaitingClient => "client",
+        Role::Desktop => "desktop",
+        Role::Server => "server",
+        Role::Standalone => "standalone",
+    }
+}
+
+/// Loads the configuration and runs the application until it quits.
+fn open_window(mode: Mode) {
+    let role = match mode {
+        Mode::Server(..) => "server",
+        Mode::Standalone(_) => "standalone",
+    };
+    watch_tower_config::set_process_role(role);
     let config = AppConfig::load_config_or_default();
-    if let Err(err) = config.setup_logging() {
-        // No logger may exist to record this, so report it on stderr.
-        eprintln!(
-            "Warning: diagnostic logging is unavailable: {}",
-            snafu::Report::from_error(err)
+    match config.setup_logging() {
+        Ok(()) => {}
+        Err(
+            err @ (LoggingError::SetGlobalDefault { .. }
+            | LoggingError::SetLogger { .. }
+            | LoggingError::AlreadyInitialized),
+        ) => {
+            // No logger exists to record this, so report it on stderr.
+            eprintln!(
+                "Warning: diagnostic logging is unavailable: {}",
+                snafu::Report::from_error(err)
+            );
+        }
+        // The logger writes to stderr instead.
+        Err(err) => warn!(
+            error = error_field(&err),
+            "Can't open the log file; logging to stderr"
+        ),
+    }
+    install_panic_hook();
+    if let Err(err) = watch_tower_config::app_dirs() {
+        error!(
+            error = error_field(&err),
+            "Can't find the application's folders; settings and session state won't be saved"
         );
     }
-    if let Some(warning) = warning {
-        warn!(%warning, "Opening a window of its own");
-    }
+    info!(role, "Opening the application");
     watch_tower_ui::run(config, mode);
 }
 
 /// Opens `files` in a window that no client finds. From a terminal that
 /// is a detached child, so the terminal is free again; with `--wait` and from
-/// a desktop it is this process, so that waiting still works.
-fn open_standalone(files: Vec<PathBuf>, detach: bool, warning: Option<String>) {
+/// a desktop it is this process, so that waiting still works. `reason` is why
+/// the running Watch Tower isn't used.
+fn open_standalone(files: Vec<PathBuf>, detach: bool, reason: &str) {
+    warn!(
+        reason,
+        files = files.len(),
+        detach,
+        "Opening the files in a window of its own"
+    );
     if detach {
         match launch::spawn_detached(cli::standalone_args(&files)) {
             Ok(()) => return,
-            Err(err) => eprintln!("Warning: couldn't detach from the terminal: {err}"),
+            Err(err) => {
+                warn!(
+                    error = error_field(&err),
+                    "Couldn't detach from the terminal; opening the window here"
+                );
+                eprintln!("Warning: couldn't detach from the terminal: {err}");
+            }
         }
     }
-    open_window(Mode::Standalone(files), warning);
+    open_window(Mode::Standalone(files));
 }
 
 /// Runs this process as the server. Its own files, if it has any, take the
@@ -79,14 +145,17 @@ fn run_server(endpoint: Endpoint, own: Option<(Vec<PathBuf>, bool)>) {
             if let Some((files, new_window)) = own {
                 server.open_own_files(files, new_window);
             }
-            open_window(Mode::Server(server, requests), None);
+            open_window(Mode::Server(server, requests));
         }
         Err(err) => {
             let files = own.map_or_default(|(files, _)| files);
             open_standalone(
                 files,
                 false,
-                Some(format!("couldn't serve the endpoint: {err}")),
+                &format!(
+                    "couldn't serve the endpoint: {}",
+                    snafu::Report::from_error(&err)
+                ),
             );
         }
     }
@@ -97,8 +166,9 @@ fn run_server(endpoint: Endpoint, own: Option<(Vec<PathBuf>, bool)>) {
 fn serve(scope: &Scope) {
     match server::bind(scope) {
         Ok(Bind::Bound(endpoint)) => run_server(*endpoint, None),
-        Ok(Bind::AlreadyRunning) => debug!("Another server is already running"),
+        Ok(Bind::AlreadyRunning) => info!("Another server is already running; ending"),
         Err(err) => {
+            error!(error = error_field(&err), "Couldn't create the endpoint");
             eprintln!("Watch Tower couldn't create its endpoint: {err}");
             std::process::exit(1);
         }
@@ -125,10 +195,11 @@ fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: bool) {
     let from_desktop = role == Role::Desktop || (role == Role::Client && !connected);
     // From a terminal, a window of its own is a detached child.
     let detach = role == Role::Client && connected;
+    debug!(from_desktop, connected, "Handing the files on");
     let scope = match current_scope() {
         Ok(scope) => scope,
         Err(err) => {
-            open_standalone(files, detach, Some(format!("no scope: {err}")));
+            open_standalone(files, detach, &format!("no scope: {err}"));
             return;
         }
     };
@@ -143,7 +214,10 @@ fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: bool) {
                 open_standalone(
                     files,
                     false,
-                    Some(format!("couldn't create the endpoint: {err}")),
+                    &format!(
+                        "couldn't create the endpoint: {}",
+                        snafu::Report::from_error(&err)
+                    ),
                 );
                 return;
             }
@@ -157,22 +231,28 @@ fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: bool) {
     };
     let mut start_server = || launch::spawn_detached(cli::server_args());
     match client::open_in_server(&scope, &request, &mut start_server) {
-        Ok(Opened::Done) => info!("The server opened the files"),
-        Ok(Opened::Waiting(waiting)) => {
+        Ok(client::Opened::Done) => {}
+        Ok(client::Opened::Waiting(waiting)) => {
+            debug!("Waiting for the files' tabs to close");
             if let Err(err) = waiting.wait() {
+                error!(error = error_field(&err), "Stopped waiting for the files");
                 eprintln!("{err}");
                 std::process::exit(1);
             }
+            info!("The files' tabs closed");
         }
         Err(OpenHere::CantStartServer(err)) if wait_until_closed => {
             open_standalone(
                 request.paths,
                 false,
-                Some(format!("couldn't start Watch Tower: {err}")),
+                &format!("couldn't start Watch Tower: {err}"),
             );
         }
         Err(OpenHere::CantStartServer(err)) => {
-            debug!(error = %err, "Couldn't start a server; becoming it");
+            debug!(
+                error = error_field(&err),
+                "Couldn't start a server; becoming it"
+            );
             if detach {
                 eprintln!(
                     "Warning: couldn't start Watch Tower in the background ({err}); it runs in this terminal until it quits"
@@ -183,16 +263,23 @@ fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: bool) {
                 _ => open_standalone(
                     request.paths,
                     false,
-                    Some(format!("couldn't start Watch Tower: {err}")),
+                    &format!("couldn't start Watch Tower: {err}"),
                 ),
             }
         }
         Err(open_here) => {
             let warning = open_here.warning();
             eprintln!("Warning: {warning}");
-            open_standalone(request.paths, detach, Some(warning));
+            open_standalone(request.paths, detach, &warning);
         }
     }
+}
+
+/// Reports a problem that ends the process, on stderr and in the log.
+fn exit_with(message: &str) -> ! {
+    error!(message, "Can't run");
+    eprintln!("{message}");
+    std::process::exit(1);
 }
 
 fn process_command_line_args() -> Result<(), CliError> {
@@ -208,23 +295,33 @@ fn process_command_line_args() -> Result<(), CliError> {
     // Before anything is printed, including the parser's errors.
     let connected = !background && launch::connect();
     let command = command?;
-    debug!(?command, "Running command");
+    let role = match &command {
+        Command::Open { role, .. } => role_name(*role),
+        Command::Completions { .. } => "completions",
+    };
+    watch_tower_config::set_process_role(role);
+    info!(
+        role,
+        version = env!("CARGO_PKG_VERSION"),
+        pid = std::process::id(),
+        os = std::env::consts::OS,
+        arch = std::env::consts::ARCH,
+        "Watch Tower started"
+    );
+    debug!(%command, "Running command");
     match command {
         Command::Open {
             files,
             role: Role::Standalone,
             ..
         } => {
-            open_window(Mode::Standalone(files), None);
+            open_window(Mode::Standalone(files));
         }
         Command::Open {
             role: Role::Server, ..
         } => match current_scope() {
             Ok(scope) => serve(&scope),
-            Err(err) => {
-                eprintln!("Watch Tower couldn't find its directories: {err}");
-                std::process::exit(1);
-            }
+            Err(err) => exit_with(&format!("Watch Tower couldn't find its directories: {err}")),
         },
         Command::Open {
             files,
@@ -232,15 +329,14 @@ fn process_command_line_args() -> Result<(), CliError> {
             new_window,
         } => {
             if !ipc::has_display() {
-                eprintln!("Watch Tower needs a display: neither WAYLAND_DISPLAY nor DISPLAY is set");
-                std::process::exit(1);
+                exit_with("Watch Tower needs a display: neither WAYLAND_DISPLAY nor DISPLAY is set");
             }
             hand_on(files, role, new_window, connected);
         }
         Command::Completions { shell, output } => cli::completions::write(shell, output.as_deref())?,
     }
 
-    info!("Successfully processed command-line arguments");
+    info!(role, "Finished");
     Ok(())
 }
 
@@ -248,9 +344,13 @@ fn process_command_line_args() -> Result<(), CliError> {
 fn main() -> Result<(), CliError> {
     match process_command_line_args() {
         Ok(()) => Ok(()),
-        Err(CliError::Parse { source }) => source.exit(),
+        Err(CliError::Parse { source }) => {
+            debug!(kind = %source.kind(), "Exiting with the command line's help or error");
+            source.exit()
+        }
         Err(e) => {
-            error!(error = ?e, "Application terminated with unhandled error");
+            // `snafu::report` prints it on stderr.
+            error!(error = error_field(&e), "Watch Tower stopped with an error");
             Err(e)
         }
     }

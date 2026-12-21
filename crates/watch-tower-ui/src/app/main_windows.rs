@@ -45,6 +45,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 use tracing::{debug, error, info, trace, warn};
+use watch_tower_config::error_field;
 use watch_tower_config::{MissingRecentFiles, OpenFilesIn, SessionRestore};
 use watch_tower_ipc::server::{ActiveRequest, Server, WaitGuard};
 use watch_tower_localization::translate;
@@ -134,10 +135,12 @@ pub fn init(cx: &mut App) {
         windows
             .open
             .retain(|window| window.handle.window_id() != id);
-        if windows.open.len() != before {
+        let open = windows.open.len();
+        if open != before {
             update_menu(cx);
         }
         if let Some(key) = key {
+            info!(window = %key, open, "Closed a window");
             SessionStore::global(cx).update(cx, |session, _| session.remove_window(key));
         }
         quit_if_unused(cx);
@@ -173,7 +176,8 @@ pub fn close(window: AnyWindowHandle, cx: &mut App) {
         }
     });
     if let Err(err) = closed {
-        warn!(error = %err, "Failed to close the window");
+        // It closed before this ran.
+        debug!(error = error_field(&*err), "Couldn't close the window");
     }
 }
 
@@ -293,7 +297,10 @@ pub fn quit(cx: &mut App) {
         });
     });
     if let Err(err) = asked {
-        warn!(error = %err, "Couldn't ask before quitting; quitting");
+        warn!(
+            error = error_field(&*err),
+            "Couldn't ask before quitting; quitting"
+        );
         end(cx);
     }
 }
@@ -601,7 +608,10 @@ fn raise(handle: AnyWindowHandle, token: Option<String>, cx: &mut App) {
         match activated {
             Ok(Ok(true)) => debug!("Asked the compositor to activate the window"),
             Ok(Ok(false)) => trace!("The activation token isn't used here"),
-            Ok(Err(err)) => warn!(error = %err, "Couldn't activate the window with the token"),
+            Ok(Err(err)) => warn!(
+                error = error_field(&err),
+                "Couldn't activate the window with the token"
+            ),
             Err(_) => trace!("The window closed before it could be activated"),
         }
     }
@@ -724,8 +734,11 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
             cx.global_mut::<MainWindows>()
                 .opening
                 .retain(|(id, _)| *id != opening_id);
-            if let Err(err) = result {
-                error!(error = %err, "Failed to open a main window");
+            if result.is_ok() {
+                info!(window = %key, "Opened a window");
+            }
+            if let Err(err) = &result {
+                error!(error = error_field(&**err), "Couldn't open a main window");
                 for (_, request) in joins.borrow_mut().take().unwrap_or_default() {
                     request.window_failed("the window couldn't be opened");
                 }

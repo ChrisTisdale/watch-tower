@@ -46,6 +46,17 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/watch_tower.ipc.v1.rs"));
 }
 
+impl std::fmt::Display for open_response::Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unspecified => "unspecified",
+            Self::Opened => "opened",
+            Self::ShuttingDown => "shutting down",
+            Self::NotOpened => "not opened",
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,8 +133,8 @@ mod tests {
                     state.to_le_bytes()[0]
                 })
                 .collect();
-            drop(ClientMessage::decode(&bytes[..]));
-            drop(ServerMessage::decode(&bytes[..]));
+            let _ = ClientMessage::decode(&bytes[..]);
+            let _ = ServerMessage::decode(&bytes[..]);
         }
     }
 }

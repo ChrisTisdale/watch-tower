@@ -334,7 +334,9 @@ mod tests {
             .block_test(opening)
             .expect("the window opens");
         let mut cx = VisualTestContext::from_window(window, cx);
-        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
         cx
     }
 
@@ -344,7 +346,7 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         cx.update(|window, cx| {
-            drop(window.draw(cx));
+            let _ = window.draw(cx);
             let popover = gpui_kit::Background::from(cx.theme().tokens.popover);
             let scale = window.scale_factor();
             window

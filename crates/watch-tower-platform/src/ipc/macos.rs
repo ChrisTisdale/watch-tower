@@ -30,6 +30,7 @@
 
 use super::unix::{self, this_user};
 use super::{Bind, ConnectError, EndpointName, ReceiveError, ScopeFacts};
+use crate::error_field;
 use std::ffi::{CStr, OsStr};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
@@ -66,7 +67,10 @@ pub struct Closer {
 impl Closer {
     pub fn close(&self) {
         if let Err(err) = fs::remove_file(&self.socket) {
-            debug!(error = %err, "Couldn't remove the endpoint's socket");
+            debug!(
+                error = error_field(&err),
+                "Couldn't remove the endpoint's socket"
+            );
         }
     }
 }

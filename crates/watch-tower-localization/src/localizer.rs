@@ -251,7 +251,7 @@ fn decimal_formatter(locale: &icu::locale::Locale) -> Option<DecimalFormatter> {
     let options = DecimalFormatterOptions::from(GroupingStrategy::Auto);
     DecimalFormatter::try_new(DecimalFormatterPreferences::from(locale), options)
         .or_else(|_| DecimalFormatter::try_new(DecimalFormatterPreferences::default(), options))
-        .inspect_err(|err| tracing::error!(error = %err, "No number formatting data"))
+        .inspect_err(|err| tracing::error!(error = error_field(err), "No number formatting data"))
         .ok()
 }
 
@@ -412,6 +412,13 @@ pub fn translate(id: &str, args: Option<&FluentArgs<'_>>) -> String {
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .translate(id, args)
+}
+
+/// An error as a log field, so its causes are written too: as
+/// `error = error_field(&err)`, the log shows `error=… error.sources=[…]`.
+#[must_use]
+fn error_field<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a (dyn std::error::Error + 'static) {
+    error
 }
 
 #[cfg(test)]

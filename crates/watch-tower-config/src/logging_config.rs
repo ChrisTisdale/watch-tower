@@ -31,17 +31,95 @@ use std::fmt::{self, Display};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tracing::level_filters::LevelFilter;
-use tracing::subscriber;
+use tracing::{Event, Subscriber, subscriber};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_log::{LogTracer, log};
-use tracing_subscriber::fmt::format::{FmtSpan, Writer};
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::fmt::format::{FmtSpan, Format, Json, Writer};
 use tracing_subscriber::fmt::time::FormatTime;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
 use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{Layer, Registry, reload};
 
 const SPANS: &str = "none or new or enter or exit or close or all";
+
+/// What this process does, written on every line so the processes sharing a
+/// log file can be told apart. Empty until the command line is parsed.
+static PROCESS_ROLE: RwLock<&'static str> = RwLock::new("");
+
+/// Names what this process does, such as `client` or `server`, in every
+/// following log line.
+pub fn set_process_role(role: &'static str) {
+    if let Ok(mut current) = PROCESS_ROLE.write() {
+        *current = role;
+    }
+}
+
+/// An error as a log field, so its causes are written too: as
+/// `error = error_field(&err)`, the log shows `error=… error.sources=[…]`.
+#[must_use]
+pub fn error_field<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a (dyn std::error::Error + 'static) {
+    error
+}
+
+fn process_role() -> &'static str {
+    PROCESS_ROLE.read().map_or("", |role| *role)
+}
+
+/// Which messages are written: Watch Tower's and its libraries' alike, at
+/// `level`.
+fn log_filter(level: LoggingLevel) -> Targets {
+    Targets::new().with_default(LevelFilter::from(level))
+}
+
+/// The most detailed level `filter` lets through for any target.
+fn most_detailed(filter: &Targets) -> LevelFilter {
+    filter
+        .iter()
+        .map(|(_, level)| level)
+        .chain(filter.default_level())
+        .max()
+        .unwrap_or(LevelFilter::OFF)
+}
+
+/// The timestamp, then the process's role and id, as in
+/// `2026-01-31T18:05:09.123456-05:00 server[4242]`.
+#[derive(Debug, Clone)]
+struct ProcessTimer(TimestampFormat);
+
+impl FormatTime for ProcessTimer {
+    fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
+        self.0.format_time(w)?;
+        write!(w, " {}[{}]", process_role(), std::process::id())
+    }
+}
+
+/// The JSON format, with the process's `pid` and `role` as the first fields
+/// of each object.
+struct JsonWithProcess(Format<Json, TimestampFormat>);
+
+impl<S, N> FormatEvent<S, N> for JsonWithProcess
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+    N: for<'writer> FormatFields<'writer> + 'static,
+{
+    fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
+        let mut line = String::new();
+        self.0.format_event(ctx, Writer::new(&mut line), event)?;
+        match line.strip_prefix('{') {
+            Some(rest) => write!(
+                writer,
+                "{{\"pid\":{},\"role\":\"{}\",{rest}",
+                std::process::id(),
+                process_role()
+            ),
+            None => writer.write_str(&line),
+        }
+    }
+}
 
 const DEFAULT_LOG_FILE: &str = "watchtower.log";
 
@@ -149,8 +227,10 @@ impl TracingSpan {
 }
 
 impl Default for TracingSpan {
+    /// No span events: spans still give their fields to the messages inside
+    /// them.
     fn default() -> Self {
-        Self::ENTER | Self::CLOSE | Self::EXIT
+        Self::NONE
     }
 }
 
@@ -405,32 +485,34 @@ impl LoggingConfig {
     /// `app_directories`.
     ///
     /// If the log file can't be opened (or `app_directories` is `None`), the
-    /// logger is still installed with a writer that discards everything, so
-    /// [`Self::reconfigure`] can apply later settings, and the error is
-    /// returned.
+    /// logger is still installed, writing to stderr, so a run from a terminal
+    /// still shows its messages and [`Self::reconfigure`] can apply later
+    /// settings; the error is returned.
     ///
     /// # Errors
     /// Returns [`LoggingError`] if the global logger can't be installed, or the
     /// log file can't be opened.
     pub fn setup_logger(&self, app_directories: Option<&AppDirectories>) -> Result<(), LoggingError> {
+        let filter = self.filter();
         let (writer, writer_error) = match app_directories
             .ok_or(LoggingError::NoLogDirectory)
-            .and_then(|dirs| self.build_writer(dirs))
+            .and_then(|dirs| self.build_writer(dirs, &filter))
         {
             Ok(writer) => (writer, None),
             Err(err) => {
-                let sink: Box<dyn Write + Send> = Box::new(io::sink());
-                (sink, Some(err))
+                let stderr: Box<dyn Write + Send> = Box::new(io::stderr());
+                (stderr, Some(err))
             }
         };
-        let layer = self.build_layer(DynamicWriter(Arc::new(Mutex::new(writer))));
+        let max_level = most_detailed(&filter);
+        let layer = self.build_layer(filter, DynamicWriter(Arc::new(Mutex::new(writer))));
         let (layer, handle) = reload::Layer::new(layer);
         subscriber::set_global_default(Registry::default().with(layer)).context(SetGlobalDefaultSnafu)?;
         LOGGER
             .set(Mutex::new(handle))
             .map_err(|_| LoggingError::AlreadyInitialized)?;
         LogTracer::builder()
-            .with_max_level(log::LevelFilter::Trace)
+            .with_max_level(log::LevelFilter::from(LoggingLevel::from(max_level)))
             .init()
             .context(SetLoggerSnafu)?;
         writer_error.map_or(Ok(()), Err)
@@ -445,33 +527,57 @@ impl LoggingConfig {
     pub fn reconfigure(&self, app_directories: &AppDirectories) -> Result<(), LoggingError> {
         let logger = LOGGER.get().ok_or(LoggingError::NotInitialized)?;
         let logger = logger.lock().map_err(|_| LoggingError::ReloadFailed)?;
-        let writer = Arc::new(Mutex::new(self.build_writer(app_directories)?));
-        let layer = self.build_layer(DynamicWriter(writer));
+        let filter = self.filter();
+        let max_level = most_detailed(&filter);
+        let writer = Arc::new(Mutex::new(self.build_writer(app_directories, &filter)?));
+        let layer = self.build_layer(filter, DynamicWriter(writer));
         logger
             .reload(layer)
             .map_err(|_| LoggingError::ReloadFailed)?;
         drop(logger);
+        log::set_max_level(log::LevelFilter::from(LoggingLevel::from(max_level)));
         Ok(())
     }
 
-    fn build_writer(&self, app_directories: &AppDirectories) -> Result<Box<dyn Write + Send>, LoggingError> {
-        if self.level == LoggingLevel::Off {
+    /// The folder log files are written to.
+    #[must_use]
+    pub fn log_directory(&self, app_directories: &AppDirectories) -> PathBuf {
+        let base = self
+            .logging_path
+            .as_ref()
+            .unwrap_or(&app_directories.log_dir);
+        let base = Self::absolute(base).unwrap_or_else(|_| base.clone());
+        self.file
+            .parent()
+            .map_or_else(|| base.clone(), |parent| Self::get_log_path(&base, parent))
+    }
+
+    /// Which messages are written: the configured level.
+    fn filter(&self) -> Targets {
+        log_filter(self.level)
+    }
+
+    fn build_writer(
+        &self,
+        app_directories: &AppDirectories,
+        filter: &Targets,
+    ) -> Result<Box<dyn Write + Send>, LoggingError> {
+        if most_detailed(filter) == LevelFilter::OFF {
             Ok(Box::new(io::sink()))
         } else {
             Ok(Box::new(self.rolling_appender(app_directories)?))
         }
     }
 
-    fn build_layer(&self, writer: DynamicWriter) -> LoggingLayer {
+    fn build_layer(&self, filter: Targets, writer: DynamicWriter) -> LoggingLayer {
         let span = self.tracing_span.into();
-        let level: LevelFilter = self.level.into();
         macro_rules! layer {
             ($format:ident) => {
-                level
+                filter
                     .and_then(
                         tracing_subscriber::fmt::layer()
                             .$format()
-                            .with_timer(self.timestamp_format.clone())
+                            .with_timer(ProcessTimer(self.timestamp_format.clone()))
                             .with_ansi(false)
                             .with_writer(writer)
                             .with_file(true)
@@ -487,7 +593,26 @@ impl LoggingConfig {
         match self.format {
             LoggingFormat::Compact => layer!(compact),
             LoggingFormat::Pretty => layer!(pretty),
-            LoggingFormat::Json => layer!(json),
+            LoggingFormat::Json => {
+                let format = tracing_subscriber::fmt::format()
+                    .json()
+                    .with_timer(self.timestamp_format.clone())
+                    .with_ansi(false)
+                    .with_file(true)
+                    .with_line_number(true)
+                    .with_thread_ids(true)
+                    .with_thread_names(true)
+                    .with_target(true);
+                filter
+                    .and_then(
+                        tracing_subscriber::fmt::layer()
+                            .json()
+                            .with_span_events(span)
+                            .event_format(JsonWithProcess(format))
+                            .with_writer(writer),
+                    )
+                    .boxed()
+            }
         }
     }
 
@@ -496,11 +621,10 @@ impl LoggingConfig {
             .logging_path
             .as_ref()
             .unwrap_or(&app_directories.log_dir);
-        let base = Self::absolute(log_dir)?;
-        let dir = self
-            .file
-            .parent()
-            .map_or_else(|| base.clone(), |parent| Self::get_log_path(&base, parent));
+        // Fails here, rather than in `log_directory`, if the folder is relative
+        // and the working directory is gone.
+        Self::absolute(log_dir)?;
+        let dir = self.log_directory(app_directories);
         Self::create_directory_if_necessary(&dir).context(CreateLogDirectorySnafu { path: &dir })?;
         RollingFileAppender::builder()
             .rotation(self.rotation.into())
@@ -605,7 +729,7 @@ mod tests {
         }
         assert_eq!(TracingSpan::NONE.to_string(), "None");
         assert_eq!(TracingSpan::ALL.to_string(), "All");
-        assert_eq!(TracingSpan::default().to_string(), "Enter | Exit | Close");
+        assert_eq!(TracingSpan::default(), TracingSpan::NONE);
         assert_eq!(
             "new | CLOSE".parse::<TracingSpan>().unwrap(),
             TracingSpan::NEW | TracingSpan::CLOSE
@@ -678,7 +802,11 @@ mod tests {
             format,
             ..LoggingConfig::default()
         });
-        let start = output.find(|c: char| c.is_ascii_digit()).unwrap();
+        // JSON puts the process id first.
+        let from = output
+            .find("\"timestamp\":\"")
+            .map_or(0, |at| at + "\"timestamp\":\"".len());
+        let start = from + output[from..].find(|c: char| c.is_ascii_digit()).unwrap();
         let timestamp = &output[start..start + "2026-01-31T18:05:09.123456-05:00".len()];
         let offset = &timestamp["2026-01-31T18:05:09.123456".len()..];
         assert!(offset.starts_with(['+', '-']), "{output}");
@@ -726,10 +854,87 @@ mod tests {
         );
     }
 
+    fn enables(filter: &Targets, target: &str, level: tracing::Level) -> bool {
+        filter.would_enable(target, &level)
+    }
+
+    #[rstest]
+    #[case(LoggingLevel::Error)]
+    #[case(LoggingLevel::Warn)]
+    #[case(LoggingLevel::Info)]
+    #[case(LoggingLevel::Debug)]
+    #[case(LoggingLevel::Trace)]
+    fn every_target_logs_at_the_configured_level(#[case] level: LoggingLevel) {
+        use tracing::Level;
+        let filter = log_filter(level);
+        let configured = LevelFilter::from(level);
+        assert_eq!(most_detailed(&filter), configured);
+        for target in [
+            "watch_tower",
+            "watch_tower_ui::search::pane",
+            "watch_tower_tail",
+            "gpui::window",
+            "fontdb",
+            "usvg::parser",
+            "notify",
+            "grep_regex",
+            "globset",
+        ] {
+            for event in [Level::ERROR, Level::WARN, Level::INFO, Level::DEBUG, Level::TRACE] {
+                assert_eq!(
+                    enables(&filter, target, event),
+                    event <= configured,
+                    "{target} {event}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn off_writes_nothing() {
+        use tracing::Level;
+        let off = log_filter(LoggingLevel::Off);
+        assert_eq!(most_detailed(&off), LevelFilter::OFF);
+        assert!(!enables(&off, "watch_tower", Level::ERROR));
+        assert!(!enables(&off, "gpui", Level::ERROR));
+    }
+
+    #[rstest]
+    #[case(LoggingFormat::Compact)]
+    #[case(LoggingFormat::Pretty)]
+    fn text_lines_name_the_process(#[case] format: LoggingFormat) {
+        set_process_role("tester");
+        let output = logged(&LoggingConfig {
+            format,
+            ..LoggingConfig::default()
+        });
+        assert!(
+            output.contains(&format!(" tester[{}]", std::process::id())),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn json_lines_name_the_process() {
+        set_process_role("tester");
+        let output = logged(&LoggingConfig {
+            format: LoggingFormat::Json,
+            ..LoggingConfig::default()
+        });
+        assert!(
+            output.starts_with(&format!(
+                "{{\"pid\":{},\"role\":\"tester\",",
+                std::process::id()
+            )),
+            "{output}"
+        );
+        assert!(output.contains("\"timestamp\""), "{output}");
+    }
+
     fn logged(config: &LoggingConfig) -> String {
         let file = tempfile::NamedTempFile::new().unwrap();
         let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
-        let layer = config.build_layer(DynamicWriter(Arc::new(Mutex::new(writer))));
+        let layer = config.build_layer(config.filter(), DynamicWriter(Arc::new(Mutex::new(writer))));
         subscriber::with_default(Registry::default().with(layer), || {
             tracing::warn!("hello");
         });

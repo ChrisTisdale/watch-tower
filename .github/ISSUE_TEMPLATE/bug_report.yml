@@ -55,7 +55,8 @@ body:
         - Linux: `~/.local/state/watch-tower/logs`
         - Windows: `%LOCALAPPDATA%\watch-tower\logs`
 
-        Raising the log level under Settings > Diagnostics can help. Remove anything private, such as file paths.
+        Settings > Diagnostics shows the folder and opens it. Raising the log level there can help. Remove
+        anything private, such as file paths.
       render: text
   - type: textarea
     id: config

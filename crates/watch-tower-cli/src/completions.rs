@@ -26,7 +26,7 @@ use snafu::ResultExt;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
-use tracing::{debug, error, info};
+use tracing::debug;
 
 /// Writes the completion script for `shell` to `output`, or to stdout.
 ///
@@ -36,18 +36,14 @@ use tracing::{debug, error, info};
 pub fn write(shell: Shell, output: Option<&Path>) -> Result<(), CliError> {
     debug!(?output, %shell, "Generating shell completion script");
     if let Some(path) = output {
-        let mut file = File::create(path)
-            .inspect_err(
-                |err| error!(output = %path.display(), error = %err, "Failed to create completion output file"),
-            )
-            .with_context(|_| CreateOutputSnafu {
-                path: path.display().to_string(),
-            })?;
+        let mut file = File::create(path).with_context(|_| CreateOutputSnafu {
+            path: path.display().to_string(),
+        })?;
         generate(shell, &mut file)?;
     } else {
         generate(shell, &mut std::io::stdout())?;
     }
-    info!(%shell, "Shell completions generated successfully");
+    debug!(%shell, "Wrote the shell completion script");
     Ok(())
 }
 

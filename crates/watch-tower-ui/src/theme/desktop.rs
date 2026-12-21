@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tracing::{debug, error, info};
 use watch_tower_config::ThemeSource;
+use watch_tower_config::error_field;
 use watch_tower_platform::plasma::{self, PlasmaLook};
 use watch_tower_tail::watcher::start_watcher;
 
@@ -64,9 +65,14 @@ pub fn load(cx: &App) -> Option<ThemeConfig> {
     let look = plasma::look()?;
     let installed = installed_font_families(cx);
     let theme = theme_config(&look, installed)
-        .inspect_err(|err| error!("Failed to make a theme of the Plasma color scheme: {err}"))
+        .inspect_err(|err| {
+            error!(
+                error = error_field(err),
+                "Couldn't make a theme of the Plasma color scheme"
+            );
+        })
         .ok()?;
-    debug!(?look, "Read the Plasma look");
+    debug!(%look, "Read the Plasma look");
     Some(theme)
 }
 

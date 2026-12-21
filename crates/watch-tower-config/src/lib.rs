@@ -49,7 +49,10 @@ pub use locale_config::{LocaleConfig, NumberFormat, SYSTEM_NUMBER_FORMAT};
 pub use log_view_config::{
     AnsiMode, DEFAULT_CONTENT_FONT_SIZE, LogViewConfig, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE, RowDensity,
 };
-pub use logging_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan};
+pub use logging_config::{
+    LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan, error_field,
+    set_process_role,
+};
 pub use logging_error::LoggingError;
 pub use recent_files_config::{
     DEFAULT_RECENT_FILES_LIMIT, MAX_RECENT_FILES_LIMIT, MissingRecentFiles, RecentFilesConfig,
@@ -63,7 +66,7 @@ pub use startup_config::{SessionRestore, StartupConfig};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 use toml::de::DeTable;
-use tracing::{debug, error, info, trace, warn};
+use tracing::{debug, info, trace, warn};
 pub use visitor::StringOrI64Visitor;
 pub use watch_tower_paths::ResolveError;
 pub use windows_config::{ConfirmClose, OpenFilesIn, WindowsConfig};
@@ -158,7 +161,6 @@ impl AppConfig {
             },
             Err(err) => {
                 let error = snafu::Report::from_error(&err).to_string();
-                error!(error = %error, "Failed to load configuration; starting with defaults");
                 let moved_to = if matches!(err, ConfigError::Parse { .. }) {
                     Config::get_global_config_file(app_directories)
                         .ok()
@@ -168,6 +170,13 @@ impl AppConfig {
                 } else {
                     None
                 };
+                warn!(
+                    error = error_field(&err),
+                    moved_to = moved_to
+                        .as_ref()
+                        .map(|path| tracing::field::display(path.display())),
+                    "Couldn't load the configuration; using the defaults"
+                );
                 Self {
                     config: Config::default(),
                     load_problem: Some(ConfigLoadProblem { error, moved_to }),
@@ -185,11 +194,15 @@ impl AppConfig {
         let target = file.with_file_name(name);
         match fs::rename(file, &target) {
             Ok(()) => {
-                warn!(from = %file.display(), to = %target.display(), "Moved unreadable configuration file aside");
+                debug!(from = %file.display(), to = %target.display(), "Moved the unreadable configuration file aside");
                 Some(target)
             }
             Err(err) => {
-                error!(file = %file.display(), error = %err, "Failed to move unreadable configuration file aside");
+                warn!(
+                    path = %file.display(),
+                    error = error_field(&err),
+                    "Couldn't move the unreadable configuration file aside; saving settings will replace it"
+                );
                 None
             }
         }
@@ -231,7 +244,6 @@ impl AppConfig {
     /// # Errors
     /// As [`Self::save_config`].
     pub fn save_config_in(&self, app_directories: &AppDirectories) -> Result<(), ConfigError> {
-        info!("Saving application configuration to disk");
         let resolved_dir =
             watch_tower_paths::resolve_home_path(&app_directories.config_dir).with_context(|_| ResolveSnafu {
                 path: &app_directories.config_dir,
@@ -242,10 +254,7 @@ impl AppConfig {
         let target = Self::resolve_save_target(&resolved_dir).with_context(|_| WriteSnafu {
             path: &resolved_dir,
         })?;
-        debug!(target = %target.display(), "Resolved configuration save destination");
-        self.config.save_to_path(&target).inspect_err(
-            |err| error!(target = %target.display(), error = %err, "Failed to write configuration to path"),
-        )
+        self.config.save_to_path(&target)
     }
 
     fn resolve_save_target(config_dir: &Path) -> std::io::Result<PathBuf> {
@@ -267,7 +276,6 @@ impl AppConfig {
     /// file can't be opened. In the second case the logger is still installed,
     /// discarding output, so later settings can be applied.
     pub fn setup_logging(&self) -> Result<(), LoggingError> {
-        debug!("Setting up logging subsystem from configuration");
         self.config.logging.setup_logger(app_dirs().ok())
     }
 
@@ -303,7 +311,7 @@ impl Default for Config {
 impl Config {
     fn from_file(file_path: Option<&Path>, app_directories: &AppDirectories) -> Result<Self, ConfigError> {
         if let Some(file_path) = file_path {
-            info!(file = %file_path.display(), "Loading explicit configuration file");
+            info!(path = %file_path.display(), "Loading the configuration");
             return Self::read_config_file(file_path);
         }
 
@@ -311,11 +319,14 @@ impl Config {
         if let Some(config_file) = config_file
             && let Ok(config_file) = watch_tower_paths::resolve_path(&config_file)
         {
-            info!(file = %config_file.display(), "Loading global configuration file");
+            info!(path = %config_file.display(), "Loading the configuration");
             return Self::read_config_file(&config_file);
         }
 
-        debug!("No existing configuration file found; initializing default configuration");
+        info!(
+            path = %app_directories.config_dir.display(),
+            "No configuration file; using the defaults"
+        );
         Ok(Self::default())
     }
 
@@ -324,8 +335,18 @@ impl Config {
     /// returned, rather than treated as no file, so settings aren't silently
     /// replaced by defaults.
     fn get_global_config_file(app_directories: &AppDirectories) -> Result<Option<PathBuf>, ConfigError> {
-        let Ok(resolved) = watch_tower_paths::resolve_path(&app_directories.config_dir) else {
-            return Ok(None);
+        let resolved = match watch_tower_paths::resolve_path(&app_directories.config_dir) {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                if !err.is_not_found() {
+                    warn!(
+                        path = %app_directories.config_dir.display(),
+                        error = error_field(&err),
+                        "Can't use the configuration folder; using the default settings"
+                    );
+                }
+                return Ok(None);
+            }
         };
         let exists = |path: &Path| fs::exists(path).with_context(|_| ReadSnafu { path });
         if !exists(&resolved)? {
@@ -348,33 +369,38 @@ impl Config {
     }
 
     fn read_config_file(file_path: &Path) -> Result<Self, ConfigError> {
-        trace!(file = %file_path.display(), "Reading configuration file content");
+        trace!(path = %file_path.display(), "Reading the configuration file");
         let content = fs::read_to_string(file_path).with_context(|_| ReadSnafu { path: file_path })?;
 
         let table = DeTable::parse(&content).context(ParseSnafu { path: file_path })?;
 
         let version = Self::get_version(table.as_ref());
-        debug!(file = %file_path.display(), version = %version, "Parsed TOML configuration file");
+        debug!(path = %file_path.display(), %version, "Parsed the configuration file");
         let mut config = match version {
             ConfigFileVersion::V1 => {
                 Self::deserialize(table.into_deserializer()).with_context(|_| ParseSnafu { path: file_path })?
             }
         };
 
-        // A missing log directory stays missing, so the default is worked out
-        // when logging starts and never written into the file.
-        if let Some(path) = config.logging.logging_path.take() {
+        Self::resolve_logging_path(&mut config.logging, file_path)?;
+        Ok(config)
+    }
+
+    /// Makes the log folder of a configuration read from `file_path`
+    /// absolute: `~` is the home folder, and a relative folder is beside the
+    /// file. A missing log folder stays missing, so the default is worked out
+    /// when logging starts and never written into the file.
+    fn resolve_logging_path(logging: &mut LoggingConfig, file_path: &Path) -> Result<(), ConfigError> {
+        if let Some(path) = logging.logging_path.take() {
             let path = watch_tower_paths::resolve_home_path(&path).with_context(|_| ResolveSnafu { path: &path })?;
-            config.logging.logging_path = Some(if path.is_relative() {
+            logging.logging_path = Some(if path.is_relative() {
                 let home_dir = env::home_dir().ok_or(ConfigError::HomeDirectory)?;
                 file_path.parent().unwrap_or(home_dir.as_path()).join(path)
             } else {
                 path
             });
         }
-
-        trace!(file = %file_path.display(), "Configuration loaded and paths resolved successfully");
-        Ok(config)
+        Ok(())
     }
 
     /// Writes the configuration as pretty TOML to `file_path`.
@@ -382,11 +408,9 @@ impl Config {
     /// # Errors
     /// Returns [`ConfigError`] if serialization or writing fails.
     pub fn save_to_path(&self, file_path: &Path) -> Result<(), ConfigError> {
-        trace!(file = %file_path.display(), "Serializing configuration to pretty TOML format");
         let content = toml::to_string_pretty(self).context(SerializeSnafu)?;
-        debug!(file = %file_path.display(), bytes = content.len(), "Writing serialized configuration to disk");
         Self::write_atomically(file_path, content.as_bytes()).with_context(|_| WriteSnafu { path: file_path })?;
-        info!(file = %file_path.display(), "Configuration saved successfully");
+        debug!(path = %file_path.display(), bytes = content.len(), "Saved the configuration");
         Ok(())
     }
 }
@@ -406,10 +430,17 @@ impl Config {
             file.sync_all()?;
             fs::rename(&tmp_path, file_path)
         })();
+        // A save that failed creating the temporary file left nothing to
+        // remove.
         if result.is_err()
             && let Err(err) = fs::remove_file(&tmp_path)
+            && err.kind() != std::io::ErrorKind::NotFound
         {
-            warn!(file = %tmp_path.display(), error = %err, "Failed to remove the temporary settings file");
+            warn!(
+                path = %tmp_path.display(),
+                error = error_field(&err),
+                "Couldn't remove the temporary settings file"
+            );
         }
         result
     }
@@ -425,6 +456,14 @@ mod tests {
             log_dir: root.join("logs"),
             state_dir: root.join("state"),
         }
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_temporary_file() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let missing = tmp.path().join("missing/config.toml");
+        assert!(Config::write_atomically(&missing, b"x").is_err());
+        assert!(!tmp.path().join("missing").exists());
     }
 
     #[test]

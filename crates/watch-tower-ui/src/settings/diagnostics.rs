@@ -29,8 +29,8 @@ use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Window, div};
-use tracing::{debug, info};
-use watch_tower_config::{LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan};
+use tracing::debug;
+use watch_tower_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan};
 use watch_tower_localization::translate;
 
 const LOG_LEVEL: SettingDef = SettingDef::new("settings-log-level", "settings-log-level-description");
@@ -45,6 +45,7 @@ const TIMESTAMP_FORMAT: SettingDef = SettingDef::new(
     "settings-log-timestamp-format-description",
 );
 const LOG_SPANS: SettingDef = SettingDef::new("settings-log-spans", "settings-log-spans-description");
+const LOG_FOLDER: SettingDef = SettingDef::new("settings-log-folder", "settings-log-folder-description");
 
 const TIMESTAMP_CODES_URL: &str = "https://docs.rs/jiff/1/jiff/fmt/strtime/index.html#conversion-specifications";
 
@@ -121,6 +122,44 @@ impl SettingsView {
                     LOG_RETENTION.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
                 )),
             )
+            .item(
+                SettingItem::render(|_, _, cx| Self::render_log_folder_item(cx)).keywords(keywords(
+                    LOG_FOLDER.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
+                )),
+            )
+    }
+
+    /// Where the log files are, with a button that opens the folder, so they
+    /// can be attached to a bug report.
+    fn render_log_folder_item(cx: &App) -> AnyElement {
+        let folder = AppState::log_folder(cx);
+        let muted = cx.theme().muted_foreground;
+        let shown = folder.as_ref().map_or_else(
+            || translate!("settings-log-folder-unknown"),
+            |folder| folder.display().to_string(),
+        );
+        setting_row(
+            LOG_FOLDER.title(),
+            LOG_FOLDER.description(),
+            v_flex()
+                .w(CONTROL_WIDTH)
+                .gap_1()
+                .child(div().text_xs().text_color(muted).child(shown))
+                .when_some(folder, |column, folder| {
+                    column.child(
+                        h_flex().child(
+                            Button::new("logging-open-folder")
+                                .small()
+                                .outline()
+                                .label(translate!("settings-log-folder-open"))
+                                .on_click(move |_, _, cx| {
+                                    debug!(path = %folder.display(), "Opening the log folder");
+                                    cx.open_with_system(&folder);
+                                }),
+                        ),
+                    )
+                }),
+        )
     }
 
     fn advanced_logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingGroup {
@@ -212,7 +251,7 @@ impl SettingsView {
         def: &SettingDef,
         current: T,
         options: Vec<T>,
-        update: fn(&mut watch_tower_config::LoggingConfig, T),
+        update: fn(&mut LoggingConfig, T),
     ) -> AnyElement
     where
         T: Choice,
@@ -289,7 +328,7 @@ impl SettingsView {
                             .xsmall()
                             .label(translate!("settings-log-timestamp-format-codes"))
                             .on_click(|_, _, cx| {
-                                info!(
+                                debug!(
                                     url = TIMESTAMP_CODES_URL,
                                     "Opening the list of timestamp format codes"
                                 );
@@ -300,7 +339,7 @@ impl SettingsView {
         )
     }
 
-    fn apply_logging(logging: watch_tower_config::LoggingConfig, window: &mut Window, cx: &mut App) {
+    fn apply_logging(logging: LoggingConfig, window: &mut Window, cx: &mut App) {
         if let Err(err) = AppState::set_logging(logging, cx) {
             let error = snafu::Report::from_error(err).to_string();
             let message = translate!("settings-logging-failed", { "error" => error });

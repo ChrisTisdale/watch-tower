@@ -28,6 +28,18 @@ pub enum Verdict {
     Conflict(&'static ShortcutDef),
 }
 
+impl std::fmt::Display for Verdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ok => f.write_str("usable"),
+            Self::AlreadyAssigned => f.write_str("already assigned to this shortcut"),
+            Self::Warn(warning) => write!(f, "usable, but {warning}"),
+            Self::Blocked(reason) => write!(f, "blocked: {reason}"),
+            Self::Conflict(def) => write!(f, "conflicts with {}", def.id),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Warning {
     ShadowedInTextFields,
@@ -35,11 +47,31 @@ pub enum Warning {
     SystemMayUse,
 }
 
+impl std::fmt::Display for Warning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ShadowedInTextFields => "text fields use it first",
+            Self::TypesCharacter => "it types a character",
+            Self::SystemMayUse => "the system may use it",
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockReason {
     NeedsModifier,
     ReservedBySystem,
     UsedByFixedShortcut(&'static ShortcutDef),
+}
+
+impl std::fmt::Display for BlockReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NeedsModifier => f.write_str("it needs a modifier"),
+            Self::ReservedBySystem => f.write_str("the system reserves it"),
+            Self::UsedByFixedShortcut(def) => write!(f, "the fixed shortcut {} uses it", def.id),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

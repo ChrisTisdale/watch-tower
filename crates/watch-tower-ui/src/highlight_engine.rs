@@ -41,7 +41,8 @@ use crate::rule_color::{HighlightPalette, RuleColor, parse_rule_color};
 use gpui_kit::{Hsla, Rgba};
 use snafu::Snafu;
 use std::ops::Range;
-use tracing::{debug, trace, warn};
+use tracing::{debug, trace};
+use watch_tower_config::error_field;
 use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions};
 use watch_tower_search::{Matcher as _, RegexMatcher, SearchError, build_matcher};
 
@@ -356,7 +357,8 @@ pub fn recompile_highlight_rules(
             }
             compiled_count += 1;
             CompiledHighlightRule::compile(rule.clone())
-                .inspect_err(|err| warn!(rule = %rule.name, error = %err, "Ignoring a highlight rule"))
+                // Settings shows the error beside the rule.
+                .inspect_err(|err| debug!(rule = %rule.name, error = error_field(err), "Highlight rule pattern is invalid; rule skipped"))
                 .ok()
         })
         .collect();

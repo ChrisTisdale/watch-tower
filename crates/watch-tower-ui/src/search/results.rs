@@ -45,7 +45,8 @@ use gpui_kit::{
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, trace};
+use watch_tower_config::error_field;
 use watch_tower_localization::translate;
 use watch_tower_search::SearchMatch;
 use watch_tower_tail::{LineCopy, LineCopyError, MAX_COPY_BYTES};
@@ -67,7 +68,7 @@ pub struct SearchResultsView {
 
 impl SearchResultsView {
     pub fn new(log_view: WeakEntity<LogOutputView>, cx: &Context<Self>) -> Self {
-        debug!("Creating SearchResultsView");
+        trace!("Created a search results list");
         Self {
             log_view,
             matches: Vec::new(),
@@ -114,7 +115,6 @@ impl SearchResultsView {
         query_matcher: Option<SearchMatcher>,
         cx: &mut Context<Self>,
     ) {
-        info!(count = matches.len(), "SearchResultsView updating matches");
         self.matches = matches;
         self.matcher = query_matcher;
         self.stale = false;
@@ -130,7 +130,7 @@ impl SearchResultsView {
     /// Keeps the newest match in view while following, so reading older
     /// results isn't interrupted. Returns whether it was kept in view.
     pub fn append_matches(&mut self, matches: Vec<SearchMatch>, cx: &mut Context<Self>) -> bool {
-        trace!(count = matches.len(), "SearchResultsView appending matches");
+        trace!(count = matches.len(), "Adding new search results");
         self.matches.extend(matches);
         let following = self.is_following();
         if following {
@@ -166,7 +166,7 @@ impl SearchResultsView {
 
     pub fn copy_selection(&mut self, window: &Window, cx: &Context<Self>) {
         if self.selection.is_empty() {
-            warn!("Copy selection invoked on SearchResultsView with empty selection");
+            debug!("No search results selected to copy");
             return;
         }
         let rows: Vec<usize> = self.selection.rows().iter().collect();
@@ -175,7 +175,7 @@ impl SearchResultsView {
 
     pub fn copy_all(&mut self, window: &Window, cx: &Context<Self>) {
         if self.matches.is_empty() {
-            warn!("Copy all invoked on SearchResultsView with zero matches");
+            debug!("No search results to copy");
             return;
         }
         self.copy_rows((0..self.matches.len()).collect(), window, cx);
@@ -201,6 +201,7 @@ impl SearchResultsView {
             )
         });
         let lines = pieces.len();
+        let path = plan.as_ref().map(|plan| plan.path().to_owned());
         debug!(lines, "Building search results text to copy");
         self.copy_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -209,10 +210,13 @@ impl SearchResultsView {
                 .await;
             let updated = this.update_in(cx, |this, window, cx| {
                 this.copy_task = None;
-                finish_copy(result, lines, window, cx);
+                finish_copy(result, lines, path.as_deref(), window, cx);
             });
             if let Err(err) = updated {
-                debug!(error = ?err, "Search results closed before the copy finished");
+                debug!(
+                    error = error_field(&*err),
+                    "Search results closed before the copy finished"
+                );
             }
         }));
     }
@@ -228,7 +232,12 @@ impl SearchResultsView {
         if let Err(err) = self.log_view.update(cx, |view, cx| {
             view.jump_to_line(line_index, cx);
         }) {
-            warn!(line_number = line_index + 1, error = ?err, "Log view is no longer available");
+            // The tab closed while the result was clicked.
+            debug!(
+                line_number = line_index + 1,
+                error = error_field(&*err),
+                "Log view is no longer available"
+            );
         }
     }
 
@@ -279,7 +288,7 @@ impl SearchResultsView {
     }
 
     fn handle_row_click(&mut self, row_ix: usize, shift: bool, cmd_or_ctrl: bool, cx: &mut Context<Self>) {
-        trace!(row_ix, shift, cmd_or_ctrl, "SearchResultsView row clicked");
+        trace!(row_ix, shift, cmd_or_ctrl, "Search result row clicked");
         self.selection.click(row_ix, shift, cmd_or_ctrl);
         self.stop_for_selection();
         if !shift && !cmd_or_ctrl {

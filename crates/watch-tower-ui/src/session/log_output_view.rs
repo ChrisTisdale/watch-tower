@@ -48,7 +48,8 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, trace};
+use watch_tower_config::error_field;
 use watch_tower_localization::{isolate, translate};
 use watch_tower_search::RegexMatcher;
 use watch_tower_tail::{MAX_COPY_BYTES, ReadProblem};
@@ -210,7 +211,7 @@ pub struct LogOutputView {
 impl LogOutputView {
     pub fn new(buffer: Entity<FileBufferModel>, cx: &mut Context<Self>) -> Self {
         let follow_tail = AppState::log_view(cx).follow_tail;
-        debug!(follow_tail, "Creating LogOutputView");
+        trace!(follow_tail, "Created a log view");
         let scroll_handle = UniformListScrollHandle::new();
         let count = buffer.read(cx).len();
         // A log is read from the end: start there whether or not it follows.
@@ -281,7 +282,10 @@ impl LogOutputView {
     }
 
     pub fn set_follow_tail(&mut self, follow: bool, cx: &mut Context<Self>) {
-        info!(follow_tail = follow, "Toggled follow tail in LogOutputView");
+        debug!(
+            follow_tail = follow,
+            "Following the end of the file changed"
+        );
         self.stopped_by_scroll = false;
         if follow == self.follow_tail {
             if follow {
@@ -338,7 +342,7 @@ impl LogOutputView {
 
     fn scroll_to_end(&self, cx: &mut Context<Self>) {
         let count = self.buffer.read(cx).len();
-        trace!(line_count = count, "Scrolling to the end of LogOutputView");
+        trace!(line_count = count, "Scrolling to the end of the log");
         if count > 0 {
             self.scroll_handle
                 .scroll_to_item(count - 1, ScrollStrategy::Bottom);
@@ -353,7 +357,7 @@ impl LogOutputView {
     }
 
     pub fn jump_to_line(&mut self, line_index: usize, cx: &mut Context<Self>) {
-        info!(line_index, "Jumping to line in LogOutputView");
+        debug!(line_index, "Jumping to a line");
         self.set_follow_tail(follows_after_jump(Jump::Line), cx);
         self.selection.select_only(line_index);
         self.flash_row = Some(RowFlash {
@@ -367,7 +371,7 @@ impl LogOutputView {
 
     pub fn copy_selection(&mut self, window: &Window, cx: &Context<Self>) {
         if self.selection.is_empty() {
-            warn!("Copy selection invoked with empty selection; nothing to copy");
+            debug!("Nothing selected to copy");
             return;
         }
         let plan = self
@@ -375,6 +379,7 @@ impl LogOutputView {
             .read(cx)
             .line_copy(self.selection.rows().ranges().iter().cloned());
         let lines = plan.line_count();
+        let path = plan.path().to_owned();
         let generation = self.content_generation;
         debug!(lines, "Reading selected log rows to copy");
         self.copy_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -389,16 +394,25 @@ impl LogOutputView {
                     debug!("File content replaced during copy; dropping it");
                     return;
                 }
-                finish_copy(result.map(|spans| spans.join("\n")), lines, window, cx);
+                finish_copy(
+                    result.map(|spans| spans.join("\n")),
+                    lines,
+                    Some(&path),
+                    window,
+                    cx,
+                );
             });
             if let Err(err) = updated {
-                debug!(error = ?err, "Log view closed before the copy finished");
+                debug!(
+                    error = error_field(&*err),
+                    "Log view closed before the copy finished"
+                );
             }
         }));
     }
 
     fn handle_row_click(&mut self, row_ix: usize, shift: bool, cmd_or_ctrl: bool, cx: &mut Context<Self>) {
-        trace!(row_ix, shift, cmd_or_ctrl, "LogOutputView row clicked");
+        trace!(row_ix, shift, cmd_or_ctrl, "Log row clicked");
         self.selection.click(row_ix, shift, cmd_or_ctrl);
         self.flash_row = None;
         cx.notify();

@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use tracing::{debug, error, info, trace, warn};
 use watch_tower_config::app_dirs;
+use watch_tower_config::error_field;
 use watch_tower_localization::translate;
 
 fn source_custom_themes_dir() -> Option<PathBuf> {
@@ -38,12 +39,16 @@ fn source_custom_themes_dir() -> Option<PathBuf> {
             if custom_themes.exists() {
                 Some(custom_themes)
             } else {
-                debug!("No custom themes found");
+                trace!("No custom themes folder");
                 None
             }
         }
-        Err(e) => {
-            warn!("Failed to get app directories: {e}");
+        Err(err) => {
+            // Logged once at startup.
+            debug!(
+                error = error_field(&err),
+                "No configuration folder to find custom themes in"
+            );
             None
         }
     }
@@ -56,7 +61,7 @@ fn source_custom_themes_dir() -> Option<PathBuf> {
 /// that as a warning. It doesn't check a font the application chose.
 pub fn init_gpui_kit(cx: &mut App) {
     if let Err(err) = mono_font::register(cx) {
-        error!("Failed to load the bundled font: {err}");
+        error!(error = %err, "Couldn't load the bundled font");
         gpui_kit::init(cx);
         return;
     }
@@ -78,14 +83,20 @@ pub fn init_gpui_kit(cx: &mut App) {
 pub fn init_and_watch(cx: &mut App) {
     desktop::watch(cx);
     if let Some(dir) = source_custom_themes_dir() {
-        info!(themes_dir = %dir.display(), "Watching the custom source themes directory");
+        info!(path = %dir.display(), "Watching the custom themes folder");
+        let watched = dir.clone();
+        let path = dir.clone();
         if let Err(err) = ThemeRegistry::watch_dir(dir, cx, move |cx| {
-            trace!("Theme directory changed event triggered");
             load_bundled_themes(cx);
+            debug!(
+                path = %watched.display(),
+                themes = ThemeRegistry::global(cx).themes().len(),
+                "Reloaded the themes after the custom themes folder changed"
+            );
             apply_configured_theme(cx);
         }) {
             load_bundled_themes(cx);
-            error!("Failed to watch themes directory: {err}");
+            error!(path = %path.display(), error = error_field(&*err), "Couldn't watch the custom themes folder");
         }
     } else {
         debug!("No custom themes directory found, using only bundled themes");
@@ -98,7 +109,11 @@ pub fn load_bundled_themes(cx: &mut App) {
     for &(file, json) in crate::resources::THEMES {
         match registry.load_themes_from_str(json) {
             Ok(()) => trace!(file, "Loaded bundled theme file"),
-            Err(err) => error!(file, "Failed to parse bundled theme file: {err}"),
+            Err(err) => error!(
+                file,
+                error = error_field(&*err),
+                "Couldn't parse a bundled theme file"
+            ),
         }
     }
 }
@@ -113,7 +128,7 @@ pub fn apply_for_appearance(is_dark: bool, cx: &mut App) {
     if desktop::is_followed(cx)
         && let Some(theme) = desktop::load(cx)
     {
-        info!(mode = ?theme.mode, "Applying the desktop's theme");
+        debug!(mode = ?theme.mode, "Applying the desktop's theme");
         AppState::set_level_colors(LevelColors::default(), cx);
         install(Rc::new(theme), cx);
         return;
@@ -129,12 +144,12 @@ pub fn apply_theme_by_name(name: &str, cx: &mut App) {
     let Some(theme_cfg) = ThemeRegistry::global(cx).themes().get(name).cloned() else {
         warn!(
             theme = name,
-            "Theme not found in ThemeRegistry; keeping active theme"
+            "The configured theme isn't installed; keeping the current one"
         );
         return;
     };
 
-    info!(theme = name, mode = ?theme_cfg.mode, "Applying theme");
+    debug!(theme = name, mode = ?theme_cfg.mode, "Applying the theme");
     let level_colors = source_custom_themes_dir()
         .and_then(|dir| LevelColors::load(&dir, name))
         .unwrap_or_else(|| LevelColors::bundled(name));

@@ -43,7 +43,8 @@ use gpui_kit::{
     Window, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
 };
 use shortcuts::ShortcutsEditor;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
+use watch_tower_config::error_field;
 use watch_tower_localization::translate;
 
 fn fuzzy_matches(query: &str, terms: &[String]) -> bool {
@@ -154,7 +155,11 @@ fn close_if_over_another_window(cx: &mut App) {
     if cx.windows().contains(&window)
         && let Err(err) = window.update(cx, |_, window, _| window.remove_window())
     {
-        warn!(error = %err, "Failed to close the Settings window");
+        // It closed before this ran.
+        debug!(
+            error = error_field(&*err),
+            "Couldn't close the Settings window"
+        );
     }
 }
 
@@ -243,7 +248,7 @@ impl SettingsView {
             }
             Some(Err(_)) | None => None,
         };
-        info!("Opening the Settings window");
+        debug!("Opening the Settings window");
         ShortcutRecorder::stop(cx);
         let (bounds, display_id) = settings_window_bounds(parent, cx);
         let options = WindowOptions {
@@ -284,7 +289,10 @@ impl SettingsView {
                         window,
                         parent: parent_window,
                     }),
-                    Err(err) => warn!(error = %err, "Failed to open the Settings window"),
+                    Err(err) => warn!(
+                        error = error_field(&*err),
+                        "Couldn't open the Settings window"
+                    ),
                 }
                 // The main window may have closed in the meantime.
                 main_windows::quit_if_unused(cx);

@@ -19,19 +19,31 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, ClipboardItem, Window};
-use tracing::{error, info, warn};
+use std::path::Path;
+use tracing::{debug, info, warn};
+use watch_tower_config::error_field;
 use watch_tower_localization::translate;
 use watch_tower_tail::LineCopyError;
 
-pub fn finish_copy(result: Result<String, LineCopyError>, lines: usize, window: &mut Window, cx: &mut App) {
+/// Puts the copied text on the clipboard, or tells the user why it can't.
+/// This is the one place a failed copy is logged; `path` is the file the
+/// rows were read from, if any were.
+pub fn finish_copy(
+    result: Result<String, LineCopyError>,
+    lines: usize,
+    path: Option<&Path>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     match result {
         Ok(text) if text.is_empty() => {}
         Ok(text) => {
-            info!(lines, bytes = text.len(), "Copying rows to the clipboard");
+            debug!(lines, bytes = text.len(), "Copying rows to the clipboard");
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
         Err(LineCopyError::TooLarge { limit }) => {
-            warn!(lines, limit, "Selection too large to copy");
+            // Refused, and explained to the user.
+            info!(lines, limit, "Selection too large to copy");
             window.push_notification(
                 Notification::warning(translate!("copy-too-large", {
                     "megabytes" => limit / (1024 * 1024)
@@ -41,7 +53,13 @@ pub fn finish_copy(result: Result<String, LineCopyError>, lines: usize, window: 
             );
         }
         Err(LineCopyError::Io { source: err }) => {
-            error!(lines, error = %err, "Reading rows to copy failed");
+            warn!(
+                lines,
+                path = path.map(|path| tracing::field::display(path.display())),
+                kind = %err.kind(),
+                error = error_field(&err),
+                "Couldn't read the rows to copy"
+            );
             window.push_notification(
                 Notification::error(translate!("copy-failed")).title(translate!("copy-failed-title")),
                 cx,

@@ -82,6 +82,18 @@ pub enum Role {
     Standalone,
 }
 
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Client => "client",
+            Self::WaitingClient => "waiting client",
+            Self::Desktop => "desktop",
+            Self::Server => "server",
+            Self::Standalone => "standalone",
+        })
+    }
+}
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -101,6 +113,31 @@ pub enum Command {
         /// The file to write to; `None` writes to stdout.
         output: Option<PathBuf>,
     },
+}
+
+impl std::fmt::Display for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Open {
+                files,
+                role,
+                new_window,
+            } => {
+                write!(f, "open {} files as {role}", files.len())?;
+                if *new_window {
+                    f.write_str(" in a new window")?;
+                }
+                for file in files {
+                    write!(f, "; {}", file.display())?;
+                }
+                Ok(())
+            }
+            Self::Completions { shell, output } => match output {
+                Some(output) => write!(f, "write {shell} completions to {}", output.display()),
+                None => write!(f, "write {shell} completions to stdout"),
+            },
+        }
+    }
 }
 
 /// Parses `args`, the program name first. Nothing is loaded or set up; a

@@ -32,7 +32,7 @@ use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Hsla, IntoElement, SharedString, Window, div};
-use tracing::info;
+use tracing::debug;
 use watch_tower_config::{ShortcutDisplay, ShortcutsConfig};
 use watch_tower_localization::translate;
 
@@ -173,7 +173,7 @@ impl ShortcutsEditor {
 
     fn reset_all(window: &mut Window, cx: &mut App) {
         let previous = config(cx).clone();
-        info!("Resetting all keyboard shortcuts");
+        debug!("Resetting all keyboard shortcuts");
         ShortcutRecorder::stop(cx);
         AppState::update(cx, Changed::SHORTCUTS, |config| {
             config.shortcuts.reset_all();
@@ -190,7 +190,7 @@ impl ShortcutsEditor {
                         .label(translate!("settings-rule-undo"))
                         .on_click(cx.listener(move |notification, _, window, cx| {
                             let previous = previous.clone();
-                            info!("Restoring keyboard shortcuts");
+                            debug!("Restoring keyboard shortcuts");
                             AppState::update(cx, Changed::SHORTCUTS, |config| {
                                 // Undo restores the keys only, not a display change made since.
                                 let display = config.shortcuts.display;

@@ -26,7 +26,7 @@ use crate::file_index::read_line_capped;
 use snafu::{ResultExt as _, Snafu};
 use std::io::{self, BufReader, Seek, SeekFrom};
 use std::path::PathBuf;
-use tracing::{error, trace};
+use tracing::trace;
 
 /// The most text one copy puts on the clipboard.
 pub const MAX_COPY_BYTES: usize = 64 * 1024 * 1024;
@@ -64,6 +64,12 @@ pub enum LineCopyError {
 }
 
 impl LineCopy {
+    /// The file the lines are read from.
+    #[must_use]
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     /// How many lines the copy reads.
     #[must_use]
     pub fn line_count(&self) -> usize {
@@ -78,9 +84,7 @@ impl LineCopy {
     /// [`LineCopyError::Io`] if the file can't be read.
     pub fn read(&self, limit: usize) -> Result<Vec<String>, LineCopyError> {
         trace!(path = %self.path.display(), spans = self.spans.len(), "Reading lines for copy");
-        let mut file = super::open_regular_file(&self.path)
-            .inspect_err(|err| error!(path = %self.path.display(), error = %err, "Failed to open file for copy"))
-            .context(IoSnafu)?;
+        let mut file = super::open_regular_file(&self.path).context(IoSnafu)?;
         let mut used = 0usize;
         let mut raw = Vec::new();
         let mut out = Vec::with_capacity(self.spans.len());

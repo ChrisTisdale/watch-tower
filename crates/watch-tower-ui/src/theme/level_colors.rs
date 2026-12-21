@@ -32,6 +32,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 use tracing::{debug, warn};
+use watch_tower_config::error_field;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LevelColors {
@@ -39,6 +40,27 @@ pub struct LevelColors {
     pub warning: Option<Hsla>,
     pub info: Option<Hsla>,
     pub debug: Option<Hsla>,
+}
+
+impl std::fmt::Display for LevelColors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let levels = [
+            ("error", self.error),
+            ("warning", self.warning),
+            ("info", self.info),
+            ("debug", self.debug),
+        ];
+        for (index, (level, color)) in levels.into_iter().enumerate() {
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            match color {
+                Some(color) => write!(f, "{level} {color}")?,
+                None => write!(f, "{level} default")?,
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -95,9 +117,16 @@ impl LevelColors {
 
     #[must_use]
     pub fn load(dir: &Path, name: &str) -> Option<Self> {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            warn!(dir = %dir.display(), "Can't read the themes directory for level colors");
-            return None;
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                warn!(
+                    path = %dir.display(),
+                    error = error_field(&err),
+                    "Can't read the custom themes folder for level colors"
+                );
+                return None;
+            }
         };
 
         for entry in entries.flatten() {
@@ -106,10 +135,15 @@ impl LevelColors {
                 continue;
             }
 
-            if let Ok(json) = std::fs::read_to_string(&path)
-                && let Some(colors) = Self::from_json(&json, name)
-            {
-                debug!(theme = name, path = %path.display(), ?colors, "Loaded log level colors");
+            let json = match std::fs::read_to_string(&path) {
+                Ok(json) => json,
+                Err(err) => {
+                    debug!(path = %path.display(), error = error_field(&err), "Skipped an unreadable theme file");
+                    continue;
+                }
+            };
+            if let Some(colors) = Self::from_json(&json, name) {
+                debug!(theme = name, path = %path.display(), %colors, "Loaded log level colors");
                 return Some(colors);
             }
         }

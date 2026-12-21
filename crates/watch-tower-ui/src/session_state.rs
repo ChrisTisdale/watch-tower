@@ -21,8 +21,9 @@ use gpui_kit::component::dock::DockAreaState;
 use gpui_kit::{App, AppContext as _, Bounds, Context, Entity, Global, Pixels, point, px, size};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use tracing::{debug, warn};
+use tracing::{debug, trace, warn};
 use watch_tower_config::DEFAULT_RECENT_FILES_LIMIT;
+use watch_tower_config::error_field;
 
 const STATE_FILE: &str = "session.toml";
 const STATE_VERSION: u32 = 1;
@@ -86,6 +87,12 @@ impl WindowGeometry {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WindowKey(u64);
 
+impl std::fmt::Display for WindowKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SavedWindow {
     #[serde(skip)]
@@ -127,15 +134,26 @@ impl SessionState {
     #[must_use]
     pub fn load_from(dir: &Path) -> Self {
         let path = Self::file_in(dir);
-        std::fs::read_to_string(&path).map_or_else(
-            |_| Self::default(),
-            |text| {
-                Self::parse(&text).unwrap_or_else(|err| {
-                    warn!(path = %path.display(), error = %err, "Ignoring unreadable session state");
-                    Self::default()
-                })
-            },
-        )
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            // The first run has none.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                debug!(path = %path.display(), "No saved session state");
+                return Self::default();
+            }
+            Err(err) => {
+                warn!(
+                    path = %path.display(),
+                    error = error_field(&err),
+                    "Can't read the saved session state; starting without it"
+                );
+                return Self::default();
+            }
+        };
+        Self::parse(&text).unwrap_or_else(|err| {
+            warn!(path = %path.display(), error = %err, "Ignoring unreadable session state");
+            Self::default()
+        })
     }
 
     fn parse(text: &str) -> Result<Self, String> {
@@ -161,8 +179,12 @@ impl SessionState {
                 std::fs::rename(&tmp, &path)
             });
         match result {
-            Ok(()) => debug!(path = %path.display(), "Saved session state"),
-            Err(err) => warn!(path = %path.display(), error = %err, "Failed to save session state"),
+            Ok(()) => trace!(path = %path.display(), "Saved session state"),
+            Err(err) => warn!(
+                path = %path.display(),
+                error = error_field(&err),
+                "Couldn't save the session state"
+            ),
         }
     }
 
@@ -215,7 +237,8 @@ impl Global for GlobalSessionStore {}
 impl SessionStore {
     pub fn init(cx: &mut App) {
         let dir = watch_tower_config::app_dirs()
-            .inspect_err(|err| warn!(error = %err, "The session state can't be loaded or saved"))
+            // Logged once at startup.
+            .inspect_err(|err| debug!(error = error_field(err), "The session state can't be loaded or saved"))
             .ok()
             .map(|dirs| dirs.state_dir.clone());
         Self::set_global(dir, cx);

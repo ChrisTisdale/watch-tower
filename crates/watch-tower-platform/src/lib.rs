@@ -88,7 +88,10 @@ pub fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
     match image::load_from_memory_with_format(PNG, image::ImageFormat::Png) {
         Ok(icon) => Some(std::sync::Arc::new(icon.into_rgba8())),
         Err(err) => {
-            tracing::warn!(error = %err, "Failed to decode the window icon");
+            tracing::warn!(
+                error = error_field(&err),
+                "Failed to decode the window icon"
+            );
             None
         }
     }
@@ -134,4 +137,11 @@ mod macos {
             app.setApplicationIconImage(Some(&image));
         }
     }
+}
+
+/// An error as a log field, so its causes are written too: as
+/// `error = error_field(&err)`, the log shows `error=… error.sources=[…]`.
+#[must_use]
+pub fn error_field<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a (dyn std::error::Error + 'static) {
+    error
 }

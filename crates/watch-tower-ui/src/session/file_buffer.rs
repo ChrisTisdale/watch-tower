@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
-use tracing::{debug, info, trace};
+use tracing::{debug, trace};
 use watch_tower_tail::tail_state::{PageJob, TailState};
 use watch_tower_tail::watcher::start_watcher;
 use watch_tower_tail::{DisplayLine, LineCopy, ReadProblem};
@@ -44,7 +44,7 @@ pub struct FileBufferModel {
 
 impl FileBufferModel {
     pub fn open(path: PathBuf, cx: &mut Context<Self>) -> Self {
-        info!(path = %path.display(), "Opening file buffer model and starting live tail watcher");
+        debug!(path = %path.display(), "Opening the file and watching it for changes");
         let dirty = Arc::new(AtomicBool::new(false));
         let poll_task = Some(Self::start_coalesce_loop(Arc::clone(&dirty), cx));
         let mut model = Self {

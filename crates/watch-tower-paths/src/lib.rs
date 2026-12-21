@@ -26,9 +26,12 @@ use error::{CanonicalizeSnafu, HomeDirectorySnafu, StripPrefixSnafu};
 use snafu::ResultExt;
 use std::env;
 use std::path::{Path, PathBuf};
-use tracing::{debug, trace, warn};
+use tracing::trace;
 
 /// Expands a leading `~` to the home directory and canonicalizes the result.
+///
+/// Callers often probe paths that may not exist, so nothing is logged above
+/// `trace`; the caller decides what a failure means.
 ///
 /// # Errors
 /// Fails when the home directory is unknown or the path can't be canonicalized.
@@ -37,17 +40,12 @@ pub fn resolve_path(path: &Path) -> Result<PathBuf, ResolveError> {
     if !path.starts_with("~") {
         let path = path
             .canonicalize()
-            .inspect_err(|err| warn!(path = %path.display(), error = %err, "Failed to canonicalize path"))
             .with_context(|_| CanonicalizeSnafu { path })?;
-
-        debug!(path = %path.display(), "Direct path canonicalized successfully");
+        trace!(path = %path.display(), "Canonicalized the path");
         return Ok(path);
     }
 
-    let home_dir = env::home_dir().ok_or_else(|| {
-        warn!(path = %path.display(), "Unable to determine user home directory");
-        HomeDirectorySnafu { path }.build()
-    })?;
+    let home_dir = env::home_dir().ok_or_else(|| HomeDirectorySnafu { path }.build())?;
 
     let path = path
         .strip_prefix("~")
@@ -56,14 +54,10 @@ pub fn resolve_path(path: &Path) -> Result<PathBuf, ResolveError> {
     let resolved_path = home_dir.join(path);
     let canonical = resolved_path
         .canonicalize()
-        .inspect_err(
-            |err| warn!(path = %resolved_path.display(), error = %err, "Failed to canonicalize home-relative path"),
-        )
         .with_context(|_| CanonicalizeSnafu {
             path: &resolved_path,
         })?;
-
-    debug!(path = %canonical.display(), "Home-relative path canonicalized successfully");
+    trace!(path = %canonical.display(), "Canonicalized the home-relative path");
     Ok(canonical)
 }
 
@@ -77,17 +71,14 @@ pub fn resolve_home_path(path: &Path) -> Result<PathBuf, ResolveError> {
         return Ok(path.to_path_buf());
     }
 
-    let home_dir = env::home_dir().ok_or_else(|| {
-        warn!(path = %path.display(), "Unable to determine user home directory");
-        HomeDirectorySnafu { path }.build()
-    })?;
+    let home_dir = env::home_dir().ok_or_else(|| HomeDirectorySnafu { path }.build())?;
 
     let path = path
         .strip_prefix("~")
         .with_context(|_| StripPrefixSnafu { prefix: "~", path })?;
 
     let resolved_path = home_dir.join(path);
-    debug!(path = %resolved_path.display(), "Resolved home-relative path");
+    trace!(path = %resolved_path.display(), "Expanded the home-relative path");
     Ok(resolved_path)
 }
 
