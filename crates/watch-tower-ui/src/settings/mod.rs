@@ -582,7 +582,6 @@ mod window_tests {
         });
         for id in &menus {
             let before = config(cx);
-            // The button is named for its setting and the current choice.
             let label = shown(cx, id);
             let current = label
                 .rsplit_once(": ")
@@ -798,7 +797,6 @@ mod window_tests {
         pick(cx, &translate!("delete"));
         assert_eq!(ids(cx), start[1..], "deleted");
         assert!(exists(cx, "undo-delete-rule"), "deleting offers to undo");
-        // Let the notification slide in.
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(500));
         cx.run_until_parked();

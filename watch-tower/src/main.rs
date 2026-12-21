@@ -132,8 +132,6 @@ fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: bool) {
             return;
         }
     };
-    // Files go to the current window unless `-n` asks for a new one; the
-    // server opens a new window for a request without files.
     if from_desktop {
         match server::bind(&scope) {
             Ok(Bind::Bound(endpoint)) => {

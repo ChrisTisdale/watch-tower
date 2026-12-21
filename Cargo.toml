@@ -22,7 +22,7 @@ clap = { version = "4.6.10", features = ["derive", "unicode", "wrap_help"] }
 clap_complete = { version = "4.6.12" }
 fluent = { version = "0.17.0" }
 grep = { version = "0.4.2" }
-gpui-kit = { version = "1.0.0" }
+gpui-kit = { version = "1.1.0" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 icu = { version = "2.4.0" }
 jiff = { version = "1.1.1" }

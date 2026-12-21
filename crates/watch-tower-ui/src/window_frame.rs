@@ -234,7 +234,6 @@ fn window_button(button: WindowButton, maximized: bool, cx: &App) -> AnyElement 
         WindowButton::Maximize => ("window-maximize", IconName::WindowMaximize),
         WindowButton::Close => ("window-close", IconName::WindowClose),
     };
-    // The names the window menu gives the same commands.
     let name = match button {
         WindowButton::Minimize => translate!("menu-minimize-window"),
         WindowButton::Maximize => translate!("menu-maximize-window"),
@@ -378,7 +377,6 @@ mod tests {
             window.click("window-close", cx);
         });
         cx.run_until_parked();
-        // The window is gone, so ask the app rather than the window.
         assert!(!cx.cx.update(|cx| cx.windows().contains(&handle)));
     }
 
