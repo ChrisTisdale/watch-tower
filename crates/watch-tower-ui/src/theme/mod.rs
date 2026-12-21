@@ -93,7 +93,7 @@ pub fn init_and_watch(cx: &mut App) {
     }
 }
 
-fn load_bundled_themes(cx: &mut App) {
+pub fn load_bundled_themes(cx: &mut App) {
     let registry = ThemeRegistry::global_mut(cx);
     for &(file, json) in crate::resources::THEMES {
         match registry.load_themes_from_str(json) {
@@ -184,7 +184,93 @@ pub fn available_themes(cx: &App) -> Vec<ThemeOption> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::TestAppContext;
+    use crate::highlight_engine::{MIN_TEXT_CONTRAST, contrast_ratio, ensure_contrast};
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::{Hsla, TestAppContext};
+
+    /// Text the app draws as each theme gives it, and on what.
+    fn plain_text(theme: &Theme) -> [(&'static str, Hsla, Hsla); 2] {
+        [
+            (
+                "foreground on background",
+                theme.foreground,
+                theme.background,
+            ),
+            ("active tab text", theme.foreground, theme.tab_active),
+        ]
+    }
+
+    /// Text the app passes through `ensure_contrast` first.
+    fn adjusted_text(theme: &Theme) -> [(&'static str, Hsla, Hsla); 7] {
+        [
+            (
+                "muted on background",
+                theme.muted_foreground,
+                theme.background,
+            ),
+            (
+                "muted on the tab bar",
+                theme.muted_foreground,
+                theme.tab_bar,
+            ),
+            (
+                "muted on the title bar",
+                theme.muted_foreground,
+                theme.title_bar,
+            ),
+            ("warning on background", theme.warning, theme.background),
+            ("danger on background", theme.danger, theme.background),
+            (
+                "the new matches tag",
+                theme.primary_foreground,
+                theme.primary,
+            ),
+            (
+                "primary button text",
+                theme.button_primary_foreground,
+                theme.button_primary,
+            ),
+        ]
+    }
+
+    #[gpui_kit::test]
+    fn every_bundled_theme_keeps_its_text_readable(cx: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        cx.update(|cx| {
+            init_gpui_kit(cx);
+            cx.set_global(crate::test_support::app_state(tmp.path()));
+            load_bundled_themes(cx);
+            let themes: Vec<_> = ThemeRegistry::global(cx)
+                .sorted_themes()
+                .into_iter()
+                .cloned()
+                .collect();
+            assert!(themes.len() > 20, "the bundled themes loaded");
+            let mut unreadable = Vec::new();
+            for theme in themes {
+                let name = theme.name.clone();
+                install(theme, cx);
+                let theme = cx.theme();
+                for (role, text, background) in plain_text(theme) {
+                    let ratio = contrast_ratio(text, background.opacity(1.0));
+                    if ratio < MIN_TEXT_CONTRAST {
+                        unreadable.push(format!("{name}: {role} is {ratio:.2}"));
+                    }
+                }
+                for (role, text, background) in adjusted_text(theme) {
+                    let shown = ensure_contrast(text, background, MIN_TEXT_CONTRAST);
+                    let ratio = contrast_ratio(shown, background.opacity(1.0));
+                    if ratio < MIN_TEXT_CONTRAST {
+                        unreadable.push(format!("{name}: {role} is {ratio:.2} even adjusted"));
+                    }
+                }
+            }
+            assert!(
+                unreadable.is_empty(),
+                "text below {MIN_TEXT_CONTRAST}:1: {unreadable:#?}"
+            );
+        });
+    }
 
     #[gpui_kit::test]
     fn gpui_kit_starts_with_the_bundled_font_and_its_default_themes(cx: &TestAppContext) {

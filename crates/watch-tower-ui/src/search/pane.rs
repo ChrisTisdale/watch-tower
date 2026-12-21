@@ -484,6 +484,13 @@ impl SearchPane {
         &self.options
     }
 
+    /// The results, for tests that drive a whole tab.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn results_view(&self) -> &Entity<SearchResultsView> {
+        &self.results_view
+    }
+
     #[must_use]
     pub fn has_query(&self, cx: &App) -> bool {
         !self.query_input.read(cx).value().is_empty()
@@ -812,7 +819,11 @@ impl SearchPane {
                 .px_1p5()
                 .rounded_full()
                 .bg(theme.primary)
-                .text_color(theme.primary_foreground)
+                .text_color(ensure_contrast(
+                    theme.primary_foreground,
+                    theme.primary,
+                    MIN_TEXT_CONTRAST,
+                ))
                 .text_xs()
                 .whitespace_nowrap()
                 .child(translate!("search-match-new", { "count" => self.new_matches }))
@@ -1082,9 +1093,9 @@ impl Render for SearchPane {
 mod tests {
     use super::*;
     use crate::session::log_output_view::follow_target;
-    use gpui_kit::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
+    use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{Bounds, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
     use std::io::Write as _;
-    use watch_tower_config::AppConfig;
 
     fn cursor(generation: u64, len: u64, limit_reached: bool) -> SearchCursor {
         SearchCursor {
@@ -1104,7 +1115,7 @@ mod tests {
         std::fs::write(&path, "match\n".repeat(500)).expect("write file");
         cx.update(|cx| {
             gpui_kit::init(cx);
-            cx.set_global(AppState::new(AppConfig::default()));
+            cx.set_global(crate::test_support::app_state(tmp.path()));
         });
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let (pane, cx) =
@@ -1191,7 +1202,7 @@ mod tests {
         std::fs::write(&path, "match\nmatch\n").expect("write file");
         cx.update(|cx| {
             gpui_kit::init(cx);
-            cx.set_global(AppState::new(AppConfig::default()));
+            cx.set_global(crate::test_support::app_state(tmp.path()));
         });
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let (pane, cx) =
@@ -1240,7 +1251,7 @@ mod tests {
         std::fs::write(&path, "match\nmatch\n").expect("write file");
         cx.update(|cx| {
             gpui_kit::init(cx);
-            cx.set_global(AppState::new(AppConfig::default()));
+            cx.set_global(crate::test_support::app_state(tmp.path()));
         });
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let (pane, cx) =
@@ -1278,6 +1289,263 @@ mod tests {
         );
         assert_eq!(press(cx, "enter"), (3, Some(0)));
         assert_eq!(press(cx, "shift-enter"), (3, Some(2)));
+    }
+
+    /// Opens a search pane over a file holding `contents`, with its query
+    /// field focused. The folder holding the file goes with the returned guard.
+    fn open_pane<'a>(
+        cx: &'a mut TestAppContext,
+        contents: &str,
+    ) -> (
+        tempfile::TempDir,
+        Entity<SearchPane>,
+        &'a mut VisualTestContext,
+    ) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, contents).expect("write file");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(tmp.path()));
+        });
+        let buffer = cx.new(|cx| FileBufferModel::open(path, cx));
+        let (pane, cx) =
+            cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+        pane.update_in(cx, |pane, window, cx| pane.focus_input(window, cx));
+        cx.run_until_parked();
+        (tmp, pane, cx)
+    }
+
+    /// Types into the focused field and lets the debounced search finish.
+    fn type_and_search(cx: &mut VisualTestContext, text: &str) {
+        cx.update(|window, cx| window.input(text, cx));
+        cx.executor().advance_clock(SEARCH_DEBOUNCE * 2);
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut VisualTestContext, id: &'static str) {
+        cx.update(|window, cx| window.click(id, cx));
+        cx.run_until_parked();
+    }
+
+    fn control(cx: &mut VisualTestContext, id: &'static str) -> ElementSnapshot {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id)
+        })
+    }
+
+    fn is_disabled(cx: &mut VisualTestContext, id: &'static str) -> bool {
+        control(cx, id).disabled() == Some(true)
+    }
+
+    fn result_count(pane: &Entity<SearchPane>, cx: &VisualTestContext) -> usize {
+        pane.read_with(cx, |pane, cx| pane.results_view.read(cx).len())
+    }
+
+    /// Every control the pane draws, by its id, with where it is drawn. The
+    /// result rows are content, not controls, and are left out.
+    fn layout(cx: &mut VisualTestContext) -> Vec<(String, Bounds<Pixels>)> {
+        let rows = gpui_kit::ElementId::from("search-result-rows");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .elements()
+                .iter()
+                .filter(|element| !element.path().contains(&rows))
+                .map(|element| (format!("{:?}", element.path().last()), element.bounds()))
+                .collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn search_bar_layout_stays_fixed_while_typing(cx: &mut TestAppContext) {
+        let (_tmp, pane, cx) = open_pane(cx, "match\nother\n");
+        let empty = layout(cx);
+        assert!(
+            empty.len() >= 9,
+            "the bar's controls are observed: {empty:?}"
+        );
+
+        cx.update(|window, cx| window.input("mat", cx));
+        assert!(
+            pane.read_with(cx, |pane, _| pane.running.is_some()),
+            "waiting to search"
+        );
+        assert_eq!(layout(cx), empty, "while searching");
+
+        cx.executor().advance_clock(SEARCH_DEBOUNCE * 2);
+        cx.run_until_parked();
+        assert_eq!(result_count(&pane, cx), 1);
+        assert_eq!(layout(cx), empty, "with matches");
+
+        type_and_search(cx, "zzz");
+        assert_eq!(result_count(&pane, cx), 0);
+        assert_eq!(layout(cx), empty, "with no matches");
+
+        click(cx, "toggle-regex");
+        type_and_search(cx, "(");
+        assert!(pane.read_with(cx, |pane, _| pane.error.is_some()));
+        assert_eq!(layout(cx), empty, "with an invalid pattern");
+    }
+
+    #[gpui_kit::test]
+    fn every_search_control_has_an_accessible_name(cx: &mut TestAppContext) {
+        let (_tmp, _pane, cx) = open_pane(cx, "match\nmatch\n");
+        type_and_search(cx, "match");
+        let checked = cx.update(crate::test_support::assert_controls_are_named);
+        assert!(checked >= 9, "checked {checked} controls");
+    }
+
+    #[gpui_kit::test]
+    fn copy_all_puts_every_match_on_the_clipboard(cx: &mut TestAppContext) {
+        let (_tmp, _pane, cx) = open_pane(cx, "error one\nfine\nerror two\n");
+        assert!(is_disabled(cx, "copy-all-results"), "nothing to copy yet");
+        type_and_search(cx, "error");
+        click(cx, "copy-all-results");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(
+            copied
+                .as_deref()
+                .map(str::lines)
+                .map(Iterator::collect::<Vec<_>>),
+            Some(vec!["error one", "error two"])
+        );
+    }
+
+    #[gpui_kit::test]
+    fn typing_searches_once_typing_pauses(cx: &mut TestAppContext) {
+        let (_tmp, pane, cx) = open_pane(cx, "match\nmatch\nother\n");
+        for character in ["m", "a", "t"] {
+            cx.update(|window, cx| window.input(character, cx));
+            cx.executor().advance_clock(SEARCH_DEBOUNCE / 2);
+            cx.run_until_parked();
+            assert_eq!(result_count(&pane, cx), 0, "no search while typing");
+        }
+        cx.executor().advance_clock(SEARCH_DEBOUNCE);
+        cx.run_until_parked();
+        assert_eq!(result_count(&pane, cx), 2);
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.searched_query.clone()),
+            Some("mat".to_owned())
+        );
+        assert!(!is_disabled(cx, "search-clear"));
+
+        click(cx, "search-clear");
+        pane.read_with(cx, |pane, cx| {
+            assert!(!pane.has_query(cx));
+            assert!(pane.searched_query.is_none());
+            assert!(pane.running.is_none(), "clearing cancels the search");
+            assert!(pane.results_view.read(cx).is_empty());
+        });
+        assert!(is_disabled(cx, "search-clear"));
+    }
+
+    #[gpui_kit::test]
+    fn match_toggles_search_again_and_show_whether_they_are_on(cx: &mut TestAppContext) {
+        let (_tmp, pane, cx) = open_pane(cx, "Match\nmatch\nmaxch\n");
+        type_and_search(cx, "match");
+        assert_eq!(result_count(&pane, cx), 2, "case ignored");
+        assert_eq!(control(cx, "toggle-case").checked(), Some(false));
+
+        click(cx, "toggle-case");
+        assert_eq!(result_count(&pane, cx), 1, "case matched");
+        assert_eq!(control(cx, "toggle-case").checked(), Some(true));
+        click(cx, "toggle-case");
+        assert_eq!(result_count(&pane, cx), 2);
+
+        pane.update_in(cx, |pane, window, cx| {
+            pane.query_input
+                .update(cx, |input, cx| input.set_value("ma.ch", window, cx));
+            pane.start_search(None, cx);
+        });
+        cx.executor().advance_clock(SEARCH_DEBOUNCE * 2);
+        cx.run_until_parked();
+        assert_eq!(result_count(&pane, cx), 0, "the dot is literal");
+        click(cx, "toggle-regex");
+        assert_eq!(result_count(&pane, cx), 3, "the dot matches anything");
+        assert_eq!(control(cx, "toggle-regex").checked(), Some(true));
+        assert_eq!(
+            control(cx, "input-state").label(),
+            Some(placeholder_for(true).as_str())
+        );
+    }
+
+    #[gpui_kit::test]
+    fn live_and_tail_toggles_show_their_state(cx: &mut TestAppContext) {
+        let (_tmp, pane, cx) = open_pane(cx, "match\n");
+        let toggles = |cx: &mut VisualTestContext| {
+            (
+                control(cx, "toggle-live-search").checked(),
+                control(cx, "tail-results").checked(),
+            )
+        };
+        assert_eq!(toggles(cx), (Some(false), Some(false)));
+        click(cx, "toggle-live-search");
+        assert_eq!(
+            toggles(cx),
+            (Some(true), Some(false)),
+            "turning live search on doesn't tail"
+        );
+        click(cx, "toggle-live-search");
+
+        click(cx, "tail-results");
+        assert_eq!(
+            toggles(cx),
+            (Some(true), Some(true)),
+            "tailing turns live search on"
+        );
+        click(cx, "tail-results");
+        assert_eq!(
+            toggles(cx),
+            (Some(true), Some(false)),
+            "and stopping leaves it on"
+        );
+        click(cx, "toggle-live-search");
+        assert!(!pane.read_with(cx, |pane, _| pane.is_live()));
+        assert_eq!(toggles(cx), (Some(false), Some(false)));
+        click(cx, "toggle-live-search");
+        assert_eq!(
+            toggles(cx),
+            (Some(true), Some(false)),
+            "live search alone doesn't tail"
+        );
+
+        click(cx, "tail-results");
+        click(cx, "toggle-live-search");
+        assert_eq!(
+            toggles(cx),
+            (Some(false), Some(false)),
+            "results can't tail without live search"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_invalid_pattern_shows_its_error_and_keeps_the_last_results(cx: &mut TestAppContext) {
+        let (_tmp, pane, cx) = open_pane(cx, "match\nmatch\n");
+        click(cx, "toggle-regex");
+        type_and_search(cx, "match");
+        assert_eq!(result_count(&pane, cx), 2);
+        assert!(!is_disabled(cx, "search-next"));
+
+        type_and_search(cx, "(");
+        let error = pane.read_with(cx, |pane, _| pane.error_text());
+        assert!(
+            error.as_deref().is_some_and(|error| !error.is_empty()),
+            "{error:?}"
+        );
+        assert_eq!(result_count(&pane, cx), 2, "the last results stay");
+        assert!(is_disabled(cx, "search-previous"));
+        assert!(is_disabled(cx, "search-next"));
+        assert!(!is_disabled(cx, "copy-all-results"));
+
+        cx.update(|window, cx| window.press("backspace", cx));
+        cx.executor().advance_clock(SEARCH_DEBOUNCE * 2);
+        cx.run_until_parked();
+        assert_eq!(pane.read_with(cx, |pane, _| pane.error_text()), None);
+        assert!(!is_disabled(cx, "search-next"));
     }
 
     #[test]

@@ -247,3 +247,206 @@ impl SettingsView {
 fn update(cx: &mut App, change: impl FnOnce(&mut Config)) {
     AppState::update(cx, Changed::empty(), change);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::choice::Choice;
+    use super::*;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{
+        Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
+        div,
+    };
+    use std::path::Path;
+    use watch_tower_config::AppConfig;
+
+    /// Every row of the General page, without the page around them.
+    struct Rows;
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(SettingsView::render_session_restore(cx))
+                .child(SettingsView::render_restore_search(cx))
+                .child(SettingsView::render_remember_recent(cx))
+                .child(SettingsView::render_recent_limit(cx))
+                .child(SettingsView::render_missing_recent(cx))
+                .child(SettingsView::render_confirm_close(cx))
+                .child(SettingsView::render_open_files_in(cx))
+                .child(SettingsView::render_keep_running(cx))
+        }
+    }
+
+    fn open_rows<'a>(cx: &'a mut TestAppContext, state_dir: &Path) -> &'a mut VisualTestContext {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(state_dir));
+            SessionStore::init_in(state_dir.to_path_buf(), cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Rows);
+        cx
+    }
+
+    fn config<T>(cx: &mut VisualTestContext, read: impl Fn(&Config) -> T) -> T {
+        cx.update(|_, cx| read(AppState::config(cx)))
+    }
+
+    fn choose<T: Choice>(cx: &mut VisualTestContext, id: &'static str, value: T) {
+        cx.update(|window, cx| window.click(id, cx));
+        cx.run_until_parked();
+        let item = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find_by_label(&value.label())
+        });
+        cx.simulate_click(item.bounds().center(), Modifiers::default());
+        cx.run_until_parked();
+        let shown = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).label().map(str::to_owned)
+        });
+        assert!(
+            shown.is_some_and(|label| label.ends_with(&format!(": {}", value.label()))),
+            "{id} shows its new choice"
+        );
+    }
+
+    fn checks_every_choice<T: Choice>(
+        cx: &mut VisualTestContext,
+        id: &'static str,
+        values: &[T],
+        read: impl Fn(&Config) -> T,
+    ) {
+        let first = config(cx, &read);
+        // Ends back on the first, so every choice is picked from another.
+        for &value in values
+            .iter()
+            .filter(|&&value| value != first)
+            .chain([&first])
+        {
+            choose(cx, id, value);
+            assert!(config(cx, &read) == value, "{id} wrote {}", value.label());
+        }
+    }
+
+    fn flip(cx: &mut VisualTestContext, id: &'static str, read: impl Fn(&Config) -> bool) {
+        let before = config(cx, &read);
+        cx.update(|window, cx| window.click(id, cx));
+        cx.run_until_parked();
+        assert_eq!(config(cx, &read), !before, "{id} flips its setting");
+        let checked = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).checked()
+        });
+        assert_eq!(checked, Some(!before), "{id} shows the new setting");
+    }
+
+    #[gpui_kit::test]
+    fn each_choice_writes_its_own_setting(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_rows(cx, tmp.path());
+        checks_every_choice(cx, "session-restore", SessionRestore::ALL, |c| {
+            c.startup.session_restore
+        });
+        checks_every_choice(cx, "missing-recent", MissingRecentFiles::ALL, |c| {
+            c.recent_files.missing
+        });
+        checks_every_choice(cx, "confirm-close", ConfirmClose::ALL, |c| {
+            c.windows.confirm_close
+        });
+        checks_every_choice(cx, "open-files-in", OpenFilesIn::ALL, |c| {
+            c.windows.open_files_in
+        });
+        checks_every_choice(cx, "recent-limit", &RECENT_LIMITS, |c| c.recent_files.limit);
+
+        let untouched = AppConfig::default();
+        assert!(
+            config(cx, |c| c == untouched.config()),
+            "each choice ends where it began, and nothing else changed"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn every_setting_control_has_an_accessible_name(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_rows(cx, tmp.path());
+        let checked = cx.update(crate::test_support::assert_controls_are_named);
+        assert!(checked >= 8, "checked {checked} controls");
+        cx.update(|window, cx| window.click("confirm-close", cx));
+        cx.run_until_parked();
+        cx.update(crate::test_support::assert_controls_are_named);
+    }
+
+    #[gpui_kit::test]
+    fn each_switch_flips_its_own_setting(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_rows(cx, tmp.path());
+        for _ in 0..2 {
+            flip(cx, "switch-restore-search", |c| c.startup.restore_search);
+            flip(cx, "switch-remember-recent", |c| c.recent_files.remember);
+            flip(cx, "switch-keep-running", |c| c.windows.keep_running);
+        }
+        let untouched = AppConfig::default();
+        assert!(config(cx, |c| c == untouched.config()));
+    }
+
+    #[gpui_kit::test]
+    fn fewer_recent_files_drops_the_oldest_and_forgetting_drops_them_all(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_rows(cx, tmp.path());
+        let recent = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                SessionStore::global(cx)
+                    .read(cx)
+                    .state()
+                    .recent_files
+                    .clone()
+            })
+        };
+        cx.update(|_, cx| {
+            choose_limit(cx, 10);
+            let store = SessionStore::global(cx);
+            for index in (0..8).rev() {
+                let path = tmp.path().join(format!("{index}.log"));
+                store.update(cx, |store, cx| store.add_recent(&path, cx));
+            }
+        });
+        assert_eq!(recent(cx).len(), 8);
+
+        choose(cx, "recent-limit", 5);
+        let kept = recent(cx);
+        assert_eq!(
+            kept,
+            (0..5)
+                .map(|index| tmp.path().join(format!("{index}.log")))
+                .collect::<Vec<_>>(),
+            "the newest are kept"
+        );
+
+        cx.update(|window, cx| window.click("switch-remember-recent", cx));
+        cx.run_until_parked();
+        assert_eq!(recent(cx), Vec::<std::path::PathBuf>::new());
+    }
+
+    fn choose_limit(cx: &mut App, limit: usize) {
+        update(cx, |config| config.recent_files.limit = limit);
+    }
+
+    #[gpui_kit::test]
+    fn a_limit_set_elsewhere_is_offered_with_the_others(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_rows(cx, tmp.path());
+        cx.update(|_, cx| choose_limit(cx, 7));
+        cx.update(|window, cx| window.click("recent-limit", cx));
+        cx.run_until_parked();
+        let offered: Vec<String> = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(gpui_kit::Role::MenuItem)
+                .iter()
+                .filter_map(|item| item.label().map(str::to_owned))
+                .collect()
+        });
+        assert_eq!(offered, ["5", "7", "10", "20", "50"]);
+    }
+}

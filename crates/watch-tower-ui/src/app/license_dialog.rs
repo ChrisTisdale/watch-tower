@@ -195,6 +195,41 @@ mod tests {
         assert_eq!(view.read_with(cx, |view, _| view.shown), None);
     }
 
+    #[gpui_kit::test]
+    fn every_license_opens_from_its_named_link_and_the_keyboard_works(cx: &mut TestAppContext) {
+        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|_, _| LicenseView::new());
+        cx.update(|window, _| window.activate_window());
+        let count = view.read_with(cx, |view, _| view.licenses.len());
+        let links = cx.update(|window, cx| {
+            crate::test_support::assert_controls_are_named(window, cx);
+            window.find_all_by_role(gpui_kit::Role::Link).len()
+        });
+        assert_eq!(links, count, "a link for each license");
+
+        for index in 0..count {
+            cx.update(|window, cx| window.click(("license", index), cx));
+            cx.run_until_parked();
+            assert_eq!(view.read_with(cx, |view, _| view.shown), Some(index));
+            cx.update(crate::test_support::assert_controls_are_named);
+            cx.update(|window, cx| window.click("license-back", cx));
+            cx.run_until_parked();
+            assert_eq!(view.read_with(cx, |view, _| view.shown), None);
+        }
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.press("enter", cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |view, _| view.shown),
+            Some(0),
+            "Enter opens the focused link"
+        );
+    }
+
     #[test]
     fn a_short_list_of_users_is_shown_whole() {
         assert_eq!(users_summary(&["one", "two"]), "one, two");

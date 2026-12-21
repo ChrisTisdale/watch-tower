@@ -1,0 +1,21 @@
+[package]
+name = "watch-tower-paths"
+version = { workspace = true }
+description = "Paths for Watch Tower: expanding `~`, making paths absolute and creating private directories."
+publish = false
+authors = { workspace = true }
+rust-version = { workspace = true }
+readme = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+snafu = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

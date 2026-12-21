@@ -63,7 +63,7 @@ const SAVE_BOUNDS_DEBOUNCE: Duration = Duration::from_millis(500);
 
 /// How long the window waits at startup for its files' paths to resolve. Local
 /// files take far less; a network file that takes longer opens unresolved.
-const STARTUP_RESOLVE_TIMEOUT: Duration = Duration::from_millis(100);
+pub const STARTUP_RESOLVE_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Files on the command line, whose paths are resolving in the background
 /// while the window opens.
@@ -92,11 +92,6 @@ impl StartupFiles {
         }
     }
 
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.paths.is_empty()
-    }
-
     /// The files with their keys. A path that takes too long is its own key,
     /// as it is when it can't be resolved.
     fn wait(self, cx: &App) -> Vec<ResolvedFile> {
@@ -106,13 +101,7 @@ impl StartupFiles {
             .block_with_timeout(STARTUP_RESOLVE_TIMEOUT, resolving)
             .unwrap_or_else(|_| {
                 warn!("Files are slow to resolve; opening them by the paths given");
-                paths
-                    .into_iter()
-                    .map(|path| ResolvedFile {
-                        key: path.clone(),
-                        path,
-                    })
-                    .collect()
+                ResolvedFile::unresolved(paths)
             })
     }
 }
@@ -123,10 +112,26 @@ impl Display for StartupFiles {
     }
 }
 
+/// A file to open, and the key that finds its tab again: its canonical path,
+/// or the path as given if that can't be found.
 #[derive(Debug)]
-struct ResolvedFile {
-    path: PathBuf,
-    key: PathBuf,
+pub struct ResolvedFile {
+    pub path: PathBuf,
+    pub key: PathBuf,
+}
+
+impl ResolvedFile {
+    /// Files whose paths took too long to resolve, by the paths given.
+    #[must_use]
+    pub fn unresolved(paths: Vec<PathBuf>) -> Vec<Self> {
+        paths
+            .into_iter()
+            .map(|path| Self {
+                key: path.clone(),
+                path,
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -268,7 +273,7 @@ impl WatchTower {
                     let before_len = this.open_sessions.len();
                     this.open_sessions
                         .retain(|session| area_ref.panel(PanelId::from(session.entity_id())).is_some());
-                    this.prune_file_keys();
+                    this.prune_file_keys(window, cx);
                     if before_len > 0 && this.open_sessions.is_empty() {
                         this.last_tab_closed(window, cx);
                     }
@@ -292,7 +297,7 @@ impl WatchTower {
         Self::notify_config_problem(window, cx);
         main_windows::add(window.window_handle(), key, cx.weak_entity(), cx);
         let view = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
+        crate::window_frame::close_when_asked(window, cx, move |window, cx| {
             view.update(cx, |this, cx| this.may_close(window, cx))
                 .unwrap_or(true)
         });
@@ -600,6 +605,20 @@ impl WatchTower {
         });
     }
 
+    /// Opens files a launch handed on, in this window, in the same turn.
+    /// Returns their tabs, whether opened now or already open.
+    pub fn open_resolved_files(
+        &mut self,
+        files: Vec<ResolvedFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<EntityId> {
+        files
+            .into_iter()
+            .map(|ResolvedFile { path, key }| self.open_resolved(path, key, window, cx))
+            .collect()
+    }
+
     /// Opens the tabs this window had in an earlier run. Like
     /// [`Self::open_startup_files`], it does so before the window first appears.
     pub fn restore_layout(layout: DockAreaState, window: &Window, cx: &mut Context<Self>) {
@@ -702,19 +721,21 @@ impl WatchTower {
         .detach();
     }
 
-    fn open_resolved(&mut self, path: PathBuf, key: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a tab for the file, or selects the one it has, and returns it.
+    fn open_resolved(&mut self, path: PathBuf, key: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> EntityId {
         if let Some(existing) = self
             .open_sessions
             .iter()
             .find(|s| self.file_keys.get(&s.entity_id()) == Some(&key) || s.read(cx).path() == path)
         {
             info!(path = %path.display(), "Activating existing tab for file");
-            let panel_id = PanelId::from(existing.entity_id());
+            let id = existing.entity_id();
+            let panel_id = PanelId::from(id);
             self.dock_area.update(cx, |area, cx| {
                 area.select_panel(panel_id, window, cx);
             });
             self.focus_tab(panel_id, window, cx);
-            return;
+            return id;
         }
 
         let logged_path = path.display().to_string();
@@ -725,6 +746,7 @@ impl WatchTower {
         });
         let height = search_pane_height(saved_height);
         let session = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
+        let id = session.entity_id();
         self.add_session(session.clone(), key, cx);
 
         debug!(path = %logged_path, total_open_tabs = self.open_sessions.len(), "Adding session panel to dock area");
@@ -735,11 +757,15 @@ impl WatchTower {
         });
         self.focus_tab(panel_id, window, cx);
         cx.notify();
+        id
     }
 
-    fn prune_file_keys(&mut self) {
+    /// Forgets what belonged to closed tabs, and tells the launches that
+    /// waited for them.
+    fn prune_file_keys(&mut self, window: &Window, cx: &mut App) {
         let open: HashSet<EntityId> = self.open_sessions.iter().map(Entity::entity_id).collect();
         self.file_keys.retain(|id, _| open.contains(id));
+        main_windows::tabs_changed(window.window_handle().window_id(), &open, cx);
     }
 
     /// Takes the focus back from the closed tab. Actions go to the focused
@@ -770,7 +796,7 @@ impl WatchTower {
         });
         self.open_sessions
             .retain(|s| s.entity_id() != session.entity_id());
-        self.prune_file_keys();
+        self.prune_file_keys(window, cx);
         if self.open_sessions.is_empty() {
             self.last_tab_closed(window, cx);
         }
@@ -995,7 +1021,7 @@ fn file_key(path: &Path) -> PathBuf {
 
 /// Finds the files' keys in the background, as a file on an unreachable
 /// network share can block for a long time.
-fn resolve_files(paths: Vec<PathBuf>, only_files: bool, cx: &App) -> Task<Vec<ResolvedFile>> {
+pub fn resolve_files(paths: Vec<PathBuf>, only_files: bool, cx: &App) -> Task<Vec<ResolvedFile>> {
     cx.background_executor().spawn(async move {
         paths
             .into_iter()
@@ -1043,14 +1069,12 @@ mod tests {
     use crate::commands::actions::CloseActiveTab;
     use crate::session::file_session_panel::FileSessionPanel;
     use crate::session_state::{SavedWindow, SessionStore};
-    use crate::state::AppState;
     use crate::style::SEARCH_PANE_HEIGHT;
     use gpui_kit::component::Root;
     use gpui_kit::component::dock::{DockPlacement, panel_handle};
     use gpui_kit::{AppContext as _, TestAppContext};
     use rstest::rstest;
     use std::path::Path;
-    use watch_tower_config::AppConfig;
 
     #[gpui_kit::test]
     fn closing_the_last_tab_focuses_the_window(cx: &mut TestAppContext) {
@@ -1059,7 +1083,7 @@ mod tests {
         std::fs::write(&path, "one\n").expect("write the log");
         cx.update(|cx| {
             gpui_kit::init(cx);
-            cx.set_global(AppState::new(AppConfig::default()));
+            cx.set_global(crate::test_support::app_state(tmp.path()));
             SessionStore::init_in(tmp.path().join("state"), cx);
         });
         let mut app = None;
@@ -1095,6 +1119,282 @@ mod tests {
 
         assert!(app.read_with(cx, |app, _| app.open_sessions.is_empty()));
         assert!(cx.update(|window, _| root.is_focused(window)));
+    }
+
+    /// Opens a window showing a tab for each of `names`, created in `dir`,
+    /// with the last one active.
+    fn open_tabs<'a>(
+        cx: &'a mut TestAppContext,
+        dir: &Path,
+        names: &[&str],
+    ) -> (
+        gpui_kit::Entity<WatchTower>,
+        &'a mut gpui_kit::VisualTestContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(dir));
+            SessionStore::init_in(dir.join("state"), cx);
+        });
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let key = SessionStore::global(cx).update(cx, |session, _| session.add_window(SavedWindow::default()));
+            let view = cx.new(|cx| WatchTower::new(key, window, cx));
+            app = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app = app.expect("the window was built");
+        cx.update(|window, _| window.activate_window());
+        for name in names {
+            let path = dir.join(name);
+            std::fs::write(&path, "one\n").expect("write the log");
+            app.update_in(cx, |app, window, cx| {
+                let session = cx.new(|cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
+                let panel = PanelId::from(session.entity_id());
+                app.open_sessions.push(session.clone());
+                app.dock_area.update(cx, |area, cx| {
+                    area.add_panel_view(
+                        panel_handle(session),
+                        DockPlacement::Center,
+                        None,
+                        window,
+                        cx,
+                    );
+                });
+                app.focus_tab(panel, window, cx);
+            });
+        }
+        cx.run_until_parked();
+        (app, cx)
+    }
+
+    fn open_names(app: &gpui_kit::Entity<WatchTower>, cx: &gpui_kit::VisualTestContext) -> Vec<String> {
+        app.read_with(cx, |app, cx| {
+            app.open_sessions
+                .iter()
+                .filter_map(|session| session.read(cx).path().file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect()
+        })
+    }
+
+    fn selected_tab(cx: &mut gpui_kit::VisualTestContext) -> Option<usize> {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            (0..3_usize).find(|&ix| {
+                window
+                    .try_find(("session-tab", ix))
+                    .is_some_and(|tab| tab.selected() == Some(true))
+            })
+        })
+    }
+
+    fn click(cx: &mut gpui_kit::VisualTestContext, id: impl Into<gpui_kit::ElementId>) {
+        use gpui_kit::test::TestWindowExt as _;
+        let id = id.into();
+        cx.update(|window, cx| window.click(id, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn clicking_a_tab_shows_its_file(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        assert_eq!(selected_tab(cx), Some(2), "the last opened");
+        click(cx, ("session-tab", 0_usize));
+        assert_eq!(selected_tab(cx), Some(0));
+        click(cx, ("session-tab", 1_usize));
+        assert_eq!(selected_tab(cx), Some(1));
+    }
+
+    #[gpui_kit::test]
+    fn a_tabs_close_button_closes_that_tab_only(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        click(cx, ("close-tab", 0_usize));
+        assert_eq!(open_names(&app, cx), ["b.log", "c.log"], "a background tab");
+        assert_eq!(selected_tab(cx), Some(1), "the shown tab stays shown");
+
+        click(cx, ("close-tab", 1_usize));
+        assert_eq!(open_names(&app, cx), ["b.log"], "the shown tab");
+        click(cx, ("close-tab", 0_usize));
+        assert!(open_names(&app, cx).is_empty(), "the last tab closes too");
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_list_shows_every_tab_and_opens_the_one_chosen(cx: &mut TestAppContext) {
+        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        click(cx, "tab-list");
+        let rows = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(gpui_kit::Role::ListBoxOption)
+                .iter()
+                .map(|row| (row.label().map(str::to_owned), row.selected()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            rows,
+            [
+                (Some("a.log".to_owned()), Some(false)),
+                (Some("b.log".to_owned()), Some(false)),
+                (Some("c.log".to_owned()), Some(true)),
+            ]
+        );
+
+        click(cx, ("tab-finder-row", 0_usize));
+        assert_eq!(selected_tab(cx), Some(0));
+        let still_open = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(("tab-finder-row", 0_usize)).is_some()
+        });
+        assert!(!still_open, "choosing closes the list");
+    }
+
+    #[gpui_kit::test]
+    fn typing_in_the_tab_list_filters_it_and_enter_opens_the_first(cx: &mut TestAppContext) {
+        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_app, cx) = open_tabs(cx, tmp.path(), &["api.log", "db.log", "web.log"]);
+        click(cx, "tab-list");
+        cx.update(|window, cx| window.input("db", cx));
+        cx.run_until_parked();
+        let rows = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find_all_by_role(gpui_kit::Role::ListBoxOption).len()
+        });
+        assert_eq!(rows, 1);
+        cx.update(|window, cx| window.press("enter", cx));
+        cx.run_until_parked();
+        assert_eq!(selected_tab(cx), Some(1));
+    }
+
+    #[gpui_kit::test]
+    fn every_window_control_has_an_accessible_name(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log"]);
+        let checked = cx.update(crate::test_support::assert_controls_are_named);
+        assert!(checked >= 15, "checked {checked} controls");
+        click(cx, "tab-list");
+        cx.update(crate::test_support::assert_controls_are_named);
+    }
+
+    fn tab_order(cx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            (0..10_usize)
+                .map_while(|ix| window.try_find(("session-tab", ix)))
+                .filter_map(|tab| tab.label().map(str::to_owned))
+                .filter_map(|path| {
+                    Path::new(&path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .collect()
+        })
+    }
+
+    fn press(cx: &mut gpui_kit::VisualTestContext, key: &str) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|window, cx| window.press(key, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn dropped_files_open_in_name_order_without_opening_one_twice(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log"]);
+        let dropped: Vec<_> = ["c10.log", "c9.log", "a.log"]
+            .iter()
+            .map(|name| {
+                let path = tmp.path().join(name);
+                std::fs::write(&path, "line\n").expect("write the log");
+                path
+            })
+            .collect();
+        let position = cx.update(|window, _| {
+            let size = window.viewport_size();
+            gpui_kit::point(size.width / 2.0, size.height / 2.0)
+        });
+        cx.simulate_event(gpui_kit::FileDropEvent::Entered {
+            position,
+            paths: gpui_kit::ExternalPaths(dropped.into()),
+        });
+        cx.simulate_event(gpui_kit::FileDropEvent::Submit { position });
+        cx.run_until_parked();
+        assert_eq!(open_names(&app, cx), ["a.log", "c9.log", "c10.log"]);
+        assert_eq!(tab_order(cx), ["a.log", "c9.log", "c10.log"]);
+        assert_eq!(selected_tab(cx), Some(2), "the last one opened is shown");
+    }
+
+    #[gpui_kit::test]
+    fn the_open_command_opens_the_files_chosen_in_the_dialog(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log"]);
+        cx.update(|_, cx| crate::commands::shortcuts::apply(cx));
+        let chosen: Vec<_> = ["c.log", "b.log"]
+            .iter()
+            .map(|name| {
+                let path = tmp.path().join(name);
+                std::fs::write(&path, "line\n").expect("write the log");
+                path
+            })
+            .collect();
+        press(cx, "secondary-o");
+        assert!(cx.did_prompt_for_paths(), "the Open dialog is shown");
+        cx.simulate_path_prompt_response(move |options| {
+            assert!(options.files && options.multiple && !options.directories);
+            Some(chosen)
+        });
+        cx.run_until_parked();
+        assert_eq!(open_names(&app, cx), ["a.log", "b.log", "c.log"]);
+        assert_eq!(selected_tab(cx), Some(2));
+
+        press(cx, "secondary-o");
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert_eq!(open_names(&app, cx).len(), 3, "cancelling opens nothing");
+    }
+
+    #[gpui_kit::test]
+    fn tab_shortcuts_switch_and_close_tabs(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        cx.update(|_, cx| crate::commands::shortcuts::apply(cx));
+        assert_eq!(selected_tab(cx), Some(2));
+        press(cx, "secondary-1");
+        assert_eq!(selected_tab(cx), Some(0));
+        press(cx, "ctrl-tab");
+        assert_eq!(selected_tab(cx), Some(1));
+        press(cx, "ctrl-shift-tab");
+        press(cx, "ctrl-shift-tab");
+        assert_eq!(selected_tab(cx), Some(2), "wraps around");
+        press(cx, "secondary-2");
+        assert_eq!(selected_tab(cx), Some(1));
+        press(cx, "secondary-9");
+        assert_eq!(selected_tab(cx), Some(2), "the last tab");
+
+        press(cx, "secondary-1");
+        press(cx, "secondary-w");
+        assert_eq!(open_names(&app, cx), ["b.log", "c.log"]);
+        assert_eq!(tab_order(cx), ["b.log", "c.log"]);
+    }
+
+    #[gpui_kit::test]
+    fn dragging_a_tab_moves_it(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        assert_eq!(tab_order(cx), ["a.log", "b.log", "c.log"]);
+        cx.update(|window, cx| window.drag_to(("session-tab", 2_usize), ("session-tab", 0_usize), cx));
+        cx.run_until_parked();
+        assert_eq!(tab_order(cx), ["c.log", "a.log", "b.log"]);
+        assert_eq!(open_names(&app, cx).len(), 3, "no tab opened or closed");
+        assert_eq!(selected_tab(cx), Some(0), "the dragged tab stays shown");
     }
 
     #[test]

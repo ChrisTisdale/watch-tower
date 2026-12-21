@@ -16,10 +16,13 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! Resolving configured paths: expanding `~` and making them absolute.
+//! Paths given by the user, in the configuration or on the command line:
+//! expanding `~` and making them absolute, and creating private directories.
 
-use crate::ResolveError;
-use crate::resolve_error::{CanonicalizeSnafu, HomeDirectorySnafu, StripPrefixSnafu};
+mod error;
+
+pub use error::ResolveError;
+use error::{CanonicalizeSnafu, HomeDirectorySnafu, StripPrefixSnafu};
 use snafu::ResultExt;
 use std::env;
 use std::path::{Path, PathBuf};

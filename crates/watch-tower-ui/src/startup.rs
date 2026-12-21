@@ -17,7 +17,7 @@
  */
 
 use crate::app::application::StartupFiles;
-use crate::app::main_windows;
+use crate::app::{main_windows, requests};
 use crate::commands::actions::register_global_actions;
 use crate::commands::recorder::ShortcutRecorder;
 use crate::commands::shortcuts;
@@ -29,14 +29,23 @@ use gpui_kit::{App, QuitMode};
 use std::path::PathBuf;
 use tracing::{debug, info, trace};
 use watch_tower_config::AppConfig;
+use watch_tower_ipc::server::{Requests, Server};
 use watch_tower_localization as localization;
 use watch_tower_platform as app_icon;
 
-fn on_run(config: AppConfig, mut files: Vec<PathBuf>, cx: &mut App) {
+/// How this process gets the files for its windows.
+#[derive(Debug)]
+pub enum Mode {
+    /// This process is the server: clients send it their files, and its own
+    /// arrive the same way.
+    Server(Server, Requests),
+    /// A window of its own for these files, which no client finds.
+    Standalone(Vec<PathBuf>),
+}
+
+fn on_run(config: AppConfig, mode: Mode, cx: &mut App) {
     info!("Starting Watch Tower application runtime");
-    files.sort_by(|a, b| natural_sort::natural_path_cmp(a, b));
-    let files = StartupFiles::new(files, cx);
-    debug!(%files, "Initializing gpui-kit runtime subsystem");
+    debug!("Initializing gpui-kit runtime subsystem");
     theme::init_gpui_kit(cx);
     cx.set_global(AppState::new(config));
     AppState::flush_on_quit(cx);
@@ -52,12 +61,20 @@ fn on_run(config: AppConfig, mut files: Vec<PathBuf>, cx: &mut App) {
 
     SessionStore::init(cx);
     main_windows::init(cx);
-    main_windows::open_first(files, cx);
+    match mode {
+        Mode::Server(server, requests) => requests::init(server, requests, cx),
+        Mode::Standalone(mut files) => {
+            files.sort_by(|a, b| natural_sort::natural_path_cmp(a, b));
+            let files = StartupFiles::new(files, cx);
+            debug!(%files, "Opening a window of its own");
+            main_windows::open_standalone(files, cx);
+        }
+    }
 }
 
-/// Starts the application and opens `files` in tabs. Returns when the
+/// Starts the application and opens its windows. Returns when the
 /// application quits.
-pub fn run(app_config: AppConfig, files: Vec<PathBuf>) {
+pub fn run(app_config: AppConfig, mode: Mode) {
     let locale = &app_config.config().locale;
     localization::configure(
         locale.locale.as_deref(),
@@ -70,5 +87,5 @@ pub fn run(app_config: AppConfig, files: Vec<PathBuf>) {
         .with_quit_mode(QuitMode::Explicit);
     // Clicking the Dock icon of an application kept running without windows.
     application.on_reopen(main_windows::reopen);
-    application.run(|cx: &mut App| on_run(app_config, files, cx));
+    application.run(|cx: &mut App| on_run(app_config, mode, cx));
 }

@@ -21,14 +21,15 @@
 //!
 //! This crate knows nothing about the window. [`parse`] turns the arguments
 //! into a [`Command`] of plain data, and the executable decides what to do
-//! with it, so the command line can later become a launcher that hands files
-//! to a running instance.
+//! with it: usually hand the files to the Watch Tower that is already
+//! running.
 
 pub mod completions;
 mod error;
 
 use clap::builder::Styles;
-use clap::{Args, Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory as _, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 pub use error::CliError;
 use error::ParseSnafu;
@@ -36,12 +37,15 @@ use snafu::ResultExt;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use tracing::trace;
+use watch_tower_paths::resolve_home_path;
 
 /// The program name, used in help and completion scripts: the executable's
 /// name, not this crate's.
 pub const APP_NAME: &str = "watch-tower";
 const OPEN_COMMAND: &str = "open";
-const DETACHED_FLAG: &str = "--detached";
+/// The hidden option that a desktop entry and Watch Tower's own child
+/// processes use to give the [`Role`].
+const ROLE_OPTION: &str = "--role";
 const ABOUT: &str = "A desktop viewer for tailing and searching log files.";
 const STYLES: Styles = Styles::styled();
 const HELP_TEMPLATE: &str = r"
@@ -52,26 +56,43 @@ const HELP_TEMPLATE: &str = r"
 {all-args}{after-help}
 ";
 
-/// How the window relates to whatever started it, such as a terminal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Launch {
-    /// Open the window in a process of its own and return at once.
-    Detach,
-    /// Open the window in this process and return when it is closed.
-    Wait,
-    /// This is the process started for [`Launch::Detach`].
-    Detached,
+/// The role of this process, and how it relates to whatever started it.
+///
+/// The hidden `--role` option gives the roles that a desktop entry or a parent
+/// process chooses. The two client roles come from `--wait` and its absence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Role {
+    /// A client: hand the files to the server, starting one if there is none,
+    /// and return once they are open.
+    #[value(skip)]
+    Client,
+    /// A client that returns when the files' tabs are closed. Without files,
+    /// when the new window is closed.
+    #[value(skip)]
+    WaitingClient,
+    /// Started by the desktop entry: like [`Role::Client`], but if no server
+    /// is running, this process becomes the server, since desktops may track
+    /// the process they start.
+    Desktop,
+    /// The server, started by a client in the background. It gets its files
+    /// from clients.
+    Server,
+    /// A window of its own that no client finds, for when the server can't be
+    /// used.
+    Standalone,
 }
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Open the window, then these files (made absolute) in tabs.
+    /// Open these files (made absolute) in tabs.
     Open {
         /// The files to open, in order.
         files: Vec<PathBuf>,
-        /// Whether to return before the window is closed.
-        launch: Launch,
+        /// The role of this process.
+        role: Role,
+        /// Open a new window instead of using the current one.
+        new_window: bool,
     },
     /// Write a completion script for `shell` to `output`, or to stdout.
     Completions {
@@ -97,14 +118,25 @@ where
     trace!("Parsing command-line arguments");
     let cli = Cli::try_parse_from(args).context(ParseSnafu)?;
     match cli.command.unwrap_or(Subcommands::Open(cli.open_args)) {
-        Subcommands::Open(args) => Ok(Command::Open {
-            launch: args.launch(),
-            files: args
-                .files
-                .into_iter()
-                .map(|path| std::path::absolute(&path).unwrap_or(path))
-                .collect(),
-        }),
+        Subcommands::Open(args) => {
+            let role = match (args.role, args.wait) {
+                (Some(role), _) => role,
+                (None, true) => Role::WaitingClient,
+                (None, false) => Role::Client,
+            };
+            if role == Role::Server && (!args.files.is_empty() || args.new_window) {
+                return Err(Cli::command().error(
+                    ErrorKind::ArgumentConflict,
+                    "the server role takes no files and no --new-window",
+                ))
+                .context(ParseSnafu);
+            }
+            Ok(Command::Open {
+                role,
+                new_window: args.new_window,
+                files: args.files.into_iter().map(absolute).collect(),
+            })
+        }
         Subcommands::Completions(args) => {
             let shell = args
                 .shell
@@ -118,15 +150,35 @@ where
     }
 }
 
-/// The arguments that open `files` in the process started for
-/// [`Launch::Detach`], without the program name.
+/// Expands a leading `~` the shell left alone, as in a quoted `"~/app.log"`,
+/// and makes the path absolute, as the server has another working directory.
+fn absolute(path: PathBuf) -> PathBuf {
+    let path = resolve_home_path(&path).unwrap_or(path);
+    std::path::absolute(&path).unwrap_or(path)
+}
+
+/// The arguments that start [`Role::Server`], without the program name.
 #[must_use]
-pub fn detached_args(files: &[PathBuf]) -> Vec<OsString> {
-    [OPEN_COMMAND, DETACHED_FLAG, "--"]
-        .into_iter()
-        .map(OsString::from)
+pub fn server_args() -> Vec<OsString> {
+    role_args(Role::Server).collect()
+}
+
+/// The arguments that open `files` in [`Role::Standalone`], without the
+/// program name.
+#[must_use]
+pub fn standalone_args(files: &[PathBuf]) -> Vec<OsString> {
+    role_args(Role::Standalone)
+        .chain(std::iter::once(OsString::from("--")))
         .chain(files.iter().map(OsString::from))
         .collect()
+}
+
+/// `open --role <role>`, with the role's name as clap knows it.
+fn role_args(role: Role) -> impl Iterator<Item = OsString> {
+    let name = role
+        .to_possible_value()
+        .map_or_default(|value| OsString::from(value.get_name()));
+    [OsString::from(OPEN_COMMAND), OsString::from(ROLE_OPTION), name].into_iter()
 }
 
 #[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
@@ -149,33 +201,28 @@ struct CompletionArgs {
     output: Option<PathBuf>,
 }
 
-#[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
 struct OpenArgs {
     #[arg(
-        help = "Files to open in tabs when the window opens.",
+        help = "Files to open in tabs, in the current window of the running Watch Tower.",
         value_name = "FILE"
     )]
     files: Vec<PathBuf>,
     #[arg(
+        short = 'n',
+        long = "new-window",
+        help = "Open the files in a new window instead."
+    )]
+    new_window: bool,
+    #[arg(
         short = 'w',
         long = "wait",
-        help = "Wait until the window is closed, instead of returning at once."
+        conflicts_with = "role",
+        help = "Wait until the files' tabs are closed instead of returning at once. Without files, wait for the new window."
     )]
     wait: bool,
-    #[arg(long = "detached", hide = true, conflicts_with = "wait")]
-    detached: bool,
-}
-
-impl OpenArgs {
-    const fn launch(&self) -> Launch {
-        if self.detached {
-            Launch::Detached
-        } else if self.wait {
-            Launch::Wait
-        } else {
-            Launch::Detach
-        }
-    }
+    #[arg(long = "role", value_enum, hide = true)]
+    role: Option<Role>,
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
@@ -183,7 +230,7 @@ enum Subcommands {
     #[command(
         name = OPEN_COMMAND,
         long_flag = "open",
-        about = "Open the Watch Tower window."
+        about = "Open files in Watch Tower, in the current window if it is running."
     )]
     Open(#[clap(flatten)] OpenArgs),
     #[command(
@@ -221,15 +268,32 @@ mod tests {
     use super::*;
     use rstest::rstest;
 
+    fn open(files: &[&str], role: Role, new_window: bool) -> Command {
+        Command::Open {
+            files: files
+                .iter()
+                .map(|file| std::path::absolute(file).unwrap())
+                .collect(),
+            role,
+            new_window,
+        }
+    }
+
     #[test]
-    fn files_open_by_default_and_with_the_open_command() {
-        let expected = Command::Open {
-            files: vec![
-                std::path::absolute("app.log").unwrap(),
-                std::path::absolute("/var/log/b.log").unwrap(),
-            ],
-            launch: Launch::Detach,
+    fn a_leading_tilde_is_the_home_directory() {
+        let home = std::env::home_dir().unwrap();
+        let Command::Open { files, .. } = parse(["watch-tower", "~/app.log", "a/~/b.log"]).unwrap() else {
+            panic!("not open");
         };
+        assert_eq!(
+            files,
+            vec![home.join("app.log"), std::path::absolute("a/~/b.log").unwrap()]
+        );
+    }
+
+    #[test]
+    fn files_are_handed_on_by_default_and_with_the_open_command() {
+        let expected = open(&["app.log", "/var/log/b.log"], Role::Client, false);
         assert_eq!(
             parse(["watch-tower", "app.log", "/var/log/b.log"]).unwrap(),
             expected
@@ -240,11 +304,16 @@ mod tests {
         );
         assert_eq!(
             parse(["watch-tower"]).unwrap(),
-            Command::Open {
-                files: Vec::new(),
-                launch: Launch::Detach,
-            }
+            open(&[], Role::Client, false)
         );
+    }
+
+    #[rstest]
+    #[case(&["watch-tower", "--new-window", "app.log"])]
+    #[case(&["watch-tower", "-n", "app.log"])]
+    #[case(&["watch-tower", "open", "app.log", "-n"])]
+    fn a_new_window_is_opened_when_asked(#[case] args: &[&str]) {
+        assert_eq!(parse(args).unwrap(), open(&["app.log"], Role::Client, true));
     }
 
     #[rstest]
@@ -255,27 +324,47 @@ mod tests {
     fn the_window_is_waited_for_when_asked(#[case] args: &[&str]) {
         assert_eq!(
             parse(args).unwrap(),
-            Command::Open {
-                files: vec![std::path::absolute("app.log").unwrap()],
-                launch: Launch::Wait,
-            }
+            open(&["app.log"], Role::WaitingClient, false)
         );
     }
 
     #[test]
-    fn detached_arguments_open_the_same_files() {
+    fn the_hidden_roles_parse() {
+        assert_eq!(
+            parse(["watch-tower", "--role", "desktop", "app.log"]).unwrap(),
+            open(&["app.log"], Role::Desktop, false)
+        );
+        let args = std::iter::once(OsString::from(APP_NAME)).chain(server_args());
+        assert_eq!(parse(args).unwrap(), open(&[], Role::Server, false));
+    }
+
+    #[rstest]
+    #[case(&["watch-tower", "--wait", "--role", "server"])]
+    #[case(&["watch-tower", "--wait", "--role", "desktop", "a.log"])]
+    #[case(&["watch-tower", "--role", "standalone", "--role", "server"])]
+    #[case(&["watch-tower", "--role", "client", "a.log"])]
+    #[case(&["watch-tower", "--role", "waiting-client", "a.log"])]
+    #[case(&["watch-tower", "--role", "server", "a.log"])]
+    #[case(&["watch-tower", "--role", "server", "-n"])]
+    fn two_roles_are_an_error(#[case] args: &[&str]) {
+        assert!(matches!(parse(args), Err(CliError::Parse { .. })));
+    }
+
+    #[test]
+    fn standalone_arguments_open_the_same_files() {
         let files = vec![std::path::absolute("app.log").unwrap(), PathBuf::from("--wait")];
-        let args = std::iter::once(OsString::from(APP_NAME)).chain(detached_args(&files[..1]));
+        let args = std::iter::once(OsString::from(APP_NAME)).chain(standalone_args(&files[..1]));
         assert_eq!(
             parse(args).unwrap(),
             Command::Open {
                 files: files[..1].to_vec(),
-                launch: Launch::Detached,
+                role: Role::Standalone,
+                new_window: false,
             }
         );
-        let args = std::iter::once(OsString::from(APP_NAME)).chain(detached_args(&files));
+        let args = std::iter::once(OsString::from(APP_NAME)).chain(standalone_args(&files));
         assert!(
-            matches!(parse(args), Ok(Command::Open { files, launch: Launch::Detached }) if files.len() == 2),
+            matches!(parse(args), Ok(Command::Open { files, role: Role::Standalone, .. }) if files.len() == 2),
             "a file named like a flag is still a file"
         );
     }

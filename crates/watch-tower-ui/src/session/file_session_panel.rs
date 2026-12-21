@@ -488,11 +488,142 @@ impl Render for FileSessionPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileSessionPanel, has_unseen_lines, search_pane_height};
-    use crate::state::AppState;
+    use super::{FileSessionPanel, SearchPaneResized, has_unseen_lines, search_pane_height};
     use crate::style::{SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT};
-    use gpui_kit::{Focusable as _, TestAppContext, px};
-    use watch_tower_config::AppConfig;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        Entity, Focusable as _, Modifiers, Pixels, ScrollDelta, TestAppContext, VisualTestContext, point, px, size,
+    };
+    use std::io::Write as _;
+    use std::path::Path;
+    use std::time::Duration;
+    use watch_tower_localization::translate;
+
+    fn open_panel<'a>(
+        cx: &'a mut TestAppContext,
+        path: &Path,
+    ) -> (Entity<FileSessionPanel>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(
+                path.parent().expect("the log is in a folder"),
+            ));
+        });
+        let path = path.to_path_buf();
+        let (panel, cx) = cx.add_window_view(|window, cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        (panel, cx)
+    }
+
+    fn click(cx: &mut VisualTestContext, id: &'static str) {
+        cx.update(|window, cx| window.click(id, cx));
+        cx.run_until_parked();
+    }
+
+    fn pressed(cx: &mut VisualTestContext, id: &'static str) -> Option<bool> {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).checked()
+        })
+    }
+
+    fn lines(panel: &Entity<FileSessionPanel>, cx: &VisualTestContext) -> usize {
+        panel.read_with(cx, |panel, cx| panel.buffer.read(cx).len())
+    }
+
+    fn append(path: &Path, cx: &VisualTestContext, text: &str) {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("open the log");
+        file.write_all(text.as_bytes()).expect("append to the log");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn pausing_stops_reading_new_lines_until_resumed(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\ntwo\n").expect("write the log");
+        let (panel, cx) = open_panel(cx, &path);
+        assert_eq!(lines(&panel, cx), 2);
+        assert_eq!(pressed(cx, "session-pause"), Some(false));
+
+        click(cx, "session-pause");
+        assert_eq!(pressed(cx, "session-pause"), Some(true));
+        let label = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("session-pause").label().map(str::to_owned)
+        });
+        assert_eq!(label, Some(translate!("monitoring-resume")));
+        append(&path, cx, "three\n");
+        assert_eq!(lines(&panel, cx), 2, "paused");
+
+        click(cx, "session-pause");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(lines(&panel, cx), 3, "resumed, with what arrived meanwhile");
+        append(&path, cx, "four\n");
+        assert_eq!(lines(&panel, cx), 4);
+    }
+
+    #[gpui_kit::test]
+    fn follow_and_jump_to_bottom_control_following_the_tail(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "line\n".repeat(200)).expect("write the log");
+        let (panel, cx) = open_panel(cx, &path);
+        let following = |cx: &mut VisualTestContext| panel.read_with(cx, FileSessionPanel::is_following);
+        let start = following(cx);
+        assert_eq!(pressed(cx, "session-follow-tail"), Some(start));
+
+        click(cx, "session-follow-tail");
+        assert_eq!(following(cx), !start);
+        assert_eq!(pressed(cx, "session-follow-tail"), Some(!start));
+        if following(cx) {
+            click(cx, "session-follow-tail");
+        }
+        assert!(!following(cx));
+        click(cx, "session-jump-bottom");
+        assert!(following(cx), "jumping to the bottom follows the tail");
+        assert_eq!(pressed(cx, "session-follow-tail"), Some(true));
+    }
+
+    #[gpui_kit::test]
+    fn the_search_toggle_hides_and_shows_the_search_pane(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write the log");
+        let (_panel, cx) = open_panel(cx, &path);
+        let search_shown = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.try_find("toggle-regex").is_some()
+            })
+        };
+        assert!(search_shown(cx));
+        assert_eq!(pressed(cx, "session-toggle-search"), Some(true));
+        click(cx, "session-toggle-search");
+        assert!(!search_shown(cx));
+        assert_eq!(pressed(cx, "session-toggle-search"), Some(false));
+        click(cx, "session-toggle-search");
+        assert!(search_shown(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_narrow_window_keeps_its_icon_buttons_named(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write the log");
+        let (_panel, cx) = open_panel(cx, &path);
+        let wide = cx.update(crate::test_support::assert_controls_are_named);
+        cx.simulate_resize(size(px(600.0), px(400.0)));
+        cx.run_until_parked();
+        let narrow = cx.update(crate::test_support::assert_controls_are_named);
+        assert_eq!(narrow, wide, "the same controls, without their text");
+    }
 
     #[gpui_kit::test]
     fn focusing_the_tab_focuses_its_log(cx: &mut TestAppContext) {
@@ -501,7 +632,7 @@ mod tests {
         std::fs::write(&path, "one\ntwo\n").expect("write the log");
         cx.update(|cx| {
             gpui_kit::init(cx);
-            cx.set_global(AppState::new(AppConfig::default()));
+            cx.set_global(crate::test_support::app_state(tmp.path()));
         });
         let (panel, cx) = cx.add_window_view(|window, cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
         let (tab, log, search) = panel.read_with(cx, |panel, cx| {
@@ -553,5 +684,492 @@ mod tests {
             "a truncated file starts over"
         );
         assert!(has_unseen_lines(&mut seen, 4, false));
+    }
+
+    /// Opens a panel over `contents` with the application's shortcuts bound
+    /// and its window active, so key presses and focus work as they do in use.
+    fn open_with_keys<'a>(
+        cx: &'a mut TestAppContext,
+        dir: &Path,
+        contents: &str,
+    ) -> (Entity<FileSessionPanel>, &'a mut VisualTestContext) {
+        let path = dir.join("app.log");
+        std::fs::write(&path, contents).expect("write the log");
+        let (panel, cx) = open_panel(cx, &path);
+        cx.update(|window, cx| {
+            crate::commands::shortcuts::apply(cx);
+            window.activate_window();
+        });
+        cx.run_until_parked();
+        (panel, cx)
+    }
+
+    fn press(cx: &mut VisualTestContext, key: &str) {
+        cx.update(|window, cx| window.press(key, cx));
+        cx.run_until_parked();
+    }
+
+    fn click_row(cx: &mut VisualTestContext, list: &'static str, row: usize, modifiers: Modifiers) {
+        cx.update(|window, cx| window.click_with_modifiers((list, row), modifiers, cx));
+        cx.run_until_parked();
+    }
+
+    /// The key that adds a row to a selection: Command on a Mac, Ctrl elsewhere.
+    fn platform_key() -> Modifiers {
+        if cfg!(target_os = "macos") {
+            Modifiers::command()
+        } else {
+            Modifiers::control()
+        }
+    }
+
+    /// Copies with the keyboard, waits for the copy, and returns its lines.
+    fn copied(cx: &mut VisualTestContext) -> Vec<String> {
+        press(cx, "secondary-c");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .map_or_else(Vec::new, |text| text.lines().map(str::to_owned).collect())
+    }
+
+    fn row_shown(cx: &mut VisualTestContext, list: &'static str, row: usize) -> bool {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find((list, row)).is_some()
+        })
+    }
+
+    fn following(panel: &Entity<FileSessionPanel>, cx: &VisualTestContext) -> bool {
+        panel.read_with(cx, FileSessionPanel::is_following)
+    }
+
+    fn search_for(panel: &Entity<FileSessionPanel>, cx: &mut VisualTestContext, query: &str) {
+        let search = panel.read_with(cx, |panel, _| panel.search_pane.clone());
+        search.update_in(cx, |search, window, cx| search.focus_input(window, cx));
+        cx.update(|window, cx| window.input(query, cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+
+    fn focus_log(panel: &Entity<FileSessionPanel>, cx: &mut VisualTestContext) {
+        let log = panel.read_with(cx, |panel, cx| panel.log_view.focus_handle(cx));
+        cx.update(|window, cx| log.focus(window, cx));
+        cx.run_until_parked();
+    }
+
+    fn current_result(panel: &Entity<FileSessionPanel>, cx: &VisualTestContext) -> Option<usize> {
+        panel.read_with(cx, |panel, cx| {
+            panel.search_pane.read(cx).results_view().read(cx).current()
+        })
+    }
+
+    fn numbered_lines(count: usize) -> String {
+        (0..count)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    }
+
+    const FIVE_LINES: &str = "zero\none\ntwo\nthree\nfour\n";
+
+    #[gpui_kit::test]
+    fn clicked_log_rows_are_selected_and_copied(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        click_row(cx, "log-row", 1, Modifiers::none());
+        assert_eq!(copied(cx), ["one"]);
+
+        click_row(cx, "log-row", 3, Modifiers::shift());
+        assert_eq!(copied(cx), ["one", "two", "three"], "shift extends");
+
+        click_row(cx, "log-row", 0, platform_key());
+        assert_eq!(
+            copied(cx),
+            ["zero", "one", "two", "three"],
+            "the platform key adds a row"
+        );
+        click_row(cx, "log-row", 2, platform_key());
+        assert_eq!(copied(cx), ["zero", "one", "three"], "and takes one away");
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_moves_and_extends_the_log_selection(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        click_row(cx, "log-row", 1, Modifiers::none());
+        press(cx, "down");
+        assert_eq!(copied(cx), ["two"]);
+        assert!(!following(&panel, cx), "moving through the log reads it");
+        press(cx, "shift-down");
+        assert_eq!(copied(cx), ["two", "three"]);
+        press(cx, "home");
+        assert_eq!(copied(cx), ["zero"]);
+        press(cx, "end");
+        assert_eq!(copied(cx), ["four"]);
+        press(cx, "shift-up");
+        press(cx, "shift-up");
+        assert_eq!(copied(cx), ["two", "three", "four"]);
+        press(cx, "secondary-a");
+        assert_eq!(copied(cx), ["zero", "one", "two", "three", "four"]);
+    }
+
+    #[gpui_kit::test]
+    fn f_toggles_following_and_the_jump_keys_go_to_either_end(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let lines = numbered_lines(300);
+        let (panel, cx) = open_with_keys(cx, tmp.path(), &lines);
+        focus_log(&panel, cx);
+        let start = following(&panel, cx);
+        press(cx, "f");
+        assert_eq!(following(&panel, cx), !start);
+        press(cx, "f");
+        assert_eq!(following(&panel, cx), start);
+
+        let (top, bottom) = if cfg!(target_os = "macos") {
+            ("cmd-up", "cmd-down")
+        } else {
+            ("ctrl-home", "ctrl-end")
+        };
+        assert!(!row_shown(cx, "log-row", 0), "a log opens at its end");
+        press(cx, top);
+        assert!(row_shown(cx, "log-row", 0));
+        assert!(!row_shown(cx, "log-row", 299));
+        assert!(!following(&panel, cx), "the top is not the tail");
+        press(cx, bottom);
+        assert!(row_shown(cx, "log-row", 299));
+        assert!(following(&panel, cx), "the bottom follows the tail");
+    }
+
+    #[gpui_kit::test]
+    fn scrolling_up_stops_following_until_resumed(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let lines = numbered_lines(300);
+        let (panel, cx) = open_with_keys(cx, tmp.path(), &lines);
+        if !following(&panel, cx) {
+            click(cx, "session-jump-bottom");
+        }
+        assert!(following(&panel, cx));
+        let resume_shown = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.try_find("resume-follow").is_some()
+            })
+        };
+        assert!(!resume_shown(cx), "nothing to resume while following");
+
+        cx.update(|window, cx| {
+            window.scroll(
+                ("log-row", 299_usize),
+                ScrollDelta::Lines(point(0.0, 40.0)),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(!following(&panel, cx), "scrolled away from the end");
+        assert!(!row_shown(cx, "log-row", 299));
+        assert!(resume_shown(cx));
+        cx.update(crate::test_support::assert_controls_are_named);
+
+        click(cx, "resume-follow");
+        assert!(following(&panel, cx));
+        assert!(row_shown(cx, "log-row", 299), "back at the end");
+        assert!(!resume_shown(cx));
+    }
+
+    const RESULTS_LOG: &str = "start\nerror one\nmiddle\nerror two\nend\n";
+
+    #[gpui_kit::test]
+    fn clicking_a_result_selects_its_line_in_the_log(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), RESULTS_LOG);
+        search_for(&panel, cx, "error");
+        assert_eq!(current_result(&panel, cx), None);
+
+        click_row(cx, "search-row", 1, Modifiers::none());
+        assert_eq!(current_result(&panel, cx), Some(1));
+        assert!(!following(&panel, cx), "showing a result stops following");
+        focus_log(&panel, cx);
+        assert_eq!(
+            copied(cx),
+            ["error two"],
+            "the log selected the result's line"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_walks_the_results_and_enter_shows_one_in_the_log(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), RESULTS_LOG);
+        search_for(&panel, cx, "error");
+        click_row(cx, "search-row", 0, Modifiers::none());
+        press(cx, "down");
+        assert_eq!(current_result(&panel, cx), Some(1));
+        press(cx, "enter");
+
+        press(cx, "shift-up");
+        assert_eq!(current_result(&panel, cx), Some(0));
+        assert_eq!(copied(cx), ["error one", "error two"], "copies the results");
+        press(cx, "end");
+        press(cx, "secondary-a");
+        assert_eq!(copied(cx), ["error one", "error two"]);
+
+        focus_log(&panel, cx);
+        assert_eq!(copied(cx), ["error two"], "Enter showed the second result");
+    }
+
+    #[gpui_kit::test]
+    fn next_and_previous_match_keys_step_through_the_results(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), RESULTS_LOG);
+        search_for(&panel, cx, "error");
+        focus_log(&panel, cx);
+        press(cx, "secondary-g");
+        assert_eq!(current_result(&panel, cx), Some(0));
+        press(cx, "secondary-g");
+        assert_eq!(current_result(&panel, cx), Some(1));
+        press(cx, "secondary-g");
+        assert_eq!(current_result(&panel, cx), Some(0), "wraps around");
+        press(cx, "secondary-shift-g");
+        assert_eq!(current_result(&panel, cx), Some(1), "and back");
+        assert_eq!(copied(cx), ["error two"], "the log shows the match");
+    }
+
+    #[gpui_kit::test]
+    fn find_focuses_the_search_field_and_escape_clears_it_back_to_the_log(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), RESULTS_LOG);
+        let (tab, log, search) = panel.read_with(cx, |panel, cx| {
+            (
+                panel.focus_handle(cx),
+                panel.log_view.focus_handle(cx),
+                panel.search_pane.clone(),
+            )
+        });
+        focus_log(&panel, cx);
+        press(cx, "secondary-f");
+        assert!(
+            cx.update(|window, cx| tab.contains_focused(window, cx) && !log.is_focused(window)),
+            "the search field has the focus"
+        );
+        cx.update(|window, cx| window.input("error", cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(
+            search.read_with(cx, |search, cx| search.results_view().read(cx).len()),
+            2
+        );
+
+        press(cx, "escape");
+        assert!(
+            cx.update(|window, _| log.is_focused(window)),
+            "back to the log"
+        );
+        search.read_with(cx, |search, cx| {
+            assert!(!search.has_query(cx));
+            assert!(search.results_view().read(cx).is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_missing_file_offers_a_retry_that_reads_it_once_it_exists(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("later.log");
+        let (panel, cx) = open_panel(cx, &path);
+        let retry_shown = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.try_find("retry-file-read").is_some()
+            })
+        };
+        assert!(retry_shown(cx));
+        cx.update(crate::test_support::assert_controls_are_named);
+
+        std::fs::write(&path, "one\ntwo\n").expect("write the log");
+        click(cx, "retry-file-read");
+        assert_eq!(
+            lines(&panel, cx),
+            2,
+            "read without waiting for the next check"
+        );
+        assert!(!retry_shown(cx));
+    }
+
+    fn focused_control(cx: &mut VisualTestContext) -> Option<String> {
+        use gpui_kit::test::TestQueryExt as _;
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .elements()
+                .into_iter()
+                .filter(|element| element.role().is_some() && element.try_focused() == Ok(Some(true)))
+                .find_map(|element| element.label().map(str::to_owned))
+        })
+    }
+
+    fn focused_stop(panel: &Entity<FileSessionPanel>, cx: &mut VisualTestContext) -> Option<String> {
+        let (log, results) = panel.read_with(cx, |panel, cx| {
+            (
+                panel.log_view.focus_handle(cx),
+                panel.search_pane.read(cx).results_view().focus_handle(cx),
+            )
+        });
+        let list = cx.update(|window, _| {
+            if log.is_focused(window) {
+                Some(translate!("log-view-label"))
+            } else if results.is_focused(window) {
+                Some(translate!("search-results-label"))
+            } else {
+                None
+            }
+        });
+        list.or_else(|| focused_control(cx))
+    }
+
+    #[gpui_kit::test]
+    fn tab_reaches_every_enabled_control_once_and_shift_tab_goes_back(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestQueryExt as _;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), RESULTS_LOG);
+        search_for(&panel, cx, "error");
+        let enabled: std::collections::BTreeSet<String> = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .elements()
+                .into_iter()
+                .filter(|element| {
+                    matches!(
+                        element.role(),
+                        Some(gpui_kit::Role::Button | gpui_kit::Role::TextInput)
+                    ) && element.disabled() != Some(true)
+                        && element.visible()
+                })
+                .filter_map(|element| element.label().map(str::to_owned))
+                // The field's clear button is left out on purpose: Escape
+                // clears the field.
+                .filter(|label| *label != translate!("search-clear"))
+                .chain([translate!("log-view-label"), translate!("search-results-label")])
+                .collect()
+        });
+        assert!(enabled.len() >= 11, "the tab's stops: {enabled:?}");
+
+        focus_log(&panel, cx);
+        let mut order = Vec::new();
+        loop {
+            cx.update(gpui_kit::Window::focus_next);
+            cx.run_until_parked();
+            let control = focused_stop(&panel, cx).expect("Tab moves to a named stop");
+            if order.first() == Some(&control) {
+                break;
+            }
+            assert!(!order.contains(&control), "{control} twice in {order:?}");
+            order.push(control);
+        }
+        let reached: std::collections::BTreeSet<String> = order.iter().cloned().collect();
+        assert_eq!(reached, enabled, "in the order {order:?}");
+        // Tab follows the screen from top to bottom: the toolbar, then the
+        // log, then the search pane. Starting from the log, the toolbar comes
+        // last, just before the log again.
+        let at = |name: String| order.iter().position(|stop| *stop == name);
+        let log = at(translate!("log-view-label"));
+        assert_eq!(log, Some(order.len() - 1), "in the order {order:?}");
+        assert_eq!(
+            at(translate!("menu-toggle-search")),
+            Some(order.len() - 2),
+            "in the order {order:?}"
+        );
+        assert_eq!(
+            at(translate!("follow-tail")),
+            Some(order.len() - 5),
+            "in the order {order:?}"
+        );
+        assert!(
+            at(translate!("search-results-label")) < at(translate!("follow-tail")),
+            "the results come before the toolbar wraps around: {order:?}"
+        );
+
+        for expected in order.iter().rev() {
+            cx.update(gpui_kit::Window::focus_prev);
+            cx.run_until_parked();
+            assert_eq!(focused_stop(&panel, cx).as_ref(), Some(expected));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_zoom_keys_change_the_text_size_and_the_rows_with_it(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        cx.update(|_, cx| crate::commands::actions::register_global_actions(cx));
+        focus_log(&panel, cx);
+        let state = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                let row = window.find(("log-row", 0_usize)).bounds().size.height;
+                (
+                    crate::state::AppState::log_view(cx).clamped_font_size(),
+                    row,
+                )
+            })
+        };
+        let (start, start_row) = state(cx);
+        press(cx, "secondary-=");
+        let (bigger, bigger_row) = state(cx);
+        assert_eq!(bigger, start + 1);
+        assert!(bigger_row > start_row, "the rows grow with the text");
+        press(cx, "secondary--");
+        press(cx, "secondary--");
+        assert_eq!(state(cx).0, start - 1);
+        press(cx, "secondary-0");
+        assert_eq!(
+            state(cx),
+            (watch_tower_config::DEFAULT_CONTENT_FONT_SIZE, start_row)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn dragging_the_split_resizes_the_search_pane_and_reports_its_height(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        let reported: Rc<RefCell<Vec<Pixels>>> = Rc::default();
+        let _subscription = cx.update({
+            let reported = Rc::clone(&reported);
+            |_, cx| {
+                cx.subscribe(&panel, move |_, event: &SearchPaneResized, _| {
+                    reported.borrow_mut().push(event.0);
+                })
+            }
+        });
+        let handle = ("resizable-handle", 0_usize);
+        // The search pane reaches the bottom, so its height is how far its
+        // bar is from there.
+        let search_height = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.viewport_size().height - window.find("toggle-regex").bounds().top()
+            })
+        };
+        let before = search_height(cx);
+        let from = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(handle).bounds().center()
+        });
+        cx.update(|window, cx| window.drag(from, point(from.x, from.y - px(80.0)), cx));
+        cx.run_until_parked();
+        let after = search_height(cx);
+        assert!(
+            after > before + px(60.0),
+            "dragging up grows the search pane: {before:?} to {after:?}"
+        );
+        let saved = *reported
+            .borrow()
+            .last()
+            .expect("the new height is reported");
+        assert_eq!(
+            saved,
+            SEARCH_PANE_HEIGHT + px(80.0),
+            "the pane's new height"
+        );
     }
 }

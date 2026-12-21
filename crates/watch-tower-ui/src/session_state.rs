@@ -155,7 +155,7 @@ impl SessionState {
         let result = toml::to_string(&versioned)
             .map_err(std::io::Error::other)
             .and_then(|text| {
-                watch_tower_config::path_resolver::create_private_dir_all(dir)?;
+                watch_tower_paths::create_private_dir_all(dir)?;
                 let tmp = path.with_extension("toml.tmp");
                 std::fs::write(&tmp, text)?;
                 std::fs::rename(&tmp, &path)
@@ -202,6 +202,9 @@ pub struct SessionStore {
     /// Where the state is saved, if there is such a folder.
     dir: Option<PathBuf>,
     last_key: u64,
+    /// Whether this process's windows are the ones saved. A standalone
+    /// process keeps the list the running Watch Tower saved instead.
+    saves_windows: bool,
 }
 
 #[derive(Debug)]
@@ -231,6 +234,7 @@ impl SessionStore {
             state,
             dir,
             last_key: 0,
+            saves_windows: true,
         });
         cx.set_global(GlobalSessionStore(store));
     }
@@ -246,9 +250,25 @@ impl SessionStore {
     }
 
     fn save(&self) {
-        if let Some(dir) = &self.dir {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        if self.saves_windows {
             self.state.save_to(dir);
+        } else {
+            let state = SessionState {
+                windows: SessionState::load_from(dir).windows,
+                ..self.state.clone()
+            };
+            state.save_to(dir);
         }
+    }
+
+    /// Leaves the saved windows to the running Watch Tower: this process's
+    /// own windows are neither restored nor saved.
+    pub fn leave_windows_to_server(&mut self) {
+        self.saves_windows = false;
+        self.state.windows.clear();
     }
 
     /// The windows to open again. They are no longer saved until each is added.

@@ -1,0 +1,80 @@
+// The messages of the protocol. build.rs generates the Rust types in
+// src/messages.rs from this file, and its comments become their
+// documentation. Tests compare the encoding with stored bytes, so a changed
+// tag or type fails. Field numbers are never reused.
+//
+// A connection carries one OpenRequest, its OpenResponse and, for a request
+// that waits and was opened, FilesClosed. There is no greeting: the
+// endpoint's name fixes the major version and the scope.
+//
+// New behaviour that an old server must not ignore is a new message: a
+// server answers a ClientMessage it doesn't know with NOT_OPENED. A new field
+// is added only where ignoring it is harmless. Anything else is a new major
+// version, with an endpoint of its own.
+
+syntax = "proto3";
+
+package watch_tower.ipc.v1;
+
+// What a client sends.
+message ClientMessage {
+  // One message from a client.
+  oneof message {
+    // Files to open.
+    OpenRequest open_request = 1;
+  }
+}
+
+// What the server sends.
+message ServerMessage {
+  // One message from the server.
+  oneof message {
+    // The answer to the request.
+    OpenResponse open_response = 1;
+    // The files of a request that waits have closed.
+    FilesClosed files_closed = 2;
+  }
+}
+
+// Files to open.
+message OpenRequest {
+  // Absolute paths in the system's own encoding: the bytes on Unix, UTF-16
+  // code units in little-endian order on Windows. None opens a new, empty
+  // window.
+  repeated bytes paths = 1;
+  // Open the files in a new window instead of the current one.
+  bool new_window = 2;
+  // Keep the connection open and send `FilesClosed` once the files' tabs are
+  // closed. Without paths, once the new window is closed.
+  bool wait_until_closed = 3;
+  // The client's XDG_ACTIVATION_TOKEN, which lets the server bring its window
+  // to the front on Wayland. Empty if the client has none. A server that
+  // ignores it only leaves the window where it is.
+  string activation_token = 4;
+}
+
+// The server's answer to an `OpenRequest`.
+message OpenResponse {
+  // What became of a request. Only `OPENED` is success, and a value the
+  // client doesn't know counts as `NOT_OPENED`.
+  enum Status {
+    // Never sent.
+    STATUS_UNSPECIFIED = 0;
+    // Every file has a tab.
+    OPENED = 1;
+    // The server is quitting. Nothing was opened; the client tries the next
+    // server.
+    SHUTTING_DOWN = 2;
+    // Nothing was or will be opened; the detail says why. The client opens
+    // the files in a window of its own.
+    NOT_OPENED = 3;
+  }
+  // What became of the request.
+  Status status = 1;
+  // English text for the client's warning and the logs.
+  string detail = 2;
+}
+
+// Every tab opened for a request that waits has closed, or their window has,
+// or Watch Tower quit.
+message FilesClosed {}

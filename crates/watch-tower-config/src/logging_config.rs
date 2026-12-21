@@ -535,7 +535,7 @@ impl LoggingConfig {
 
     fn create_directory_if_necessary(dir: &Path) -> Result<(), io::Error> {
         if !dir.exists() {
-            crate::path_resolver::create_private_dir_all(dir)?;
+            watch_tower_paths::create_private_dir_all(dir)?;
         }
 
         Ok(())

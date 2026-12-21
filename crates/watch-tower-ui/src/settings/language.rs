@@ -78,11 +78,13 @@ impl SettingsView {
                 .into_iter()
                 .map(|locale| (Some(locale.id), locale.label)),
         );
+        let title = translate!("settings-locale");
         setting_row(
-            translate!("settings-locale"),
+            title.clone(),
             translate!("settings-locale-description", { "language" => watch_tower_localization::current_language_name() }),
             dropdown(
                 "locale-dropdown-btn",
+                &title,
                 Self::locale_config(cx).locale.clone(),
                 options,
                 |value, window, cx| {
@@ -107,11 +109,13 @@ impl SettingsView {
                 .into_iter()
                 .map(|locale| (Some(locale.id), locale.label)),
         );
+        let title = translate!("settings-number-format");
         setting_row(
-            translate!("settings-number-format"),
+            title.clone(),
             translate!("settings-number-format-description", { "example" => 1_234_567 }),
             dropdown(
                 "number-format-dropdown-btn",
+                &title,
                 Self::locale_config(cx).number_format.clone(),
                 options,
                 |value, _, cx| {

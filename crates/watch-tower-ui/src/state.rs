@@ -87,7 +87,7 @@ impl AppState {
     }
 
     #[cfg(test)]
-    fn saving_in(config: AppConfig, dirs: AppDirectories) -> Self {
+    pub(crate) fn saving_in(config: AppConfig, dirs: AppDirectories) -> Self {
         Self {
             save_dirs: Some(dirs),
             ..Self::new(config)
@@ -244,7 +244,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn records_the_system_appearance_and_load_problem(cx: &gpui_kit::TestAppContext) {
-        cx.update(|cx| cx.set_global(AppState::new(AppConfig::default())));
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        cx.update(|cx| cx.set_global(crate::test_support::app_state(tmp.path())));
         assert_eq!(cx.update(AppState::take_load_problem), None);
         assert_eq!(cx.update(|cx| AppState::system_is_dark(cx)), None);
         cx.update(|cx| AppState::set_system_is_dark(true, cx));
@@ -290,7 +291,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn highlight_changes_recompile_the_rules(cx: &gpui_kit::TestAppContext) {
-        cx.update(|cx| cx.set_global(AppState::new(AppConfig::default())));
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        cx.update(|cx| cx.set_global(crate::test_support::app_state(tmp.path())));
         let rules_before = cx.update(|cx| AppState::highlight_rules(cx).len());
         assert_eq!(rules_before, 2, "the default rules are compiled");
 

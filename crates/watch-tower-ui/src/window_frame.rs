@@ -32,10 +32,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, Decorations, Div, MAX_BUTTONS_PER_SIDE, MouseButton, MouseMoveEvent, Pixels, Stateful,
-    Window, WindowButton, WindowButtonLayout, div, px,
+    AnyElement, App, Bounds, Decorations, Div, MAX_BUTTONS_PER_SIDE, MouseButton, MouseMoveEvent, Pixels, Role,
+    Stateful, TestSupportExt as _, Window, WindowButton, WindowButtonLayout, div, px,
 };
 use std::cell::Cell;
+use watch_tower_localization::translate;
 
 /// How far a bar may sit from the window's edge and still count as touching it.
 const EDGE_TOLERANCE: Pixels = px(2.0);
@@ -119,6 +120,20 @@ impl CornerButtons {
                 .flatten(),
         }
     }
+}
+
+/// Closes `window` when the system asks to, such as from its close button, if
+/// `may_close` agrees.
+pub fn close_when_asked(window: &Window, cx: &App, may_close: impl Fn(&mut Window, &mut App) -> bool + 'static) {
+    window.on_window_should_close(cx, move |window, cx| {
+        if may_close(window, cx) {
+            window.remove_window();
+        }
+        // The window is removed here instead of letting the system close it:
+        // a window the system closes reports losing focus once GPUI has
+        // already removed it, and GPUI logs that as an error.
+        false
+    });
 }
 
 /// Whether the application draws the title bar of `window`, because the
@@ -219,10 +234,17 @@ fn window_button(button: WindowButton, maximized: bool, cx: &App) -> AnyElement 
         WindowButton::Maximize => ("window-maximize", IconName::WindowMaximize),
         WindowButton::Close => ("window-close", IconName::WindowClose),
     };
+    let name = match button {
+        WindowButton::Minimize => translate!("menu-minimize-window"),
+        WindowButton::Maximize => translate!("menu-maximize-window"),
+        WindowButton::Close => translate!("menu-close-window"),
+    };
     let hover = theme.secondary_hover;
     let active = theme.secondary_active;
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(name)
         .h_full()
         .w(BUTTON_SLOT_WIDTH)
         .flex()
@@ -261,12 +283,115 @@ fn window_button(button: WindowButton, maximized: bool, cx: &App) -> AnyElement 
                 .group_active(id, move |style| style.bg(active))
                 .child(Icon::new(icon).xsmall()),
         )
+        .test_support()
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{Context, Render, TestAppContext, Tiling, VisualTestContext};
+
+    /// A bar that draws the window buttons of both top corners.
+    struct TitleBar;
+
+    impl Render for TitleBar {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .justify_between()
+                .children(window_buttons(TitleBarSide::Left, window, cx))
+                .children(window_buttons(TitleBarSide::Right, window, cx))
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| TitleBar);
+        cx.run_until_parked();
+        cx
+    }
+
+    fn draw_window_buttons(cx: &mut VisualTestContext) {
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_decorations_change(
+            handle,
+            Decorations::Client {
+                tiling: Tiling::default(),
+            },
+        );
+        cx.run_until_parked();
+    }
+
+    /// The window buttons drawn, left to right, by accessible name.
+    fn buttons(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(Role::Button)
+                .iter()
+                .filter_map(|button| button.label().map(str::to_owned))
+                .collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_system_title_bar_leaves_no_buttons_to_draw(cx: &mut TestAppContext) {
+        let cx = open(cx);
+        assert!(!cx.update(|window, _| draws_window_buttons(window)));
+        assert_eq!(buttons(cx), Vec::<String>::new());
+    }
+
+    #[gpui_kit::test]
+    fn a_window_without_a_title_bar_draws_named_buttons_on_the_right(cx: &mut TestAppContext) {
+        let cx = open(cx);
+        draw_window_buttons(cx);
+        assert!(cx.update(|window, _| draws_window_buttons(window)));
+        assert_eq!(
+            buttons(cx),
+            [
+                translate!("menu-minimize-window"),
+                translate!("menu-maximize-window"),
+                translate!("menu-close-window"),
+            ]
+        );
+        assert_eq!(cx.update(crate::test_support::assert_controls_are_named), 3);
+        let sides = cx.update(|window, cx| {
+            (
+                window_buttons(TitleBarSide::Left, window, cx).is_some(),
+                window_buttons(TitleBarSide::Right, window, cx).is_some(),
+            )
+        });
+        assert_eq!(sides, (false, true), "all on the right");
+    }
+
+    #[gpui_kit::test]
+    fn the_close_button_closes_the_window(cx: &mut TestAppContext) {
+        let cx = open(cx);
+        draw_window_buttons(cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("window-close", cx);
+        });
+        cx.run_until_parked();
+        assert!(!cx.cx.update(|cx| cx.windows().contains(&handle)));
+    }
+
+    #[gpui_kit::test]
+    fn a_bar_not_yet_laid_out_reaches_both_corners(cx: &mut TestAppContext) {
+        let cx = open(cx);
+        let corners = cx.update(|window, _| TopCorners::of(None, window));
+        assert_eq!(
+            corners,
+            TopCorners {
+                left: true,
+                right: true
+            }
+        );
+    }
 
     #[test]
     fn the_default_layout_puts_every_button_on_the_right() {
