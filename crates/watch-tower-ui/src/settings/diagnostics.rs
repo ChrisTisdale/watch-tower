@@ -145,6 +145,14 @@ impl SettingsView {
                 .w(CONTROL_WIDTH)
                 .gap_1()
                 .child(div().text_xs().text_color(muted).child(shown))
+                .when(LoggingConfig::level_is_overridden(), |column| {
+                    column.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(translate!("settings-log-level-overridden")),
+                    )
+                })
                 .when_some(folder, |column, folder| {
                     column.child(
                         h_flex().child(

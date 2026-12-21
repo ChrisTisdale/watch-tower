@@ -47,6 +47,9 @@ const OPEN_COMMAND: &str = "open";
 /// processes use to give the [`Role`].
 const ROLE_OPTION: &str = "--role";
 const ABOUT: &str = "A desktop viewer for tailing and searching log files.";
+const AFTER_HELP: &str = "Set WATCH_TOWER_LOG to a level such as debug, or to target=level directives such as \
+                          watch_tower_ipc=trace,debug, to log from the start of a run whatever level is configured. \
+                          Settings > Diagnostics shows where the log is written.";
 const STYLES: Styles = Styles::styled();
 const HELP_TEMPLATE: &str = r"
 {before-help}{name} {version}: {author-with-newline}
@@ -286,6 +289,7 @@ enum Subcommands {
     version,
     name = APP_NAME,
     about = ABOUT,
+    after_help = AFTER_HELP,
     author,
     propagate_version = true,
     styles = STYLES,

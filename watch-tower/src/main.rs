@@ -31,15 +31,54 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use tracing::{debug, error, info, trace, warn};
 use watch_tower_cli::{self as cli, CliError, Command, Role};
 use watch_tower_config::error_field;
-use watch_tower_config::{AppConfig, LoggingError};
+use watch_tower_config::{AppConfig, LoggingConfig, LoggingError};
 use watch_tower_ipc::client::{self, OpenFiles, OpenHere};
 use watch_tower_ipc::scope::{self, Scope};
 use watch_tower_ipc::server::{self, Bind, Endpoint};
 use watch_tower_platform::{ipc, launch};
 use watch_tower_ui::Mode;
+
+/// The logging settings the logger started with, before the whole
+/// configuration was loaded.
+static STARTUP_LOGGING: OnceLock<LoggingConfig> = OnceLock::new();
+
+/// Starts logging from the configuration file's `[logging]` section (or
+/// `WATCH_TOWER_LOG`), before anything else runs, in every role.
+fn start_logging() {
+    let logging = AppConfig::load_logging_config();
+    let directories = watch_tower_config::app_dirs();
+    match logging.setup_logger(directories.as_ref().ok().copied()) {
+        Ok(()) => {}
+        Err(
+            err @ (LoggingError::SetGlobalDefault { .. }
+            | LoggingError::SetLogger { .. }
+            | LoggingError::AlreadyInitialized),
+        ) => {
+            // No logger exists to record this, so report it on stderr.
+            eprintln!(
+                "Warning: diagnostic logging is unavailable: {}",
+                snafu::Report::from_error(err)
+            );
+        }
+        // The logger writes to stderr instead.
+        Err(err) => warn!(
+            error = error_field(&err),
+            "Can't open the log file; logging to stderr"
+        ),
+    }
+    let _ = STARTUP_LOGGING.set(logging);
+    install_panic_hook();
+    if let Err(err) = directories {
+        error!(
+            error = error_field(&err),
+            "Can't find the application's folders; settings and session state won't be saved"
+        );
+    }
+}
 
 /// Logs a panic, with its thread, place and backtrace, before the default
 /// hook prints it to stderr, which a desktop launch doesn't have.
@@ -81,30 +120,12 @@ fn open_window(mode: Mode) {
     };
     watch_tower_config::set_process_role(role);
     let config = AppConfig::load_config_or_default();
-    match config.setup_logging() {
-        Ok(()) => {}
-        Err(
-            err @ (LoggingError::SetGlobalDefault { .. }
-            | LoggingError::SetLogger { .. }
-            | LoggingError::AlreadyInitialized),
-        ) => {
-            // No logger exists to record this, so report it on stderr.
-            eprintln!(
-                "Warning: diagnostic logging is unavailable: {}",
-                snafu::Report::from_error(err)
-            );
-        }
-        // The logger writes to stderr instead.
-        Err(err) => warn!(
+    if STARTUP_LOGGING.get() != Some(&config.config().logging)
+        && let Err(err) = config.reconfigure_logging()
+    {
+        warn!(
             error = error_field(&err),
-            "Can't open the log file; logging to stderr"
-        ),
-    }
-    install_panic_hook();
-    if let Err(err) = watch_tower_config::app_dirs() {
-        error!(
-            error = error_field(&err),
-            "Can't find the application's folders; settings and session state won't be saved"
+            "Couldn't apply the logging settings"
         );
     }
     info!(role, "Opening the application");
@@ -342,6 +363,7 @@ fn process_command_line_args() -> Result<(), CliError> {
 
 #[snafu::report]
 fn main() -> Result<(), CliError> {
+    start_logging();
     match process_command_line_args() {
         Ok(()) => Ok(()),
         Err(CliError::Parse { source }) => {

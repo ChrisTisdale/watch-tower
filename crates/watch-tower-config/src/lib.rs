@@ -50,7 +50,7 @@ pub use log_view_config::{
     AnsiMode, DEFAULT_CONTENT_FONT_SIZE, LogViewConfig, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE, RowDensity,
 };
 pub use logging_config::{
-    LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan, error_field,
+    LOG_ENV_VAR, LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan, error_field,
     set_process_role,
 };
 pub use logging_error::LoggingError;
@@ -279,6 +279,24 @@ impl AppConfig {
         self.config.logging.setup_logger(app_dirs().ok())
     }
 
+    /// The `[logging]` section of the configuration file, read before
+    /// anything else so logging can start first. Nothing is logged, moved or
+    /// reported: any problem gives the defaults, and loading the whole file
+    /// later reports it.
+    #[must_use]
+    pub fn load_logging_config() -> LoggingConfig {
+        app_dirs()
+            .ok()
+            .and_then(|app_directories| {
+                Config::get_global_config_file(app_directories)
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|file| watch_tower_paths::resolve_path(&file).ok())
+            .and_then(|file| Config::read_logging_config(&file).ok())
+            .unwrap_or_default()
+    }
+
     /// Applies the current logging settings to the running logger, without
     /// saving them.
     ///
@@ -386,6 +404,19 @@ impl Config {
         Ok(config)
     }
 
+    /// Reads only the `[logging]` section of `file_path`.
+    fn read_logging_config(file_path: &Path) -> Result<LoggingConfig, ConfigError> {
+        let content = fs::read_to_string(file_path).with_context(|_| ReadSnafu { path: file_path })?;
+        let table = DeTable::parse(&content).context(ParseSnafu { path: file_path })?;
+        let mut logging = match table.get_ref().get("logging") {
+            Some(section) => LoggingConfig::deserialize(section.to_owned().into_deserializer())
+                .with_context(|_| ParseSnafu { path: file_path })?,
+            None => LoggingConfig::default(),
+        };
+        Self::resolve_logging_path(&mut logging, file_path)?;
+        Ok(logging)
+    }
+
     /// Makes the log folder of a configuration read from `file_path`
     /// absolute: `~` is the home folder, and a relative folder is beside the
     /// file. A missing log folder stays missing, so the default is worked out
@@ -456,6 +487,29 @@ mod tests {
             log_dir: root.join("logs"),
             state_dir: root.join("state"),
         }
+    }
+
+    #[test]
+    fn the_logging_section_is_read_even_when_the_rest_is_invalid() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let file = tmp.path().join(GLOBAL_CONFIG_FILE);
+        fs::write(
+            &file,
+            "[logging]\nlevel = 'debug'\nlogging_path = 'diagnostics'\n[log_view]\nfont_size = 'huge'\n",
+        )
+        .unwrap();
+        assert!(Config::read_config_file(&file).is_err());
+        let logging = Config::read_logging_config(&file).unwrap();
+        assert_eq!(logging.level, LoggingLevel::Debug);
+        assert_eq!(logging.logging_path, Some(tmp.path().join("diagnostics")));
+
+        fs::write(&file, "version = 1\n").unwrap();
+        assert_eq!(
+            Config::read_logging_config(&file).unwrap(),
+            LoggingConfig::default()
+        );
+        fs::write(&file, "[logging\n").unwrap();
+        assert!(Config::read_logging_config(&file).is_err());
     }
 
     #[test]

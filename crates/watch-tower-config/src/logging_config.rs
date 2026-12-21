@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tracing::level_filters::LevelFilter;
-use tracing::{Event, Subscriber, subscriber};
+use tracing::{Event, Subscriber, debug, subscriber, warn};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_log::{LogTracer, log};
 use tracing_subscriber::filter::Targets;
@@ -45,6 +45,11 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{Layer, Registry, reload};
 
 const SPANS: &str = "none or new or enter or exit or close or all";
+
+/// The environment variable that overrides the configured level before
+/// anything is loaded: a level such as `debug`, or comma-separated
+/// `target=level` directives such as `watch_tower_ipc=trace,debug`.
+pub const LOG_ENV_VAR: &str = "WATCH_TOWER_LOG";
 
 /// What this process does, written on every line so the processes sharing a
 /// log file can be told apart. Empty until the command line is parsed.
@@ -69,10 +74,47 @@ fn process_role() -> &'static str {
     PROCESS_ROLE.read().map_or("", |role| *role)
 }
 
+/// The value of [`LOG_ENV_VAR`], read once.
+#[derive(Debug)]
+enum EnvOverride {
+    Unset,
+    Valid(Box<Targets>),
+    Invalid { value: String, error: String },
+}
+
+fn env_override() -> &'static EnvOverride {
+    static OVERRIDE: OnceLock<EnvOverride> = OnceLock::new();
+    OVERRIDE.get_or_init(|| match env::var(LOG_ENV_VAR) {
+        Ok(value) if !value.trim().is_empty() => match value.trim().parse::<Targets>() {
+            Ok(targets) => EnvOverride::Valid(Box::new(targets)),
+            Err(err) => EnvOverride::Invalid {
+                value,
+                error: err.to_string(),
+            },
+        },
+        _ => EnvOverride::Unset,
+    })
+}
+
+const fn valid_override(value: &EnvOverride) -> Option<&Targets> {
+    match value {
+        EnvOverride::Valid(targets) => Some(targets),
+        EnvOverride::Unset | EnvOverride::Invalid { .. } => None,
+    }
+}
+
 /// Which messages are written: Watch Tower's and its libraries' alike, at
-/// `level`.
-fn log_filter(level: LoggingLevel) -> Targets {
-    Targets::new().with_default(LevelFilter::from(level))
+/// `level`. A level in `overrides` replaces `level`, and its `target=level`
+/// directives apply on top.
+fn log_filter(level: LoggingLevel, overrides: Option<&Targets>) -> Targets {
+    let level = overrides
+        .and_then(Targets::default_level)
+        .unwrap_or_else(|| level.into());
+    let filter = Targets::new().with_default(level);
+    match overrides {
+        Some(overrides) => filter.with_targets(overrides.iter()),
+        None => filter,
+    }
 }
 
 /// The most detailed level `filter` lets through for any target.
@@ -482,7 +524,7 @@ pub struct LoggingConfig {
 
 impl LoggingConfig {
     /// Installs the global logger, writing to the log file in
-    /// `app_directories`.
+    /// `app_directories`. [`LOG_ENV_VAR`], if it is set, overrides the level.
     ///
     /// If the log file can't be opened (or `app_directories` is `None`), the
     /// logger is still installed, writing to stderr, so a run from a terminal
@@ -515,6 +557,16 @@ impl LoggingConfig {
             .with_max_level(log::LevelFilter::from(LoggingLevel::from(max_level)))
             .init()
             .context(SetLoggerSnafu)?;
+        match env_override() {
+            EnvOverride::Unset => {}
+            EnvOverride::Valid(targets) => debug!(filter = %targets, "Using the log filter from {LOG_ENV_VAR}"),
+            EnvOverride::Invalid { value, error } => {
+                warn!(
+                    value,
+                    error, "Ignoring {LOG_ENV_VAR}: it isn't a level or a list of target=level"
+                );
+            }
+        }
         writer_error.map_or(Ok(()), Err)
     }
 
@@ -552,9 +604,16 @@ impl LoggingConfig {
             .map_or_else(|| base.clone(), |parent| Self::get_log_path(&base, parent))
     }
 
-    /// Which messages are written: the configured level.
+    /// Whether [`LOG_ENV_VAR`] overrides the configured level.
+    #[must_use]
+    pub fn level_is_overridden() -> bool {
+        valid_override(env_override()).is_some()
+    }
+
+    /// Which messages are written: the configured level, or the override from
+    /// [`LOG_ENV_VAR`].
     fn filter(&self) -> Targets {
-        log_filter(self.level)
+        log_filter(self.level, valid_override(env_override()))
     }
 
     fn build_writer(
@@ -866,7 +925,7 @@ mod tests {
     #[case(LoggingLevel::Trace)]
     fn every_target_logs_at_the_configured_level(#[case] level: LoggingLevel) {
         use tracing::Level;
-        let filter = log_filter(level);
+        let filter = log_filter(level, None);
         let configured = LevelFilter::from(level);
         assert_eq!(most_detailed(&filter), configured);
         for target in [
@@ -893,10 +952,36 @@ mod tests {
     #[test]
     fn off_writes_nothing() {
         use tracing::Level;
-        let off = log_filter(LoggingLevel::Off);
+        let off = log_filter(LoggingLevel::Off, None);
         assert_eq!(most_detailed(&off), LevelFilter::OFF);
         assert!(!enables(&off, "watch_tower", Level::ERROR));
         assert!(!enables(&off, "gpui", Level::ERROR));
+    }
+
+    #[test]
+    fn the_environment_overrides_the_configured_level() {
+        use tracing::Level;
+        let level: Targets = "debug".parse().unwrap();
+        let filter = log_filter(LoggingLevel::Warn, Some(&level));
+        assert!(enables(&filter, "watch_tower_ui", Level::DEBUG));
+        assert!(!enables(&filter, "watch_tower_ui", Level::TRACE));
+        assert!(enables(&filter, "gpui", Level::DEBUG));
+        assert!(!enables(&filter, "gpui", Level::TRACE));
+        let off: Targets = "off".parse().unwrap();
+        assert_eq!(
+            most_detailed(&log_filter(LoggingLevel::Debug, Some(&off))),
+            LevelFilter::OFF
+        );
+
+        let directives: Targets = "watch_tower_ipc=trace,notify=debug".parse().unwrap();
+        let filter = log_filter(LoggingLevel::Warn, Some(&directives));
+        assert!(enables(&filter, "watch_tower_ipc::client", Level::TRACE));
+        assert!(enables(&filter, "watch_tower_ui", Level::WARN));
+        assert!(!enables(&filter, "watch_tower_ui", Level::INFO));
+        assert!(enables(&filter, "notify::fsevent", Level::DEBUG));
+        assert!(enables(&filter, "gpui", Level::WARN));
+        assert!(!enables(&filter, "gpui", Level::INFO));
+        assert_eq!(most_detailed(&filter), LevelFilter::TRACE);
     }
 
     #[rstest]
