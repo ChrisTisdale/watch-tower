@@ -25,8 +25,8 @@ jobs:
       - run: rustup toolchain install
       - run: cargo fmt --all --check
 
-  clippy:
-    name: Clippy (${{ matrix.os }})
+  check:
+    name: Clippy, build and tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -35,20 +35,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-
-  debug:
-    name: Debug build and tests (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
-      - run: cargo build --locked --all-targets
-      - run: cargo test --locked
+      - name: Clippy
+        id: clippy
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Debug build
+        id: build
+        if: ${{ !cancelled() && steps.clippy.outcome != 'skipped' }}
+        run: cargo build --locked --all-targets
+      - name: Tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --locked
 
   release:
     name: Release build (${{ matrix.os }})

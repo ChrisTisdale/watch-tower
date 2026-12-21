@@ -1,0 +1,62 @@
+name: Rerun stranded jobs
+
+# GitHub cancels a hosted job that no runner picks up in time, which happens to
+# macOS arm64 jobs when that pool is short of capacity. Such a job never ran a
+# step, so nothing in the code made it fail: run it again, a few times at most.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.id }}
+
+jobs:
+  rerun:
+    name: Rerun jobs that got no runner
+    if: >-
+      contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
+      && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - name: Rerun them if nothing else failed
+        run: |
+          # A newer push cancels an older run; rerunning that one is wasted.
+          latest=$(gh run list --workflow CI --branch "$BRANCH" --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [ "$latest" != "$RUN_ID" ]; then
+            echo "Run $RUN_ID is no longer the latest on its branch."
+            exit 0
+          fi
+
+          jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --jq '.jobs[]')
+          stranded=$(jq -s '[.[] | select(.conclusion == "cancelled" and (.runner_id // 0) == 0 and (.steps | length) == 0)]' <<<"$jobs")
+          others=$(jq -s '[.[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")] | length' <<<"$jobs")
+          count=$(jq 'length' <<<"$stranded")
+
+          jq -r '.[] | "No runner picked up: \(.name)"' <<<"$stranded"
+          if [ "$count" -eq 0 ]; then
+            echo "No job was left without a runner."
+            exit 0
+          fi
+          # A real failure needs a person; rerunning would only hide it for a while.
+          if [ "$others" -ne "$count" ]; then
+            echo "Other jobs failed too; leaving the run as it is."
+            exit 0
+          fi
+
+          if [ "$count" -eq 1 ]; then
+            gh run rerun "$RUN_ID" --job "$(jq -r '.[0].id' <<<"$stranded")"
+          else
+            gh run rerun "$RUN_ID" --failed
+          fi
+          echo "Rerunning attempt $ATTEMPT of run $RUN_ID."
