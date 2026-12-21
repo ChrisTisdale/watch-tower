@@ -66,8 +66,8 @@ fn on_run(config: AppConfig, mode: Mode, cx: &mut App) {
         Mode::Standalone(mut files) => {
             files.sort_by(|a, b| natural_sort::natural_path_cmp(a, b));
             let files = StartupFiles::new(files, cx);
-            debug!(%files, "Opening the first window");
-            main_windows::open_first(files, cx);
+            debug!(%files, "Opening a window of its own");
+            main_windows::open_standalone(files, cx);
         }
     }
 }

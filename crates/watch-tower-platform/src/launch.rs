@@ -49,12 +49,19 @@ pub fn connect() -> bool {
 }
 
 /// Runs this executable again with `args`, in a process that keeps running
-/// when this one or its terminal goes away. It has no input or output.
+/// when this one or its terminal goes away.
+///
+/// It has no input or output, and runs in the root folder, so that it doesn't
+/// keep the terminal's folder in use: `args` must give absolute paths.
 ///
 /// # Errors
 /// Returns the error if the executable can't be found or started.
 pub fn spawn_detached(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
-    let mut command = Command::new(std::env::current_exe()?);
+    let exe = std::env::current_exe()?;
+    let mut command = Command::new(&exe);
+    if let Some(root) = exe.ancestors().last() {
+        command.current_dir(root);
+    }
     command
         .args(args)
         .stdin(Stdio::null())

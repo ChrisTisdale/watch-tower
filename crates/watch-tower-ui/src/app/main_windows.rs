@@ -360,13 +360,22 @@ pub fn request_done(cx: &mut App) {
 }
 
 /// Quits after [`watch_tower_ipc::limits::IDLE`] if nothing is open then, so
-/// that a server whose client went away leaves nothing behind.
+/// that a server whose client went away leaves nothing behind. A server that
+/// never opened its windows quits even if the settings keep the application
+/// running, as nobody opened it.
 pub fn quit_if_idle_later(cx: &App) {
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(watch_tower_ipc::limits::IDLE)
             .await;
-        cx.update(|cx| quit_if_unused(cx));
+        cx.update(|cx| {
+            if !cx.global::<MainWindows>().started && is_unused(cx) {
+                info!("Started for a client that never came; quitting");
+                end(cx);
+            } else {
+                quit_if_unused(cx);
+            }
+        });
     })
     .detach();
 }
@@ -378,27 +387,12 @@ enum Content {
     Layout(Option<Box<DockAreaState>>, Option<StartupFiles>),
 }
 
-/// Opens the windows the application starts with: those that were open when it
-/// last quit, unless the settings ask for an empty window. `files` open in
-/// the window used last, or in a window of their own, as the settings say.
-pub fn open_first(files: StartupFiles, cx: &mut App) {
+/// Opens `files` in one new window, without the windows of the last run,
+/// which belong to the running Watch Tower and stay saved as it left them.
+pub fn open_standalone(files: StartupFiles, cx: &mut App) {
     cx.default_global::<MainWindows>().started = true;
-    let saved = startup_windows(cx);
-    if saved.is_empty() {
-        open(files, cx);
-        return;
-    }
-    if files.is_empty() {
-        restore(saved, None, Vec::new(), cx);
-        return;
-    }
-    match AppState::config(cx).windows.open_files_in {
-        OpenFilesIn::NewTab => restore(saved, Some(files), Vec::new(), cx),
-        OpenFilesIn::NewWindow => {
-            restore(saved, None, Vec::new(), cx);
-            open(files, cx);
-        }
-    }
+    SessionStore::global(cx).update(cx, |session, _| session.leave_windows_to_server());
+    open(files, cx);
 }
 
 /// Takes the windows of the last run that the application starts with: none
@@ -481,8 +475,9 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
     if first {
         let saved = startup_windows(cx);
         if !saved.is_empty() {
-            // A client that waits for its window to close gets one of its own.
-            let joins_last = !request.wait_until_closed && (files.is_empty() || in_new_tab);
+            // A client that waits for its window to close, or asks for a new
+            // one, gets one of its own.
+            let joins_last = !request.wait_until_closed && !request.new_window && (files.is_empty() || in_new_tab);
             if joins_last {
                 restore(saved, None, vec![(files, request)], cx);
             } else {
@@ -1026,11 +1021,9 @@ mod tests {
     ) {
         cx.executor().allow_parking();
         start(state_dir, cx);
-        cx.update(|cx| {
-            AppState::update(cx, Changed::empty(), configure);
-            let files = StartupFiles::new(files, cx);
-            open_first(files, cx);
-        });
+        cx.update(|cx| AppState::update(cx, Changed::empty(), configure));
+        let endpoint = handed_on::serve();
+        handed_on::send(files, false, &endpoint, cx);
         cx.run_until_parked();
     }
 
@@ -1516,6 +1509,31 @@ mod tests {
         assert_eq!(cx.windows().len(), 1);
     }
 
+    #[gpui_kit::test]
+    fn a_standalone_window_leaves_the_saved_windows_alone(first: &TestAppContext, second: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b, c] = logs(tmp.path(), ["a.log", "b.log", "c.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        open_with(vec![a], first);
+        open_with(vec![b], first);
+
+        second.executor().allow_parking();
+        start(&state_dir, second);
+        second.update(|cx| {
+            let files = StartupFiles::new(vec![c], cx);
+            open_standalone(files, cx);
+        });
+        second.run_until_parked();
+        let shown = titles(second);
+        assert_eq!(shown.len(), 1, "only its own window: {shown:?}");
+        assert!(shown[0].contains("c.log"), "{shown:?}");
+
+        let saved = crate::session_state::SessionState::load_from(&state_dir);
+        assert_eq!(saved.windows.len(), 2, "the running one's windows are kept");
+    }
+
     mod handed_on {
         use super::*;
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -1524,7 +1542,7 @@ mod tests {
         use watch_tower_ipc::scope::Scope;
         use watch_tower_ipc::server::{self, Requests, Start};
 
-        fn serve() -> (Server, Requests) {
+        pub(super) fn serve() -> (Server, Requests) {
             serve_scope().1
         }
 
@@ -1542,7 +1560,12 @@ mod tests {
             (scope, endpoint.start().expect("start"))
         }
 
-        fn send(files: Vec<PathBuf>, new_window: bool, (server, requests): &(Server, Requests), cx: &TestAppContext) {
+        pub(super) fn send(
+            files: Vec<PathBuf>,
+            new_window: bool,
+            (server, requests): &(Server, Requests),
+            cx: &TestAppContext,
+        ) {
             server.open_own_files(files.clone(), new_window);
             let Ok(request) = requests.try_recv() else {
                 panic!("no request");
@@ -1626,7 +1649,62 @@ mod tests {
         }
 
         #[gpui_kit::test]
-        fn a_waiting_client_returns_when_its_tab_closes(cx: &mut TestAppContext) {
+        fn a_first_request_for_a_new_window_gets_one(first: &TestAppContext, second: &TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
+            first.executor().allow_parking();
+            let state_dir = tmp.path().join("state");
+            start(&state_dir, first);
+            open_with(vec![a], first);
+            open_with(vec![b], first);
+            first.update(App::shutdown);
+
+            second.executor().allow_parking();
+            start(&state_dir, second);
+            let endpoint = serve();
+            send(Vec::new(), true, &endpoint, second);
+            second.run_until_parked();
+            assert_eq!(
+                titles(second).len(),
+                3,
+                "both windows are back, and a new one"
+            );
+        }
+
+        #[gpui_kit::test]
+        fn a_waiting_client_returns_when_its_tab_is_closed_by_the_action(cx: &mut TestAppContext) {
+            a_waiting_client_returns_when_its_tab_closes(
+                |window, view, cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            view.update(cx, |this, cx| this.close_active_tab(window, cx))
+                        })
+                        .expect("the window is open")
+                        .expect("the view is open");
+                },
+                cx,
+            );
+        }
+
+        #[gpui_kit::test]
+        fn a_waiting_client_returns_when_its_tab_is_closed_by_its_button(cx: &mut TestAppContext) {
+            a_waiting_client_returns_when_its_tab_closes(
+                |window, _, cx| {
+                    use gpui_kit::test::TestWindowExt as _;
+                    let mut cx = gpui_kit::VisualTestContext::from_window(window, cx);
+                    cx.update(|window, cx| {
+                        window.render_frame(cx);
+                        window.click(("close-tab", 1_usize), cx);
+                    });
+                },
+                cx,
+            );
+        }
+
+        fn a_waiting_client_returns_when_its_tab_closes(
+            close: impl FnOnce(AnyWindowHandle, WeakEntity<WatchTower>, &mut TestAppContext),
+            cx: &mut TestAppContext,
+        ) {
             let tmp = tempfile::tempdir().expect("create temporary folder");
             let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
             cx.executor().allow_parking();
@@ -1664,12 +1742,7 @@ mod tests {
             );
 
             let view = cx.update(|cx| cx.global::<MainWindows>().views[&window.window_id()].clone());
-            window
-                .update(cx, |_, window, cx| {
-                    view.update(cx, |this, cx| this.close_active_tab(window, cx))
-                })
-                .expect("the window is open")
-                .expect("the view is open");
+            close(window, view.clone(), cx);
             cx.run_until_parked();
             let result = finished
                 .recv_timeout(Duration::from_secs(5))

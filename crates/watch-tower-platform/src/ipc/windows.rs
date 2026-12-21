@@ -63,8 +63,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, SetNamedPipeHandleState, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_READMODE_MESSAGE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, SetNamedPipeHandleState,
+    WaitNamedPipeW,
 };
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
@@ -383,10 +384,23 @@ pub fn bind(name: &EndpointName) -> io::Result<Bind> {
     }
 }
 
+/// Why an instance didn't end up connected.
+enum Accepted {
+    /// The client went away before it was connected.
+    Gone,
+    Failed(io::Error),
+}
+
 impl Listener {
     /// A pipe has no queue of waiting clients: one can connect only to a free
     /// instance. The next one is therefore created before the connected one is
     /// passed on.
+    ///
+    /// The pipe's name stays taken only while an instance of it is open, so
+    /// that no other process becomes the server. An instance is therefore
+    /// never closed before another one exists: one that failed to connect is
+    /// freed and kept for the next client, and a connected one holds the name
+    /// while it is served if no spare could be made.
     pub fn accept(&mut self) -> io::Result<Connection> {
         loop {
             let pipe = match self.spare.take() {
@@ -397,15 +411,26 @@ impl Listener {
             let connected = pipe.complete(None, |overlapped| unsafe {
                 ConnectNamedPipe(pipe.raw(), overlapped)
             });
-            let connected = match connected {
-                Completion::Done(_) | Completion::Failed(ERROR_PIPE_CONNECTED) => Ok(()),
+            let failed = match connected {
+                Completion::Done(_) | Completion::Failed(ERROR_PIPE_CONNECTED) => None,
                 // The client has already gone; wait for the next one.
-                Completion::Failed(ERROR_NO_DATA) => continue,
-                Completion::Failed(code) => Err(os_error(code)),
-                Completion::MoreData(_) | Completion::TimedOut => Err(timed_out()),
+                Completion::Failed(ERROR_NO_DATA) => Some(Accepted::Gone),
+                Completion::Failed(code) => Some(Accepted::Failed(os_error(code))),
+                Completion::MoreData(_) | Completion::TimedOut => Some(Accepted::Failed(timed_out())),
             };
-            self.spare = Some(create_instance(&self.name, &self.security, false)?);
-            connected?;
+            if let Some(failed) = failed {
+                // SAFETY: the pipe is a valid server end of the pipe.
+                unsafe { DisconnectNamedPipe(pipe.raw()) };
+                self.spare = Some(pipe);
+                match failed {
+                    Accepted::Gone => continue,
+                    Accepted::Failed(err) => return Err(err),
+                }
+            }
+            match create_instance(&self.name, &self.security, false) {
+                Ok(spare) => self.spare = Some(spare),
+                Err(err) => tracing::warn!(error = %err, "Couldn't make the next instance of the pipe yet"),
+            }
             return Ok(Connection {
                 pipe,
                 client: false,

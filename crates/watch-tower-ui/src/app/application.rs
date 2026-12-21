@@ -92,11 +92,6 @@ impl StartupFiles {
         }
     }
 
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.paths.is_empty()
-    }
-
     /// The files with their keys. A path that takes too long is its own key,
     /// as it is when it can't be resolved.
     fn wait(self, cx: &App) -> Vec<ResolvedFile> {

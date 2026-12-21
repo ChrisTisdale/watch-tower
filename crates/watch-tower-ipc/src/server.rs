@@ -149,6 +149,10 @@ struct Ticket {
     phase: Phase,
     /// The connection gave up waiting; whoever answers the request removes it.
     abandoned: bool,
+    /// The tabs of a request that waits for them have closed. Kept apart
+    /// from the phase, as they can close before the connection reads the
+    /// answer.
+    files_closed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,8 +161,6 @@ enum Phase {
     Cancelled,
     Started,
     Answered(Status, String),
-    /// The tabs of a request that waits for them have closed.
-    FilesClosed,
 }
 
 impl Shared {
@@ -493,7 +495,7 @@ impl Drop for WaitGuard {
         if let Some((shared, id)) = self.shared.take() {
             shared.change(|state| {
                 if let Some(ticket) = state.tickets.get_mut(&id) {
-                    ticket.phase = Phase::FilesClosed;
+                    ticket.files_closed = true;
                 }
             });
         }
@@ -720,6 +722,7 @@ fn carry_out(shared: &Arc<Shared>, valid: Valid) -> (Option<Status>, String, Opt
         Ticket {
             phase: Phase::Pending,
             abandoned: false,
+            files_closed: false,
         },
     );
     drop(state);
@@ -796,7 +799,7 @@ fn carry_out(shared: &Arc<Shared>, valid: Valid) -> (Option<Status>, String, Opt
                 }
                 return (Some(status), detail, waiting.then_some(id));
             }
-            Some(Phase::Cancelled | Phase::FilesClosed) | None => {
+            Some(Phase::Cancelled) | None => {
                 return (
                     Some(Status::NotOpened),
                     "the request was lost".to_owned(),
@@ -815,7 +818,7 @@ fn wait_until_closed(shared: &Shared, id: u64) {
         && state
             .tickets
             .get(&id)
-            .is_some_and(|ticket| ticket.phase != Phase::FilesClosed)
+            .is_some_and(|ticket| !ticket.files_closed)
     {
         state = shared.wait(state, None);
     }
@@ -827,6 +830,13 @@ mod tests {
     use super::*;
 
     fn shared() -> Arc<Shared> {
+        let (shared, receiver) = shared_and_requests();
+        // The receiver is leaked so that sending works in these tests.
+        std::mem::forget(receiver);
+        shared
+    }
+
+    fn shared_and_requests() -> (Arc<Shared>, Requests) {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         // Repeats from run to run, so that endpoint files don't pile up on macOS.
         let name = ipc::EndpointName {
@@ -843,15 +853,14 @@ mod tests {
         let closer = listener.closer();
         drop(listener);
         let (sender, receiver) = async_channel::unbounded();
-        // The receiver is leaked so that sending works in these tests.
-        std::mem::forget(receiver);
-        Arc::new(Shared {
+        let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
             requests: sender,
             #[cfg(target_os = "macos")]
             closer,
-        })
+        });
+        (shared, receiver)
     }
 
     fn pending(shared: &Arc<Shared>, wait_until_closed: bool) -> PendingRequest {
@@ -863,6 +872,7 @@ mod tests {
             Ticket {
                 phase: Phase::Pending,
                 abandoned: false,
+                files_closed: false,
             },
         );
         drop(state);
@@ -1056,6 +1066,37 @@ mod tests {
         drop(guard);
         waiter.join().expect("waiter");
         assert_eq!(phase(&shared, id), None);
+    }
+
+    #[test]
+    fn files_closed_before_the_answer_is_read_still_count_as_opened() {
+        let (shared, requests) = shared_and_requests();
+        // The tabs close right after the answer, often before the connection
+        // reads it.
+        for _ in 0..50 {
+            let connection = {
+                let shared = Arc::clone(&shared);
+                thread::spawn(move || {
+                    carry_out(
+                        &shared,
+                        Valid {
+                            paths: Vec::new(),
+                            new_window: true,
+                            wait_until_closed: true,
+                            activation_token: None,
+                        },
+                    )
+                })
+            };
+            let Start::Started(active) = requests.recv_blocking().expect("a request").start() else {
+                panic!("not started");
+            };
+            drop(active.opened());
+            let (status, _, waiting) = connection.join().expect("connection thread");
+            assert_eq!(status, Some(Status::Opened));
+            wait_until_closed(&shared, waiting.expect("the client waits"));
+            assert!(shared.lock().tickets.is_empty());
+        }
     }
 
     #[test]
