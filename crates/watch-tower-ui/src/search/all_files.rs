@@ -766,4 +766,28 @@ mod tests {
         let tail = cx.update(|window, _| window.try_find("tail-results").is_some());
         assert!(!tail, "results across files don't follow the newest");
     }
+
+    #[gpui_kit::test]
+    fn copied_results_say_which_file_and_line_they_are_from(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (view, _buffers, cx) = open(cx, tmp.path(), &LOGS, "error");
+        let copied = |cx: &VisualTestContext| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        };
+        click(cx, "copy-all-results");
+        assert_eq!(
+            copied(cx),
+            "a.log:2: error 1\nb.log:1: error 2\nb.log:3: Error 3"
+        );
+
+        view.update_in(cx, |view, window, cx| {
+            view.step(false, cx);
+            view.results_view
+                .update(cx, |results, cx| results.copy_selection(window, cx));
+        });
+        settle(cx);
+        assert_eq!(copied(cx), "b.log:3: Error 3");
+    }
 }

@@ -46,7 +46,6 @@ use gpui_kit::{
     SharedString, Stateful, Styled as _, Task, TestSupportExt as _, UniformList, UniformListScrollHandle, WeakEntity,
     Window, div, point, prelude::*, px, uniform_list,
 };
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -429,6 +428,11 @@ impl SearchResultsView {
         let mut copies: Vec<(&ResultFile, Vec<CopyPiece>)> = Vec::new();
         for (FileResults { file, .. }, found) in rows.into_iter().filter_map(|ix| self.row(ix)) {
             let piece = CopyPiece {
+                source: if self.names_files {
+                    format!("{}:{}: ", file.label, found.line_index + 1)
+                } else {
+                    String::new()
+                },
                 shown: shown_text(&found.text, found.truncated).into_owned(),
                 cut_line: found.truncated.then_some(found.line_index),
             };
@@ -704,6 +708,8 @@ enum Follow {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CopyPiece {
+    /// What tells where the row is from, when several files are listed.
+    source: String,
     shown: String,
     /// The row's line in the file, when the shown text was cut and the
     /// whole line is to be read in its place.
@@ -740,13 +746,17 @@ fn results_text(copies: &[FileCopy], limit: usize) -> Result<String, LineCopyErr
     let shown: usize = copies
         .iter()
         .flat_map(|copy| &copy.pieces)
-        .filter(|piece| piece.cut_line.is_none())
-        .map(|piece| piece.shown.len() + 1)
+        .map(|piece| {
+            // Whole lines are counted once they are read.
+            let shown = piece.cut_line.map_or(piece.shown.len() + 1, |_| 0);
+            piece.source.len() + shown
+        })
         .sum();
     let mut left = limit
         .checked_sub(shown)
         .ok_or(LineCopyError::TooLarge { limit })?;
-    let mut lines = Vec::new();
+    let mut text = String::new();
+    let mut copied_any = false;
     for copy in copies {
         let whole = match &copy.whole_lines {
             // Report the whole copy's limit, not what was left of it.
@@ -763,10 +773,15 @@ fn results_text(copies: &[FileCopy], limit: usize) -> Result<String, LineCopyErr
                 .cut_line
                 .and_then(|_| whole.next())
                 .filter(|line| !line.is_empty());
-            lines.push(read.map_or(Cow::Borrowed(piece.shown.as_str()), Cow::Owned));
+            if copied_any {
+                text.push('\n');
+            }
+            copied_any = true;
+            text.push_str(&piece.source);
+            text.push_str(read.as_deref().unwrap_or(&piece.shown));
         }
     }
-    Ok(lines.join("\n"))
+    Ok(text)
 }
 
 /// The column naming the file each match is in.
@@ -1126,6 +1141,7 @@ mod tests {
         std::fs::write(&path, "zero\none whole line\ntwo\n").expect("write file");
         let index = watch_tower_tail::PagedFileIndex::open(path).expect("open index");
         let piece = |shown: &str, cut_line| CopyPiece {
+            source: String::new(),
             shown: shown.to_owned(),
             cut_line,
         };
@@ -1156,5 +1172,23 @@ mod tests {
                 "{limit}: {result:?}"
             );
         }
+    }
+
+    #[test]
+    fn where_a_line_is_from_counts_towards_the_limit() {
+        let piece = |source: &str, shown: &str| CopyPiece {
+            source: source.to_owned(),
+            shown: shown.to_owned(),
+            cut_line: None,
+        };
+        let copies = [FileCopy {
+            pieces: vec![piece("a.log:1: ", ""), piece("a.log:7: ", "seven")],
+            whole_lines: None,
+        }];
+        assert_eq!(
+            results_text(&copies, 25).expect("copy"),
+            "a.log:1: \na.log:7: seven"
+        );
+        assert!(results_text(&copies, 20).is_err());
     }
 }
