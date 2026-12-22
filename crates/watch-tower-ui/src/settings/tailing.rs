@@ -27,6 +27,10 @@ use watch_tower_localization::translate;
 const FOLLOW_TAIL: SettingDef = SettingDef::new("settings-follow-tail", "settings-follow-tail-description");
 const LIVE_SEARCH: SettingDef = SettingDef::new("settings-live-search", "settings-live-search-description");
 const REGEX_DEFAULT: SettingDef = SettingDef::new("settings-regex-default", "settings-regex-description");
+const ALL_FILES_DEFAULT: SettingDef = SettingDef::new(
+    "settings-all-files-default",
+    "settings-all-files-default-description",
+);
 
 impl SettingsView {
     pub(super) fn tailing_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingPage {
@@ -49,6 +53,11 @@ impl SettingsView {
                         SettingItem::render(|_opts, _window, cx| Self::render_regex_search_item(cx)).keywords(
                             keywords(REGEX_DEFAULT.terms(&[translate!("settings-tailing-search")])),
                         ),
+                    )
+                    .item(
+                        SettingItem::render(|_opts, _window, cx| Self::render_all_files_item(cx)).keywords(keywords(
+                            ALL_FILES_DEFAULT.terms(&[translate!("settings-tailing-search")]),
+                        )),
                     ),
             )
     }
@@ -92,5 +101,62 @@ impl SettingsView {
                 AppState::update(cx, Changed::empty(), |config| config.search.regex = checked);
             },
         )
+    }
+
+    fn render_all_files_item(cx: &App) -> AnyElement {
+        switch_row(
+            "switch-all-files-search",
+            &ALL_FILES_DEFAULT,
+            AppState::search(cx).all_files,
+            |checked, cx| {
+                debug!(
+                    all_files = checked,
+                    "Updating whether all files are searched by default"
+                );
+                AppState::update(cx, Changed::empty(), |config| {
+                    config.search.all_files = checked;
+                });
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div};
+
+    struct Rows;
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(SettingsView::render_all_files_item(cx))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_all_files_switch_flips_only_its_setting(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(tmp.path()));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Rows);
+        let mut expected = cx.update(|_, cx| AppState::search(cx).clone());
+        for on in [true, false] {
+            cx.update(|window, cx| window.click("switch-all-files-search", cx));
+            cx.run_until_parked();
+            expected.all_files = on;
+            assert_eq!(cx.update(|_, cx| AppState::search(cx).clone()), expected);
+            let checked = cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.find("switch-all-files-search").checked()
+            });
+            assert_eq!(checked, Some(on));
+        }
+        cx.update(crate::test_support::assert_controls_are_named);
     }
 }

@@ -158,7 +158,7 @@ pub struct WatchTower {
     _dock_skin: Option<Rc<DockSkin>>,
     focus_handle: FocusHandle,
     open_sessions: Vec<Entity<FileSessionPanel>>,
-    /// The tab searching all of them, if it is open. It isn't a file's tab.
+    /// The search across all of them, if it is on.
     all_files: Option<Entity<AllFilesSearch>>,
     all_files_split: Entity<ResizableState>,
     all_files_height: Pixels,
@@ -694,6 +694,11 @@ impl WatchTower {
                 let search = this.open_all_files(window, cx);
                 if AppState::config(cx).startup.restore_search {
                     search.update(cx, |search, cx| search.restore(saved, window, cx));
+                } else {
+                    // The tabs didn't get back that their panes made room.
+                    for session in &this.open_sessions {
+                        session.update(cx, FileSessionPanel::set_search_aside);
+                    }
                 }
             }
             if let Some(active) = displayed_panels(&groups).first().copied() {
@@ -808,14 +813,21 @@ impl WatchTower {
         let height = search_pane_height(saved_height);
         let session = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
         let id = session.entity_id();
+        let search_all = self.open_sessions.is_empty() && AppState::search(cx).all_files;
         self.add_session(session.clone(), key, window, cx);
 
         trace!(path = %logged_path, total_open_tabs = self.open_sessions.len(), "Adding the tab to the window");
         let panel_id = PanelId::from(session.entity_id());
-        let view = panel_handle(session);
+        let view = panel_handle(session.clone());
         self.dock_area.update(cx, |area, cx| {
             area.add_panel_view(view, DockPlacement::Center, None, window, cx);
         });
+        if search_all && self.all_files.is_none() {
+            self.open_all_files(window, cx);
+        }
+        if self.all_files.is_some() {
+            session.update(cx, FileSessionPanel::set_search_aside);
+        }
         self.focus_tab(panel_id, window, cx);
         cx.notify();
         id

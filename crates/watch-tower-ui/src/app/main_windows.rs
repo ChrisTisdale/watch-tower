@@ -1354,6 +1354,106 @@ mod tests {
         assert_eq!(matches, 0);
     }
 
+    fn all_files_on(window: AnyWindowHandle, cx: &TestAppContext) -> bool {
+        view(window, cx).read_with(cx, |view, _| view.all_files().is_some())
+    }
+
+    fn own_searches_shown(window: AnyWindowHandle, cx: &TestAppContext) -> Vec<bool> {
+        view(window, cx).read_with(cx, |view, cx| {
+            view.sessions()
+                .iter()
+                .map(|session| session.read(cx).shows_search())
+                .collect()
+        })
+    }
+
+    fn search_all_by_default(on: bool, cx: &TestAppContext) {
+        cx.update(|cx| AppState::update(cx, Changed::empty(), |config| config.search.all_files = on));
+    }
+
+    #[gpui_kit::test]
+    fn windows_search_all_files_from_the_start_when_set(cx: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b, c] = logs(tmp.path(), ["a.log", "b.log", "c.log"]);
+        cx.executor().allow_parking();
+        start(&tmp.path().join("state"), cx);
+        let before = open_with(vec![a.clone()], cx);
+        assert!(!all_files_on(before, cx), "it is off unless set");
+
+        search_all_by_default(true, cx);
+        assert!(!all_files_on(before, cx), "an open window stays as it is");
+        let window = open_with(vec![a, b], cx);
+        assert!(all_files_on(window, cx));
+        assert_eq!(own_searches_shown(window, cx), [false, false]);
+        let watch_tower = view(window, cx);
+        cx.clone()
+            .update_window(window, |_, window, cx| {
+                watch_tower.update(cx, |_, cx| {
+                    WatchTower::open_files(vec![c], true, window, cx);
+                });
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert_eq!(
+            own_searches_shown(window, cx),
+            [false, false, false],
+            "a file opened later leaves its log the room too"
+        );
+        let empty = open_with(Vec::new(), cx);
+        assert!(!all_files_on(empty, cx), "nothing to search");
+    }
+
+    /// Restarts with All files `on` and the setting the other way around.
+    fn restart_against_the_default(
+        on: bool,
+        restore_search: bool,
+        first: &TestAppContext,
+        second: &TestAppContext,
+    ) -> (bool, Vec<bool>) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let files = logs(tmp.path(), ["a.log", "b.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        search_all_by_default(on, first);
+        let window = open_with(files.to_vec(), first);
+        assert_eq!(all_files_on(window, first), on);
+        first.update(App::shutdown);
+
+        restart_with(
+            &state_dir,
+            Vec::new(),
+            |config| {
+                config.search.all_files = !on;
+                config.startup.restore_search = restore_search;
+            },
+            second,
+        );
+        let window = second.update(|cx| most_recent(cx)).expect("restored");
+        (
+            all_files_on(window, second),
+            own_searches_shown(window, second),
+        )
+    }
+
+    #[gpui_kit::test]
+    fn a_restored_window_keeps_all_files_on(first: &TestAppContext, second: &TestAppContext) {
+        let restored = restart_against_the_default(true, true, first, second);
+        assert_eq!(restored, (true, vec![false, false]));
+    }
+
+    #[gpui_kit::test]
+    fn a_restored_window_keeps_all_files_on_without_its_search(first: &TestAppContext, second: &TestAppContext) {
+        let restored = restart_against_the_default(true, false, first, second);
+        assert_eq!(restored, (true, vec![false, false]));
+    }
+
+    #[gpui_kit::test]
+    fn a_restored_window_keeps_all_files_off(first: &TestAppContext, second: &TestAppContext) {
+        let restored = restart_against_the_default(false, true, first, second);
+        assert_eq!(restored, (false, vec![true, true]));
+    }
+
     #[gpui_kit::test]
     fn the_recent_files_follow_their_settings(cx: &TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");

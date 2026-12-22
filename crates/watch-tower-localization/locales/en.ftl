@@ -204,6 +204,8 @@ settings-live-search = Search new lines as the file grows
 settings-live-search-description = New tabs keep their search results up to date as lines are appended. This is separate from following the tail.
 settings-regex-default = Enable regex search by default
 settings-regex-description = Default search pane query matching mode to regular expressions
+settings-all-files-default = Search all files by default
+settings-all-files-default-description = Windows start with All files turned on. Restored windows keep it on or off, as you left it.
 
 settings-language-region = Language & region
 settings-language = Language

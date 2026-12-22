@@ -612,6 +612,7 @@ mod tests {
         cfg.log_view.show_whitespace = true;
         cfg.search.live = true;
         cfg.search.regex = true;
+        cfg.search.all_files = true;
         cfg.locale.group_line_numbers = true;
         cfg.shortcuts.display = ShortcutDisplay::Text;
         cfg.shortcuts
