@@ -356,7 +356,7 @@ impl SearchPane {
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for(defaults.regex)));
         let results_view = cx.new(|cx| SearchResultsView::new(log_view.clone(), cx));
 
-        debug!(path = %file_path.display(), ?defaults, "Initializing SearchPane");
+        debug!(path = %file_path.display(), %defaults, "Creating the search pane");
 
         cx.subscribe(
             &query_input,
@@ -425,7 +425,13 @@ impl SearchPane {
 
     /// Takes back a saved search and runs it again.
     pub fn restore(&mut self, saved: SavedSearch, window: &mut Window, cx: &mut Context<Self>) {
-        debug!(path = %self.file_path.display(), ?saved, "Restoring the tab's search");
+        // Never log the query: it can hold secrets such as tokens.
+        debug!(
+            path = %self.file_path.display(),
+            query_len = saved.query.len(),
+            options = %saved.options,
+            "Restoring the tab's search"
+        );
         let SavedSearch {
             query,
             options,
@@ -679,7 +685,11 @@ impl SearchPane {
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = Arc::clone(&cancel);
 
-        debug!(path = %path.display(), ?options, generation, start.byte, "Launching background search");
+        if appending {
+            trace!(path = %path.display(), generation, start.byte, "Searching the new lines");
+        } else {
+            debug!(path = %path.display(), %options, generation, "Starting a search");
+        }
 
         let task = cx.spawn(async move |this, cx| {
             if let Some(delay) = delay {
@@ -742,7 +752,16 @@ impl SearchPane {
     ) {
         match outcome {
             Ok(progress) => {
-                debug!(path = %self.file_path.display(), match_count = progress.matches.len(), appended = appending, "Search results updated");
+                if appending {
+                    trace!(path = %self.file_path.display(), matches = progress.matches.len(), "Search found new matches");
+                } else {
+                    debug!(
+                        path = %self.file_path.display(),
+                        matches = progress.matches.len(),
+                        limit_reached = progress.limit_reached,
+                        "Search finished"
+                    );
+                }
                 self.error = None;
                 self.searched_query = Some(query.to_owned());
                 self.cursor = Some(SearchCursor {
@@ -777,10 +796,15 @@ impl SearchPane {
             }
             Err(SearchError::Cancelled) => {}
             Err(SearchError::InvalidPattern { message, column }) => {
+                debug!(path = %self.file_path.display(), column, error = %message, "Search pattern isn't a valid regex");
                 self.set_error(QueryError::Pattern { message, column }, cx);
             }
-            Err(SearchError::Failed { message }) => {
-                warn!(path = %self.file_path.display(), error = %message, "Search failed");
+            Err(SearchError::Failed { message, kind }) => {
+                if kind == Some(std::io::ErrorKind::NotFound) {
+                    debug!(path = %self.file_path.display(), error = %message, "Can't search: the file is gone");
+                } else {
+                    warn!(path = %self.file_path.display(), ?kind, error = %message, "Search failed");
+                }
                 self.set_error(QueryError::Failed, cx);
             }
         }

@@ -18,11 +18,12 @@
 
 //! Watches a file for changes with `notify`.
 
+use crate::error_field;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tracing::{debug, error, info, warn};
+use tracing::{debug, warn};
 
 /// Watches `path` for changes, marking it `dirty` when it may have changed.
 ///
@@ -65,7 +66,10 @@ pub fn start_watcher(
             Ok(event) => event,
             Err(err) => {
                 // Events may have been lost, for example on overflow: rescan.
-                warn!(error = %err, "Filesystem watcher error; rescanning the file and restarting the watcher");
+                warn!(
+                    error = error_field(&err),
+                    "Filesystem watcher error; rescanning the file and restarting the watcher"
+                );
                 failed_flag.store(true, Ordering::Release);
                 dirty_flag.store(true, Ordering::Release);
                 return;
@@ -94,9 +98,9 @@ pub fn start_watcher(
         Ok(w) => w,
         Err(err) => {
             if retry {
-                debug!(path = %path.display(), error = ?err, "Still unable to initialize filesystem watcher");
+                debug!(path = %path.display(), error = error_field(&err), "Still unable to start the filesystem watcher");
             } else {
-                error!(path = %path.display(), error = ?err, "Failed to initialize filesystem watcher");
+                warn!(path = %path.display(), error = error_field(&err), "Couldn't start the filesystem watcher; will retry");
             }
             return None;
         }
@@ -104,17 +108,29 @@ pub fn start_watcher(
 
     for dir in &watch_dirs {
         if let Err(err) = watcher.watch(dir, RecursiveMode::NonRecursive) {
-            if retry {
-                debug!(path = %dir.display(), error = %err, "Still unable to watch file directory");
+            if is_not_found(&err) {
+                if !retry {
+                    debug!(path = %dir.display(), "Folder doesn't exist yet; will retry");
+                }
+            } else if retry {
+                debug!(path = %dir.display(), error = error_field(&err), "Still unable to watch the folder");
             } else {
-                warn!(path = %dir.display(), error = %err, "Failed to watch file directory");
+                warn!(path = %dir.display(), error = error_field(&err), "Couldn't watch the folder; will retry");
             }
             return None;
         }
     }
 
-    info!(path = %path.display(), watch_dirs = ?watch_dirs, "Filesystem watcher active");
+    debug!(path = %path.display(), watch_dirs = ?watch_dirs, "Watching the file for changes");
     Some(watcher)
+}
+
+fn is_not_found(err: &notify::Error) -> bool {
+    match &err.kind {
+        notify::ErrorKind::PathNotFound => true,
+        notify::ErrorKind::Io(io) => io.kind() == std::io::ErrorKind::NotFound,
+        _ => false,
+    }
 }
 
 fn watch_dir(path: &Path) -> Option<PathBuf> {

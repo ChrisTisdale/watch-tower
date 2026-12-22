@@ -49,3 +49,11 @@ pub enum ResolveError {
         source: std::path::StripPrefixError,
     },
 }
+
+impl ResolveError {
+    /// Whether the path doesn't exist.
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::Canonicalize { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
+    }
+}

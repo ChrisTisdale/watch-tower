@@ -21,7 +21,8 @@ use crate::app::{about_dialog, main_windows, single_window};
 use crate::settings;
 use crate::state::{AppState, Changed};
 use gpui_kit::{AnyWindowHandle, App, Window};
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, trace};
+use watch_tower_config::error_field;
 use watch_tower_config::{DEFAULT_CONTENT_FONT_SIZE, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE};
 
 /// `gpui_kit::actions!` derives `PartialEq` without `Eq`, which Clippy rejects.
@@ -109,13 +110,13 @@ pub struct RemoveRecentFile {
 }
 
 pub fn quit_action(_: &Quit, cx: &mut App) {
-    info!("Quitting the application via Quit action");
+    debug!("Quit requested");
     // A window may still be handling this action, and asking shows in one.
     cx.defer(main_windows::quit);
 }
 
 fn new_window_action(_: &NewWindow, cx: &mut App) {
-    info!("Opening a new window");
+    debug!("New window requested");
     // The window in use is still handling this action, and the new one is
     // placed next to it.
     cx.defer(|cx| {
@@ -130,7 +131,7 @@ fn close_window_action(_: &CloseWindow, cx: &mut App) {
         if let Some(window) = cx.active_window() {
             main_windows::close(window, cx);
         } else {
-            warn!("No window is active to close");
+            debug!("No window is active to close");
         }
     });
 }
@@ -141,12 +142,16 @@ fn in_active_window(command: &'static str, cx: &mut App, update: impl FnOnce(&mu
     // is done.
     cx.defer(move |cx| {
         let Some(window_handle) = cx.active_window() else {
-            warn!(command, "No window is active for the command");
+            debug!(command, "No window is active for the command");
             return;
         };
-        info!(command, "Changing the active window");
+        debug!(command, "Changing the active window");
         if let Err(err) = window_handle.update(cx, |_, window, _| update(window)) {
-            warn!(command, error = %err, "Failed to change the active window");
+            debug!(
+                command,
+                error = error_field(&*err),
+                "Couldn't change the active window"
+            );
         }
     });
 }
@@ -155,7 +160,7 @@ fn activate_window_action(action: &ActivateWindow, cx: &mut App) {
     let window = action.window;
     cx.defer(move |cx| {
         if !single_window::bring_to_front(Some(window), cx) {
-            warn!("The chosen window has closed");
+            debug!("The chosen window has closed");
         }
     });
 }
@@ -175,26 +180,30 @@ fn bring_all_to_front_action(_: &BringAllToFront, cx: &mut App) {
 /// Settings window, or while no window is active.
 fn in_main_window(command: &str, cx: &mut App, update: impl FnOnce(&mut Window, &mut App)) {
     let Some(window_handle) = main_windows::most_recent(cx) else {
-        warn!(command, "No main window is open for the command");
+        debug!(command, "No main window is open for the command");
         return;
     };
     if let Err(err) = window_handle.update(cx, |_, window, cx| {
         window.activate_window();
         update(window, cx);
     }) {
-        warn!(command, error = %err, "Failed to reach the main window");
+        debug!(
+            command,
+            error = error_field(&*err),
+            "Couldn't reach the main window"
+        );
     }
 }
 
 fn open_file_action(_: &OpenFile, cx: &mut App) {
-    debug!("Global OpenFile action received");
+    debug!("Open requested with no main window in use");
     in_main_window("OpenFile", cx, |window, cx| {
         window.dispatch_action(Box::new(OpenFile), cx);
     });
 }
 
 fn about_action(_: &About, cx: &mut App) {
-    debug!("Global About action received");
+    debug!("About requested with no main window in use");
     in_main_window("About", cx, about_dialog::open);
 }
 
@@ -212,12 +221,12 @@ fn zoom(delta: i8, cx: &mut App) {
     AppState::update(cx, Changed::empty(), |config| {
         let log_view = &mut config.log_view;
         log_view.font_size = zoomed_font_size(log_view.clamped_font_size(), delta);
-        info!(size = log_view.font_size, "Changed the content font size");
+        debug!(size = log_view.font_size, "Changed the content font size");
     });
 }
 
 pub fn register_global_actions(cx: &mut App) {
-    info!("Registering application-level action handlers");
+    trace!("Registering application-level action handlers");
     cx.on_action(quit_action);
     cx.on_action(new_window_action);
     cx.on_action(close_window_action);

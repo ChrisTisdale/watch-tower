@@ -44,7 +44,7 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use tracing::{debug, info, trace};
+use tracing::{debug, trace};
 use watch_tower_config::MatchOptions;
 use watch_tower_localization::translate;
 
@@ -124,7 +124,7 @@ fn has_unseen_lines(seen: &mut Option<usize>, lines: usize, displayed: bool) -> 
 
 impl FileSessionPanel {
     pub fn new(path: PathBuf, search_pane_height: Pixels, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        info!(path = %path.display(), "Creating FileSessionPanel");
+        debug!(path = %path.display(), "Creating a tab");
         let title: SharedString = display_file_name(&path).into();
         let split_state = cx.new(|_| ResizableState::default());
         cx.subscribe(&split_state, |_, state, _: &ResizablePanelEvent, cx| {
@@ -392,7 +392,7 @@ impl BasePanel for FileSessionPanel {
     }
 
     fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
-        trace!(path = %self.path.display(), active, "FileSessionPanel set_active");
+        trace!(path = %self.path.display(), active, "Tab activation changed");
         cx.notify();
     }
 

@@ -53,8 +53,9 @@ use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
-use tracing::{debug, error, info, trace, warn};
+use tracing::{debug, error, info, trace};
 use watch_tower_config::OpenFilesIn;
+use watch_tower_config::error_field;
 use watch_tower_localization::{isolate, translate};
 
 /// How long the window must stay still after a move or resize before its
@@ -100,7 +101,11 @@ impl StartupFiles {
         cx.foreground_executor()
             .block_with_timeout(STARTUP_RESOLVE_TIMEOUT, resolving)
             .unwrap_or_else(|_| {
-                warn!("Files are slow to resolve; opening them by the paths given");
+                info!(
+                    files = paths.len(),
+                    timeout = ?STARTUP_RESOLVE_TIMEOUT,
+                    "Files are slow to resolve; opening them by the paths given"
+                );
                 ResolvedFile::unresolved(paths)
             })
     }
@@ -256,7 +261,7 @@ impl WatchTower {
     }
 
     pub fn new(key: WindowKey, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        info!("Initializing WatchTower root application view");
+        debug!(window = %key, "Creating a main window's view");
         theme::apply_for_appearance(ThemeMode::from(window.appearance()).is_dark(), cx);
         let appearance_subscription = window.observe_window_appearance(|window, cx| {
             theme::apply_for_appearance(ThemeMode::from(window.appearance()).is_dark(), cx);
@@ -268,7 +273,7 @@ impl WatchTower {
             window,
             |this, area, event: &DockEvent, window, cx| {
                 if matches!(event, DockEvent::LayoutChanged) {
-                    trace!("DockArea layout changed; pruning closed panel entities");
+                    trace!("Tab layout changed; dropping closed tabs");
                     let area_ref = area.read(cx);
                     let before_len = this.open_sessions.len();
                     this.open_sessions
@@ -281,7 +286,7 @@ impl WatchTower {
                         debug!(
                             closed = before_len - this.open_sessions.len(),
                             remaining = this.open_sessions.len(),
-                            "DockArea synchronized open session entities"
+                            "Tabs closed"
                         );
                     }
                     this.refresh_active_panel(window, cx);
@@ -627,7 +632,10 @@ impl WatchTower {
                 .dock_area
                 .update(cx, |area, cx| area.load(layout, window, cx));
             if let Err(err) = loaded {
-                error!(error = %err, "Couldn't restore the window's tabs");
+                error!(
+                    error = error_field(&*err),
+                    "Couldn't restore the window's tabs"
+                );
             }
             let area = this.dock_area.read(cx);
             let groups = area
@@ -728,7 +736,7 @@ impl WatchTower {
             .iter()
             .find(|s| self.file_keys.get(&s.entity_id()) == Some(&key) || s.read(cx).path() == path)
         {
-            info!(path = %path.display(), "Activating existing tab for file");
+            debug!(path = %path.display(), "The file is already open; showing its tab");
             let id = existing.entity_id();
             let panel_id = PanelId::from(id);
             self.dock_area.update(cx, |area, cx| {
@@ -739,7 +747,7 @@ impl WatchTower {
         }
 
         let logged_path = path.display().to_string();
-        info!(path = %logged_path, "Opening new file session tab");
+        info!(path = %logged_path, "Opened a tab");
         let saved_height = self.session.update(cx, |session, cx| {
             session.add_recent(&path, cx);
             session.state().search_pane_height
@@ -749,7 +757,7 @@ impl WatchTower {
         let id = session.entity_id();
         self.add_session(session.clone(), key, cx);
 
-        debug!(path = %logged_path, total_open_tabs = self.open_sessions.len(), "Adding session panel to dock area");
+        trace!(path = %logged_path, total_open_tabs = self.open_sessions.len(), "Adding the tab to the window");
         let panel_id = PanelId::from(session.entity_id());
         let view = panel_handle(session);
         self.dock_area.update(cx, |area, cx| {
@@ -786,11 +794,11 @@ impl WatchTower {
         let target = self.active_session().cloned();
 
         let Some(session) = target else {
-            warn!("CloseActiveTab triggered but no open file sessions exist");
+            debug!("No tab to close");
             return;
         };
 
-        info!(path = %session.read(cx).path().display(), "Closing tab session");
+        info!(path = %session.read(cx).path().display(), "Closing a tab");
         self.dock_area.update(cx, |area, cx| {
             area.remove_panel(session.clone(), window, cx);
         });
@@ -1035,7 +1043,7 @@ pub fn resolve_files(paths: Vec<PathBuf>, only_files: bool, cx: &App) -> Task<Ve
 }
 
 fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindowHandle, cx: &App) {
-    info!("Asking for files to open");
+    debug!("Asking for files to open");
     let receiver = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
@@ -1049,15 +1057,18 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
             return;
         };
         paths.sort_by(|a, b| crate::natural_sort::natural_path_cmp(a, b));
-        info!(count = paths.len(), "Files chosen in the file dialog");
+        debug!(count = paths.len(), "Files chosen in the file dialog");
         if let Err(err) = cx.update_window(window_handle, |_, window, cx| {
             if let Err(err) = watch_tower.update(cx, |_, cx| {
                 WatchTower::open_files(paths, false, window, cx);
             }) {
-                error!(?err, "Couldn't open the chosen files");
+                debug!(error = error_field(&*err), "Couldn't open the chosen files");
             }
         }) {
-            error!(?err, "Couldn't reach the window to open the chosen files");
+            debug!(
+                error = error_field(&*err),
+                "Couldn't reach the window to open the chosen files"
+            );
         }
     })
     .detach();

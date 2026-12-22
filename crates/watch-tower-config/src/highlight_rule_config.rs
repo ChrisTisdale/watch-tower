@@ -34,6 +34,18 @@ pub struct MatchOptions {
     pub case_sensitive: bool,
 }
 
+impl std::fmt::Display for MatchOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = if self.is_regex { "regex" } else { "plain text" };
+        let case = if self.case_sensitive {
+            "case-sensitive"
+        } else {
+            "ignoring case"
+        };
+        write!(f, "{kind}, {case}")
+    }
+}
+
 /// What a highlight rule styles.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
@@ -228,5 +240,14 @@ mod tests {
                 ..rule_with_id("a")
             }]
         );
+    }
+
+    #[test]
+    fn match_options_display_for_the_log() {
+        let options = MatchOptions {
+            is_regex: true,
+            case_sensitive: false,
+        };
+        assert_eq!(options.to_string(), "regex, ignoring case");
     }
 }

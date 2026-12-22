@@ -26,7 +26,7 @@ use snafu::Snafu;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tracing::{debug, error, trace, warn};
+use tracing::{debug, trace};
 use watch_tower_config::MatchOptions;
 use watch_tower_tail::line_text::{DisplayLine, cap_line, trim_line_ending};
 use watch_tower_tail::to_offset;
@@ -47,6 +47,8 @@ pub enum SearchError {
     Failed {
         /// What went wrong.
         message: String,
+        /// The kind of I/O error, when reading the file failed.
+        kind: Option<io::ErrorKind>,
     },
     /// The regular expression is invalid.
     #[snafu(display("invalid pattern: {message}"))]
@@ -62,6 +64,14 @@ impl SearchError {
     fn failed(err: &impl ToString) -> Self {
         Self::Failed {
             message: err.to_string(),
+            kind: None,
+        }
+    }
+
+    fn io(err: &io::Error) -> Self {
+        Self::Failed {
+            message: err.to_string(),
+            kind: Some(err.kind()),
         }
     }
 }
@@ -72,7 +82,6 @@ impl SearchError {
 /// Returns [`SearchError::InvalidPattern`] if `pattern` is not a valid regular expression.
 pub fn build_matcher(options: &MatchOptions, pattern: &str) -> Result<RegexMatcher, SearchError> {
     matcher_builder(options).build(pattern).map_err(|err| {
-        warn!(error = %err, "Failed to compile regex matcher");
         let error = parse_pattern_error(&err.to_string(), pattern);
         SearchError::InvalidPattern {
             message: error.message,
@@ -283,7 +292,8 @@ pub fn search_file_from(
         });
     }
 
-    debug!(path = %path.display(), ?options, start.byte, start.line, "Searching file");
+    let started = std::time::Instant::now();
+    trace!(path = %path.display(), %options, start.byte, start.line, "Searching the file");
     let query_matcher = build_matcher(options, query)?;
     // Lines with an escape character are also matched, then checked again
     // without their ANSI codes in the sink, so search matches the text as shown.
@@ -291,9 +301,9 @@ pub fn search_file_from(
         .build_many(&[query, "\x1b"])
         .map_err(|err| SearchError::failed(&err))?;
 
-    let mut file = watch_tower_tail::open_regular_file(path).map_err(|err| SearchError::failed(&err))?;
+    let mut file = watch_tower_tail::open_regular_file(path).map_err(|err| SearchError::io(&err))?;
     file.seek(SeekFrom::Start(start.byte))
-        .map_err(|err| SearchError::failed(&err))?;
+        .map_err(|err| SearchError::io(&err))?;
     let mut reader = TrackingReader {
         inner: file,
         cancel,
@@ -317,13 +327,10 @@ pub fn search_file_from(
 
     let result = searcher.search_reader(&matcher, &mut reader, &mut sink);
     if cancel.load(Ordering::Relaxed) {
-        trace!(path = %path.display(), "Search cancelled");
+        debug!(path = %path.display(), elapsed = ?started.elapsed(), "Search cancelled");
         return Err(SearchError::Cancelled);
     }
-    result.map_err(|err| {
-        error!(path = %path.display(), error = %err, "Error searching file");
-        SearchError::failed(&err)
-    })?;
+    result.map_err(|err| SearchError::io(&err))?;
 
     let limit_reached = sink.matches.len() >= limit;
     let complete_lines = usize::try_from(reader.newlines).unwrap_or(usize::MAX);
@@ -336,7 +343,12 @@ pub fn search_file_from(
         m.line_index += start.line;
     }
 
-    debug!(path = %path.display(), match_count = found.len(), "Search completed");
+    let (found_count, bytes, elapsed) = (found.len(), reader.bytes_read, started.elapsed());
+    if start.byte == 0 {
+        debug!(path = %path.display(), matches = found_count, bytes, ?elapsed, "Searched the file");
+    } else {
+        trace!(path = %path.display(), matches = found_count, bytes, ?elapsed, "Searched the new lines");
+    }
     Ok(SearchProgress {
         matches: found,
         end_byte: start.byte + reader.last_newline_end,

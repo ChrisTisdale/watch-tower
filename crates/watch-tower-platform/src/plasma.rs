@@ -105,6 +105,12 @@ pub struct Surface {
     pub foreground: Rgb,
 }
 
+impl std::fmt::Display for Surface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} on {}", self.foreground, self.background)
+    }
+}
+
 /// The parts of a Plasma color scheme, and the fonts, an application's look
 /// is made from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +145,32 @@ pub struct PlasmaLook {
     pub font: String,
     /// The family of the fixed width font.
     pub fixed_font: String,
+}
+
+impl std::fmt::Display for PlasmaLook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "window {}, view {}, alternate rows {}, button {}, header {}, selection {}, \
+             inactive {}, link {}, negative {}, neutral {}, positive {}, focus {}, hover {}, \
+             font {}, fixed font {}",
+            self.window,
+            self.view,
+            self.view_alternate,
+            self.button,
+            self.header,
+            self.selection,
+            self.inactive,
+            self.link,
+            self.negative,
+            self.neutral,
+            self.positive,
+            self.focus,
+            self.hover,
+            self.font,
+            self.fixed_font
+        )
+    }
 }
 
 /// Merged `kdeglobals` files: values by group and key.
@@ -327,9 +359,18 @@ pub fn look() -> Option<PlasmaLook> {
     if !is_plasma() {
         return None;
     }
-    let look = Directories::current()?.look();
+    let directories = Directories::current()?;
+    let look = directories.look();
     if look.is_none() {
-        tracing::warn!("Found no usable Plasma color scheme");
+        let files: Vec<PathBuf> = directories
+            .config
+            .iter()
+            .map(|dir| dir.join(GLOBALS_FILE))
+            .collect();
+        tracing::info!(
+            ?files,
+            "Found no usable Plasma color scheme; using the bundled theme"
+        );
     }
     look
 }

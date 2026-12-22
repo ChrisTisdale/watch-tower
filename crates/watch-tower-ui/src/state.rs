@@ -26,7 +26,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Global, Task};
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{debug, error, info, trace};
+use tracing::{debug, error, trace};
+use watch_tower_config::error_field;
 use watch_tower_config::{
     AppConfig, AppDirectories, Config, ConfigLoadProblem, LogViewConfig, LoggingConfig, LoggingError, SearchConfig,
 };
@@ -66,13 +67,13 @@ pub struct AppState {
 impl AppState {
     #[must_use]
     pub fn new(config: AppConfig) -> Self {
-        info!("Initializing AppState");
+        trace!("Initializing the application state");
         let highlight_rules: Arc<[CompiledHighlightRule]> =
             recompile_highlight_rules(&[], &config.config().highlight_rules).into();
         debug!(
-            appearance = ?config.appearance(),
+            appearance = %config.appearance(),
             rules = highlight_rules.len(),
-            "AppState initialized"
+            "Application state ready"
         );
         Self {
             config,
@@ -97,6 +98,16 @@ impl AppState {
     #[must_use]
     pub fn config(cx: &App) -> &Config {
         cx.global::<Self>().config.config()
+    }
+
+    #[must_use]
+    pub fn log_folder(cx: &App) -> Option<std::path::PathBuf> {
+        let state = cx.global::<Self>();
+        let dirs = state
+            .save_dirs
+            .as_ref()
+            .or_else(|| watch_tower_config::app_dirs().ok())?;
+        Some(state.config.config().logging.log_directory(dirs))
     }
 
     #[must_use]
@@ -164,7 +175,7 @@ impl AppState {
         }
         if changed.contains(Changed::LOCALE) {
             let locale = &state.config.config().locale;
-            info!(?locale, "Applying locale settings");
+            debug!(%locale, "Applying the locale settings");
             watch_tower_localization::configure(
                 locale.locale.as_deref(),
                 &locale.number_format(),
@@ -176,7 +187,12 @@ impl AppState {
             theme::apply_configured_theme(cx);
         }
         if changed.contains(Changed::SHORTCUTS) {
-            info!(shortcuts = ?Self::config(cx).shortcuts, "Binding changed keyboard shortcuts");
+            let shortcuts = &Self::config(cx).shortcuts;
+            debug!(
+                changed = shortcuts.iter().count(),
+                "Binding the changed keyboard shortcuts"
+            );
+            trace!(%shortcuts, "Keyboard shortcuts");
             shortcuts::apply(cx);
         } else if changed.contains(Changed::LOCALE) {
             crate::commands::menus::rebuild(cx);
@@ -190,7 +206,10 @@ impl AppState {
         let result = state.config.reconfigure_logging();
         if let Err(err) = &result {
             state.config.config_mut().logging = previous;
-            error!(error = %err, "Failed to update the logging settings");
+            error!(
+                error = error_field(err),
+                "Couldn't apply the logging settings; keeping the previous ones"
+            );
         } else {
             Self::schedule_save(cx);
         }
@@ -221,9 +240,7 @@ impl AppState {
             |dirs| state.config.save_config_in(dirs),
         );
         if let Err(err) = saved {
-            error!(error = %err, "Failed to save the configuration");
-        } else {
-            debug!("Configuration saved");
+            error!(error = error_field(&err), "Couldn't save the configuration");
         }
     }
 

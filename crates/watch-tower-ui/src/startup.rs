@@ -27,7 +27,7 @@ use crate::state::AppState;
 use crate::theme;
 use gpui_kit::{App, QuitMode};
 use std::path::PathBuf;
-use tracing::{debug, info, trace};
+use tracing::{debug, trace};
 use watch_tower_config::AppConfig;
 use watch_tower_ipc::server::{Requests, Server};
 use watch_tower_localization as localization;
@@ -44,8 +44,7 @@ pub enum Mode {
 }
 
 fn on_run(config: AppConfig, mode: Mode, cx: &mut App) {
-    info!("Starting Watch Tower application runtime");
-    debug!("Initializing gpui-kit runtime subsystem");
+    debug!("Starting the user interface");
     theme::init_gpui_kit(cx);
     cx.set_global(AppState::new(config));
     AppState::flush_on_quit(cx);

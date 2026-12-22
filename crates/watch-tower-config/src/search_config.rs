@@ -30,6 +30,13 @@ pub struct SearchConfig {
     pub regex: bool,
 }
 
+impl std::fmt::Display for SearchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let on = |value: bool| if value { "on" } else { "off" };
+        write!(f, "live search {}, regex {}", on(self.live), on(self.regex))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,5 +55,14 @@ mod tests {
                 regex: true,
             }
         );
+    }
+
+    #[test]
+    fn search_config_display_for_the_log() {
+        let config = SearchConfig {
+            live: true,
+            regex: false,
+        };
+        assert_eq!(config.to_string(), "live search on, regex off");
     }
 }

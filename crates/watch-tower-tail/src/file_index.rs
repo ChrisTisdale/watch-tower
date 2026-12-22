@@ -19,6 +19,7 @@
 //! An index of where each line starts, kept in pages, so any line of a large
 //! file can be read without holding the file in memory.
 
+use crate::error_field;
 use crate::line_copy::{LineCopy, LineSpan};
 use crate::line_text::{DisplayLine, MAX_DISPLAY_LINE_BYTES, trim_line_ending};
 use std::collections::{HashMap, VecDeque};
@@ -26,7 +27,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use tracing::{debug, error, info, trace};
+use tracing::{debug, info, trace};
 
 const LINES_PER_PAGE: usize = 64;
 const MAX_CACHED_PAGES: usize = 32;
@@ -39,7 +40,12 @@ type FileIdentity = (u64, u64);
 fn file_identity(file: &File) -> Option<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
     file.metadata()
-        .inspect_err(|err| debug!(error = %err, "Failed to read the file's identity"))
+        .inspect_err(|err| {
+            trace!(
+                error = error_field(err),
+                "Failed to read the file's identity"
+            );
+        })
         .ok()
         .map(|metadata| (metadata.dev(), metadata.ino()))
 }
@@ -48,7 +54,12 @@ fn file_identity(file: &File) -> Option<FileIdentity> {
 fn file_identity(file: &File) -> Option<FileIdentity> {
     // Without it, a replacement that is not shorter and matches the old fingerprint goes unnoticed.
     winapi_util::file::information(file)
-        .inspect_err(|err| debug!(error = %err, "Failed to read the file's identity"))
+        .inspect_err(|err| {
+            trace!(
+                error = error_field(err),
+                "Failed to read the file's identity"
+            );
+        })
         .ok()
         .map(|info| (info.volume_serial_number(), info.file_index()))
 }
@@ -250,9 +261,7 @@ impl PageRequest {
     fn read_with(&self, file: &mut Option<File>) -> io::Result<PageLoad> {
         let file = match file {
             Some(file) => file,
-            None => file.insert(super::open_regular_file(&self.path).inspect_err(
-                |err| error!(path = %self.path.display(), error = %err, "Failed to open file for loading pages"),
-            )?),
+            None => file.insert(super::open_regular_file(&self.path)?),
         };
         let mut pages = Vec::with_capacity(self.pages.len());
         for &(page_ix, start_byte) in &self.pages {
@@ -327,14 +336,16 @@ impl PagedFileIndex {
     /// # Errors
     /// Returns [`io::Error`] if the file cannot be opened or read.
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
+        let started = std::time::Instant::now();
         let mut index = Self::new(path);
-        info!(path = %index.path.display(), "Opening file for paged indexing");
-        if let Err(err) = index.scan_new_bytes() {
-            error!(path = %index.path.display(), error = %err, "Failed to perform initial index scan of file");
-            return Err(err);
-        }
-
-        debug!(path = %index.path.display(), lines = index.total_lines, bytes = index.indexed_bytes, "Initial file index scan complete");
+        index.scan_new_bytes()?;
+        debug!(
+            path = %index.path.display(),
+            lines = index.total_lines,
+            bytes = index.indexed_bytes,
+            elapsed = ?started.elapsed(),
+            "Indexed the file"
+        );
         Ok(index)
     }
 
@@ -405,8 +416,9 @@ impl PagedFileIndex {
     pub fn scan(cursor: &ScanCursor) -> io::Result<ScanDelta> {
         let path = &cursor.path;
         trace!(path = %path.display(), indexed_bytes = cursor.indexed_bytes, "Scanning for new file bytes");
-        let file = super::open_regular_file(path)
-            .inspect_err(|err| debug!(path = %path.display(), error = %err, "Failed to open file during scan"))?;
+        let file = super::open_regular_file(path).inspect_err(
+            |err| trace!(path = %path.display(), error = error_field(err), "Couldn't open the file to scan it"),
+        )?;
 
         let file_len = file.metadata()?.len();
         let identity = file_identity(&file);
@@ -435,7 +447,7 @@ impl PagedFileIndex {
         let fresh;
         let base = if rewritten {
             if cursor.indexed_bytes > 0 {
-                info!(path = %path.display(), old_bytes = cursor.indexed_bytes, new_bytes = file_len, "File truncated or rotated; resetting index");
+                info!(path = %path.display(), old_bytes = cursor.indexed_bytes, new_bytes = file_len, "File truncated or replaced; indexing it again");
             }
             let generation = cursor.generation + u64::from(cursor.indexed_bytes > 0);
             fresh = ScanCursor::start_of(path.clone(), generation, cursor.scans);
@@ -542,7 +554,7 @@ impl PagedFileIndex {
         self.indexed_bytes = delta.indexed_bytes;
         self.fingerprint = delta.fingerprint;
         self.scans += 1;
-        debug!(
+        trace!(
             path = %self.path.display(),
             new_lines = self.total_lines.saturating_sub(previous_lines),
             total_lines = self.total_lines,
@@ -715,7 +727,6 @@ impl PagedFileIndex {
     #[cfg(test)]
     fn get_display_line(&mut self, line_ix: usize) -> Option<DisplayLine> {
         if line_ix >= self.total_lines {
-            tracing::warn!(path = %self.path.display(), line_ix, total_lines = self.total_lines, "Requested line index out of bounds");
             return None;
         }
 
@@ -760,7 +771,6 @@ impl PagedFileIndex {
 
     fn reset(&mut self) {
         if self.indexed_bytes > 0 {
-            info!(path = %self.path.display(), "resetting file index");
             // Only discarding indexed content invalidates what callers have seen.
             self.generation += 1;
         }

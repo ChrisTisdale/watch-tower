@@ -21,7 +21,6 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use tracing::error;
 
 const APP_NAME: &str = "watch-tower";
 
@@ -85,11 +84,7 @@ pub struct AppDirectories {
     pub state_dir: PathBuf,
 }
 
-static APP_DIRS: LazyLock<Option<AppDirectories>> = LazyLock::new(|| {
-    AppDirectories::load()
-        .inspect_err(|err| error!(error = %err, "Failed to resolve the application directories"))
-        .ok()
-});
+static APP_DIRS: LazyLock<Option<AppDirectories>> = LazyLock::new(|| AppDirectories::load().ok());
 
 /// The application's directories.
 ///

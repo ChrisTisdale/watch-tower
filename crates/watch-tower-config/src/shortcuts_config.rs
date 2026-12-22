@@ -31,6 +31,15 @@ pub enum ShortcutDisplay {
     Text,
 }
 
+impl std::fmt::Display for ShortcutDisplay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Symbols => "symbols",
+            Self::Text => "text",
+        })
+    }
+}
+
 /// Keyboard shortcuts, the `[shortcuts]` table of the configuration file: how
 /// keys are written, and the shortcuts the user changed in `[shortcuts.keys]`.
 ///
@@ -49,6 +58,19 @@ pub struct ShortcutsConfig {
     pub display: ShortcutDisplay,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     keys: BTreeMap<String, Vec<String>>,
+}
+
+impl std::fmt::Display for ShortcutsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "keys written as {}", self.display)?;
+        if self.keys.is_empty() {
+            return f.write_str(", no shortcuts changed");
+        }
+        for (id, accelerators) in &self.keys {
+            write!(f, "; {id} = [{}]", accelerators.join(", "))?;
+        }
+        Ok(())
+    }
 }
 
 impl ShortcutsConfig {
@@ -162,5 +184,19 @@ mod tests {
         shortcuts.set("a", Vec::new(), false);
         shortcuts.reset_all();
         assert!(shortcuts.has_no_overrides());
+    }
+
+    #[test]
+    fn shortcuts_config_display_lists_changed_shortcuts() {
+        let mut config = ShortcutsConfig::default();
+        assert_eq!(
+            config.to_string(),
+            "keys written as symbols, no shortcuts changed"
+        );
+        config.set("view.zoom_in", vec!["Mod+K".into(), "F2".into()], false);
+        assert_eq!(
+            config.to_string(),
+            "keys written as symbols; view.zoom_in = [Mod+K, F2]"
+        );
     }
 }

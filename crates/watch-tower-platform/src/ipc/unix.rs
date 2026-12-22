@@ -156,7 +156,7 @@ mod tests {
             peer
         });
         assert_eq!(connection.receive(16, soon()).expect("message"), b"abc");
-        drop(writer.join());
+        let _ = writer.join();
     }
 
     #[test]
@@ -207,6 +207,6 @@ mod tests {
             Err(ReceiveError::TimedOut)
         ));
         drop(connection);
-        drop(writer.join());
+        let _ = writer.join();
     }
 }

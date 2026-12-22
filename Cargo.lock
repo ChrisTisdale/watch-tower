@@ -8859,6 +8859,7 @@ dependencies = [
  "snafu",
  "tempfile",
  "tracing",
+ "tracing-subscriber",
  "winapi-util",
 ]
 

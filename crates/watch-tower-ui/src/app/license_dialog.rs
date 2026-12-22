@@ -24,11 +24,11 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, FontWeight, IntoElement, Render, Window, div, px};
-use tracing::info;
+use tracing::debug;
 use watch_tower_localization::translate;
 
 pub fn open(window: &mut Window, cx: &mut App) {
-    info!("Opening the license dialog");
+    debug!("Opening the license dialog");
     let view = cx.new(|_| LicenseView::new());
     window.open_dialog(cx, move |dialog, window, _| {
         let height = (window.viewport_size().height * WINDOW_HEIGHT_SHARE).min(px(MAX_HEIGHT));

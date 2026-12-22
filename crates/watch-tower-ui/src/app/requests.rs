@@ -29,7 +29,7 @@ use crate::app::application::{ResolvedFile, STARTUP_RESOLVE_TIMEOUT, resolve_fil
 use crate::app::main_windows;
 use crate::natural_sort;
 use gpui_kit::{App, FutureExt as _};
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 use watch_tower_ipc::server::{PendingRequest, Requests, Server, Start};
 
 /// Serves the requests of this process, which is the server. The first one
@@ -65,6 +65,7 @@ fn receive(request: PendingRequest, cx: &mut App) {
         wait_until_closed = request.wait_until_closed,
         "Received files to open"
     );
+    debug!(paths = ?request.paths, "Files to open");
     main_windows::request_received(cx);
     let mut paths = request.paths.clone();
     paths.sort_by(|a, b| natural_sort::natural_path_cmp(a, b));
@@ -75,7 +76,11 @@ fn receive(request: PendingRequest, cx: &mut App) {
             .with_timeout(STARTUP_RESOLVE_TIMEOUT, &executor)
             .await
             .unwrap_or_else(|_| {
-                warn!("Files are slow to resolve; opening them by the paths given");
+                info!(
+                    files = paths.len(),
+                    timeout = ?STARTUP_RESOLVE_TIMEOUT,
+                    "Files are slow to resolve; opening them by the paths given"
+                );
                 ResolvedFile::unresolved(paths)
             });
         cx.update(|cx| {

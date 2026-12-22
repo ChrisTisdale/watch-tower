@@ -42,6 +42,12 @@ pub struct AppearanceConfig {
     pub theme: ThemeConfig,
 }
 
+impl std::fmt::Display for AppearanceConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "theme: {}", self.theme)
+    }
+}
+
 /// What decides the theme the window uses.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
@@ -54,6 +60,16 @@ pub enum ThemeSource {
     System,
     /// Always the same theme.
     Fixed,
+}
+
+impl std::fmt::Display for ThemeSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Desktop => "desktop",
+            Self::System => "system",
+            Self::Fixed => "fixed",
+        })
+    }
 }
 
 impl ThemeSource {
@@ -82,6 +98,19 @@ pub struct ThemeConfig {
     /// The theme used when the system appearance is dark.
     #[serde(default = "default_dark_theme_name")]
     pub dark_theme: String,
+}
+
+impl std::fmt::Display for ThemeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.mode {
+            ThemeSource::Fixed => write!(f, "fixed, {}", self.theme),
+            ThemeSource::Desktop | ThemeSource::System => write!(
+                f,
+                "{}, light {}, dark {}",
+                self.mode, self.light_theme, self.dark_theme
+            ),
+        }
+    }
 }
 
 impl Default for ThemeConfig {
@@ -191,5 +220,18 @@ theme = "Catppuccin Mocha"
         assert_eq!(parsed.theme.mode, ThemeSource::Desktop);
         assert_eq!(parsed.theme.dark_theme, default_dark_theme_name());
         assert_eq!(parsed.theme.light_theme, default_light_theme_name());
+    }
+
+    #[test]
+    fn theme_config_displays_the_themes_in_use() {
+        let mut theme = ThemeConfig {
+            mode: ThemeSource::System,
+            theme: "Fixed One".into(),
+            light_theme: "Light".into(),
+            dark_theme: "Dark".into(),
+        };
+        assert_eq!(theme.to_string(), "system, light Light, dark Dark");
+        theme.mode = ThemeSource::Fixed;
+        assert_eq!(theme.to_string(), "fixed, Fixed One");
     }
 }

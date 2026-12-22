@@ -35,3 +35,8 @@ pub use regular_file::{NotRegularFile, ReadProblem, open_regular_file};
 pub fn to_offset(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
+
+#[must_use]
+pub(crate) fn error_field<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a (dyn std::error::Error + 'static) {
+    error
+}

@@ -22,13 +22,22 @@ use crate::commands::registry::{ShortcutDef, effective_shortcuts, find, is_defau
 use crate::commands::shortcuts;
 use crate::state::{AppState, Changed};
 use gpui_kit::{AnyWindowHandle, App, Global, KeystrokeEvent, Subscription, Window};
-use tracing::{debug, info};
+use tracing::debug;
 use watch_tower_config::ShortcutsConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureMode {
     Replace(usize),
     Add,
+}
+
+impl std::fmt::Display for CaptureMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Replace(index) => write!(f, "replacing key {}", index + 1),
+            Self::Add => f.write_str("adding a key"),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -101,7 +110,7 @@ impl ShortcutRecorder {
             Self::stop(cx);
             return;
         }
-        debug!(id = def.id, ?mode, "Recording keys for a shortcut");
+        debug!(id = def.id, %mode, "Recording keys for a shortcut");
         let recorder = cx.global_mut::<Self>();
         recorder.recording = Some(Recording {
             window: window.window_handle(),
@@ -178,7 +187,7 @@ impl ShortcutRecorder {
         let effective = effective_shortcuts(shortcuts_config(cx), os);
         let text_field_keys = shortcuts::text_field_keys(cx, os);
         let verdict = crate::commands::registry::check(&accel, def, &effective, &text_field_keys, os);
-        debug!(id = def.id, keys = %accel, ?verdict, "Checked recorded keys");
+        debug!(id = def.id, keys = %accel, %verdict, "Checked recorded keys");
         let (keep_recording, feedback) = match verdict {
             Verdict::AlreadyAssigned => (false, None),
             Verdict::Ok => {
@@ -201,7 +210,7 @@ impl ShortcutRecorder {
     }
 
     fn commit(def: &'static ShortcutDef, mode: CaptureMode, accel: Accelerator, os: ShortcutOs, cx: &mut App) {
-        info!(id = def.id, keys = %accel, "Changing keyboard shortcut");
+        debug!(id = def.id, keys = %accel, "Changing a keyboard shortcut");
         AppState::update(cx, Changed::SHORTCUTS, |config| {
             let config = &mut config.shortcuts;
             let keys = with_key(current_keys(config, def, os), accel, mode);
@@ -217,7 +226,7 @@ impl ShortcutRecorder {
             return;
         };
         let os = ShortcutOs::current();
-        info!(id, from = other.id, keys = %accel, "Moving keyboard shortcut");
+        debug!(id, from = other.id, keys = %accel, "Moving a keyboard shortcut");
         AppState::update(cx, Changed::SHORTCUTS, |config| {
             let config = &mut config.shortcuts;
             let others: Vec<Accelerator> = current_keys(config, other, os)

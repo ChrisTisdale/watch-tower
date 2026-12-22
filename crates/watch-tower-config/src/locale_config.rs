@@ -37,6 +37,18 @@ pub struct LocaleConfig {
     pub group_line_numbers: bool,
 }
 
+impl std::fmt::Display for LocaleConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let language = self.locale.as_deref().unwrap_or("system");
+        let numbers = self.number_format.as_deref().unwrap_or("the language's");
+        let grouping = if self.group_line_numbers { "on" } else { "off" };
+        write!(
+            f,
+            "language {language}, number format {numbers}, digit grouping {grouping}"
+        )
+    }
+}
+
 impl LocaleConfig {
     /// How numbers are formatted, read from the `number_format` setting.
     #[must_use]
@@ -86,5 +98,13 @@ mod tests {
     #[test]
     fn invalid_locale_type_is_a_parse_error() {
         assert!(toml::from_str::<LocaleConfig>("locale = 42").is_err());
+    }
+
+    #[test]
+    fn locale_config_display_names_the_defaults() {
+        assert_eq!(
+            LocaleConfig::default().to_string(),
+            "language system, number format the language's, digit grouping off"
+        );
     }
 }

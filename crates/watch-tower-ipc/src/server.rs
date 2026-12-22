@@ -47,7 +47,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
-use tracing::{debug, info, warn};
+use tracing::{debug, info, info_span, trace, warn};
+use watch_tower_platform::error_field;
 #[cfg(target_os = "macos")]
 use watch_tower_platform::ipc::Closer;
 use watch_tower_platform::ipc::{self, Connection, Listener, ReceiveError};
@@ -73,10 +74,13 @@ pub fn bind(scope: &Scope) -> io::Result<Bind> {
     let name = scope::endpoint(scope);
     Ok(match ipc::bind(&name)? {
         ipc::Bind::Bound(listener) => {
-            debug!(endpoint = %name.scope, "Bound the endpoint");
+            info!(endpoint = %name.scope, "Bound the endpoint; this process is the server");
             Bind::Bound(Box::new(Endpoint { listener }))
         }
-        ipc::Bind::AlreadyRunning => Bind::AlreadyRunning,
+        ipc::Bind::AlreadyRunning => {
+            debug!(endpoint = %name.scope, "Another process has the endpoint");
+            Bind::AlreadyRunning
+        }
     })
 }
 
@@ -531,6 +535,7 @@ impl Drop for ConnectionGuard {
 }
 
 fn accept(shared: &Arc<Shared>, listener: &mut Listener) {
+    let mut accepted: u64 = 0;
     loop {
         let mut state = shared.lock();
         while state.serving >= MAX_CONNECTIONS {
@@ -539,6 +544,9 @@ fn accept(shared: &Arc<Shared>, listener: &mut Listener) {
         drop(state);
         match listener.accept() {
             Ok(connection) => {
+                accepted += 1;
+                let number = accepted;
+                trace!(connection = number, "Accepted a connection");
                 shared.change(|state| {
                     state.serving += 1;
                     state.connections += 1;
@@ -550,16 +558,20 @@ fn accept(shared: &Arc<Shared>, listener: &mut Listener) {
                 let spawned = thread::Builder::new()
                     .name("ipc-connection".to_owned())
                     .spawn(move || {
+                        let _span = info_span!("connection", number).entered();
                         let mut guard = guard;
                         let shared = Arc::clone(&guard.shared);
                         serve(&shared, connection, &mut guard);
                     });
                 if let Err(err) = spawned {
-                    warn!(error = %err, "Couldn't start a thread for a connection");
+                    warn!(
+                        error = error_field(&err),
+                        "Couldn't start a thread for a connection"
+                    );
                 }
             }
             Err(err) => {
-                warn!(error = %err, "Couldn't accept a connection");
+                warn!(error = error_field(&err), "Couldn't accept a connection");
                 thread::sleep(Duration::from_millis(100));
             }
         }
@@ -592,7 +604,11 @@ fn response(status: Status, detail: &str) -> server_message::Message {
 fn finish_connection(connection: Connection) {
     match connection.receive(MESSAGE_LIMIT, Some(Instant::now() + limits::SERVER_RECEIVE)) {
         Err(ReceiveError::Closed) => {}
-        other => debug!(?other, "The client didn't close the connection"),
+        Ok(message) => debug!(
+            bytes = message.len(),
+            "The client sent another message instead of closing the connection"
+        ),
+        Err(err) => debug!(error = %err, "The client didn't close the connection"),
     }
     drop(connection);
 }
@@ -605,36 +621,47 @@ fn serve(shared: &Arc<Shared>, connection: Connection, guard: &mut ConnectionGua
             return;
         }
         Err(err) => {
-            warn!(error = %err, "Couldn't check who connected");
+            warn!(error = error_field(&err), "Couldn't check who connected");
             return;
         }
     }
+    trace!("The client is this user");
     let request = match receive(&connection) {
         Ok(Some(client_message::Message::OpenRequest(request))) => request,
         Ok(None) => {
-            drop(send(
+            let _ = send(
                 &connection,
                 response(Status::NotOpened, "a message this version doesn't know"),
-            ));
+            );
             finish_connection(connection);
             return;
         }
         Err(ReceiveError::Closed) => return,
         Err(err) => {
-            debug!(error = %err, "No request from a client");
+            debug!(error = error_field(&err), "No request from a client");
             return;
         }
     };
     let started = Instant::now();
+    let files = request.paths.len();
+    let new_window = request.new_window;
     let (status, detail, waiting) = match validate(&request) {
-        Ok(valid) => carry_out(shared, valid),
+        Ok(valid) => {
+            debug!(
+                paths = ?valid.paths,
+                new_window,
+                wait = valid.wait_until_closed,
+                "Received a request"
+            );
+            carry_out(shared, valid)
+        }
         Err(detail) => (Some(Status::NotOpened), detail, None),
     };
     let Some(status) = status else {
         warn!(elapsed = ?started.elapsed(), "Gave up waiting for the UI to answer a request");
         return;
     };
-    info!(?status, %detail, elapsed = ?started.elapsed(), "Answered a request");
+    info!(%status, %detail, files, new_window, elapsed = ?started.elapsed(), "Answered a request");
     if send(&connection, response(status, &detail)).is_err() {
         if let Some(id) = waiting {
             shared.change(|state| drop(state.tickets.remove(&id)));

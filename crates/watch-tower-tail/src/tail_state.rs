@@ -21,6 +21,7 @@
 //! It can be tested and used without GPUI. The UI's `FileBufferModel` runs the work this state asks
 //! for on GPUI's background executor and feeds the results back.
 
+use crate::error_field;
 use crate::file_index::{PageLoad, PageRequest, ScanCursor, ScanDelta};
 use crate::{DisplayLine, LineCopy, PagedFileIndex, ReadProblem};
 use std::collections::hash_map::Entry;
@@ -30,7 +31,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
-use tracing::{debug, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 const PREFETCH_PAGES: usize = 1;
 
@@ -146,12 +147,14 @@ pub struct TailState {
     index: PagedFileIndex,
     last_error: Option<String>,
     last_problem: Option<ReadProblem>,
+    last_page_error: Option<String>,
     file_len: Option<u64>,
     modified: Option<SystemTime>,
     is_tailing: bool,
     scan: ScanState,
     scan_id: u64,
     indexing: bool,
+    created: Instant,
     loading_pages: HashMap<usize, Instant>,
 }
 
@@ -163,12 +166,14 @@ impl TailState {
             index: PagedFileIndex::new(path),
             last_error: None,
             last_problem: None,
+            last_page_error: None,
             file_len: None,
             modified: None,
             is_tailing: true,
             scan: ScanState::Idle,
             scan_id: 0,
             indexing: true,
+            created: Instant::now(),
             loading_pages: HashMap::new(),
         }
     }
@@ -266,11 +271,16 @@ impl TailState {
 
     fn begin_scan_at(&mut self, now: Instant) -> Option<ScanJob> {
         if let ScanState::Running { since, rescan } = &mut self.scan {
-            if now.saturating_duration_since(*since) < STALLED_AFTER {
+            let elapsed = now.saturating_duration_since(*since);
+            if elapsed < STALLED_AFTER {
                 *rescan = true;
                 return None;
             }
-            warn!(path = %self.path().display(), "A scan of the file has not finished; starting another");
+            warn!(
+                path = %self.index.path().display(),
+                ?elapsed,
+                "A scan of the file has not finished; starting another"
+            );
         }
         trace!(path = %self.path().display(), "Checking disk for appended bytes");
         self.scan_id += 1;
@@ -311,20 +321,32 @@ impl TailState {
         let changed = match result {
             Ok(delta) => {
                 let had_error = self.last_error.take().is_some();
+                if had_error {
+                    info!(path = %self.path().display(), "File is readable again");
+                }
                 self.last_problem = None;
                 self.index.apply_scan(delta) || had_error
             }
             Err(err) => {
                 let message = err.to_string();
                 let changed = self.last_error.as_ref() != Some(&message);
-                // A missing file is scanned every second.
-                if changed {
-                    warn!(path = %self.path().display(), error = %err, "Error scanning new bytes from disk");
+                let problem = ReadProblem::of(&err);
+                if !changed {
+                    trace!(path = %self.path().display(), error = error_field(&err), "Still unable to scan the file");
+                } else if problem == ReadProblem::NotFound {
+                    if self.last_problem != Some(ReadProblem::NotFound) {
+                        info!(path = %self.path().display(), "File is gone; waiting for it to return");
+                    }
                 } else {
-                    trace!(path = %self.path().display(), error = %err, "Still unable to scan the file");
+                    warn!(
+                        path = %self.path().display(),
+                        kind = %err.kind(),
+                        error = error_field(&err),
+                        "Can't read the file"
+                    );
                 }
                 self.last_error = Some(message);
-                self.last_problem = Some(ReadProblem::of(&err));
+                self.last_problem = Some(problem);
                 changed
             }
         };
@@ -339,12 +361,24 @@ impl TailState {
             }
             Some(Err(err)) => {
                 // The rows ask for the pages again when they are drawn.
-                debug!(path = %self.path().display(), error = %err, "Failed to read the pages a scan changed");
+                trace!(
+                    path = %self.path().display(),
+                    error = error_field(&err),
+                    "Couldn't read the pages a scan changed"
+                );
             }
             None => {}
         }
-        if changed || was_indexing {
-            debug!(path = %self.path().display(), lines = self.len(), "Buffer contents changed");
+        if was_indexing {
+            debug!(
+                path = %self.path().display(),
+                lines = self.len(),
+                elapsed = ?self.created.elapsed(),
+                readable = self.last_error.is_none(),
+                "Indexed the file"
+            );
+        } else if changed {
+            trace!(path = %self.path().display(), lines = self.len(), "Buffer contents changed");
         }
         ScanFinish {
             changed: changed || was_indexing,
@@ -407,11 +441,23 @@ impl TailState {
             .retain(|page_ix, _| !read.pages.contains(page_ix));
         match read.result {
             Ok(load) => {
+                self.last_page_error = None;
                 self.index.insert_pages(load);
                 true
             }
             Err(err) => {
-                warn!(path = %self.path().display(), error = %err, "Failed to read display pages");
+                let message = err.to_string();
+                if err.kind() == io::ErrorKind::NotFound || self.last_page_error.as_ref() == Some(&message) {
+                    trace!(path = %self.path().display(), error = error_field(&err), "Couldn't read display pages");
+                } else {
+                    warn!(
+                        path = %self.path().display(),
+                        kind = %err.kind(),
+                        error = error_field(&err),
+                        "Couldn't read display pages"
+                    );
+                }
+                self.last_page_error = Some(message);
                 false
             }
         }
@@ -597,6 +643,91 @@ mod tests {
         assert_eq!(state.last_error(), None);
         assert_eq!(state.last_problem(), None);
         assert_eq!(lines(&mut state, 0..1), ["now here"]);
+    }
+
+    // Global, not scoped: a scoped subscriber lets other test threads leave
+    // these callsites disabled.
+    fn logged(f: impl FnOnce()) -> Vec<(tracing::Level, String)> {
+        use std::cell::RefCell;
+        use tracing_subscriber::layer::{Context, SubscriberExt as _};
+
+        thread_local! {
+            static EVENTS: RefCell<Vec<(tracing::Level, String)>> = const { RefCell::new(Vec::new()) };
+        }
+
+        #[derive(Default)]
+        struct Message(String);
+
+        impl tracing::field::Visit for Message {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+
+        struct Capture;
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                let mut message = Message::default();
+                event.record(&mut message);
+                EVENTS.with_borrow_mut(|events| events.push((*event.metadata().level(), message.0)));
+            }
+        }
+
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Capture))
+                .expect("no other global subscriber in these tests");
+        });
+        EVENTS.with_borrow_mut(Vec::clear);
+        f();
+        EVENTS.with_borrow_mut(std::mem::take)
+    }
+
+    fn above_debug(events: &[(tracing::Level, String)]) -> Vec<(tracing::Level, &str)> {
+        events
+            .iter()
+            .filter(|(level, _)| *level <= tracing::Level::INFO)
+            .map(|(level, message)| (*level, message.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_missing_file_is_logged_once_at_info_and_again_when_it_returns() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("rotating.log");
+        let mut state = TailState::new(path.clone());
+        let events = logged(|| {
+            assert!(scan(&mut state).changed);
+            for _ in 0..2 {
+                assert!(
+                    !scan(&mut state).changed,
+                    "the same error again changes nothing"
+                );
+            }
+            std::fs::write(&path, "back\n").expect("write file");
+            assert!(scan(&mut state).changed);
+            std::fs::remove_file(&path).expect("remove file");
+            assert!(scan(&mut state).changed);
+            assert!(!scan(&mut state).changed);
+        });
+        assert_eq!(
+            above_debug(&events),
+            [
+                (
+                    tracing::Level::INFO,
+                    "File is gone; waiting for it to return"
+                ),
+                (tracing::Level::INFO, "File is readable again"),
+                (
+                    tracing::Level::INFO,
+                    "File is gone; waiting for it to return"
+                ),
+            ],
+            "{events:?}"
+        );
     }
 
     #[test]

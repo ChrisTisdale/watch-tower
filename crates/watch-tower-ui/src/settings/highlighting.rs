@@ -37,7 +37,7 @@ use gpui_kit::{
     Anchor, AnyElement, App, Div, Entity, Focusable as _, Hsla, IntoElement, SharedString, Window, div, px,
 };
 use std::sync::Arc;
-use tracing::info;
+use tracing::debug;
 use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions, next_highlight_rule_number};
 use watch_tower_localization::translate;
 
@@ -232,7 +232,7 @@ impl HighlightRulesEditor {
         let number = next_highlight_rule_number(&all);
         let id = format!("rule-{number}");
         let name = translate!("settings-new-rule-name", { "number" => number });
-        info!(rule_id = %id, rule_name = %name, "Adding new highlight rule");
+        debug!(rule_id = %id, rule_name = %name, "Adding a highlight rule");
         all.push(HighlightRuleConfig {
             id,
             name,
@@ -259,7 +259,7 @@ impl HighlightRulesEditor {
             return;
         };
         let removed = all.remove(ix);
-        info!(rule_id = %removed.id, "Deleting highlight rule");
+        debug!(rule_id = %removed.id, "Deleting a highlight rule");
         AppState::update(cx, Changed::HIGHLIGHT, |config| {
             config.highlight_rules = all;
         });
@@ -277,7 +277,7 @@ impl HighlightRulesEditor {
                         .on_click(cx.listener(move |notification, _, window, cx| {
                             let mut all = rules(cx);
                             if !all.iter().any(|r| r.id == removed.id) {
-                                info!(rule_id = %removed.id, "Restoring deleted highlight rule");
+                                debug!(rule_id = %removed.id, "Restoring a deleted highlight rule");
                                 all.insert(ix.min(all.len()), removed.clone());
                                 AppState::update(cx, Changed::HIGHLIGHT, |config| {
                                     config.highlight_rules = all;

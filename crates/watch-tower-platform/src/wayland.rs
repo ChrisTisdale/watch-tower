@@ -144,7 +144,9 @@ impl Bound {
         let activation = globals
             .bind::<XdgActivationV1, _, _>(&queue.handle(), 1..=1, ())
             .ok();
-        if activation.is_none() {
+        if activation.is_some() {
+            debug!("Bound xdg_activation_v1 on GPUI's Wayland display");
+        } else {
             debug!("The compositor has no xdg_activation_v1");
         }
         Ok(Self {

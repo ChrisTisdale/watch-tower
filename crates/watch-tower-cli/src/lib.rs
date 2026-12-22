@@ -47,6 +47,9 @@ const OPEN_COMMAND: &str = "open";
 /// processes use to give the [`Role`].
 const ROLE_OPTION: &str = "--role";
 const ABOUT: &str = "A desktop viewer for tailing and searching log files.";
+const AFTER_HELP: &str = "Set WATCH_TOWER_LOG to a level such as debug, or to target=level directives such as \
+                          watch_tower_ipc=trace,debug, to log from the start of a run whatever level is configured. \
+                          Settings > Diagnostics shows where the log is written.";
 const STYLES: Styles = Styles::styled();
 const HELP_TEMPLATE: &str = r"
 {before-help}{name} {version}: {author-with-newline}
@@ -82,6 +85,18 @@ pub enum Role {
     Standalone,
 }
 
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Client => "client",
+            Self::WaitingClient => "waiting client",
+            Self::Desktop => "desktop",
+            Self::Server => "server",
+            Self::Standalone => "standalone",
+        })
+    }
+}
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -101,6 +116,31 @@ pub enum Command {
         /// The file to write to; `None` writes to stdout.
         output: Option<PathBuf>,
     },
+}
+
+impl std::fmt::Display for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Open {
+                files,
+                role,
+                new_window,
+            } => {
+                write!(f, "open {} files as {role}", files.len())?;
+                if *new_window {
+                    f.write_str(" in a new window")?;
+                }
+                for file in files {
+                    write!(f, "; {}", file.display())?;
+                }
+                Ok(())
+            }
+            Self::Completions { shell, output } => match output {
+                Some(output) => write!(f, "write {shell} completions to {}", output.display()),
+                None => write!(f, "write {shell} completions to stdout"),
+            },
+        }
+    }
 }
 
 /// Parses `args`, the program name first. Nothing is loaded or set up; a
@@ -249,6 +289,7 @@ enum Subcommands {
     version,
     name = APP_NAME,
     about = ABOUT,
+    after_help = AFTER_HELP,
     author,
     propagate_version = true,
     styles = STYLES,

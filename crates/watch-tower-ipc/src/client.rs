@@ -33,7 +33,7 @@ use std::io;
 use std::path::PathBuf;
 use std::thread;
 use std::time::Instant;
-use tracing::debug;
+use tracing::{debug, info, trace};
 use watch_tower_platform::ipc::{self, ConnectError, Connection, ReceiveError};
 
 /// What a client asks the server to open.
@@ -166,28 +166,51 @@ pub fn open_in_server(
 ) -> Result<Opened, OpenHere> {
     let request = request(files)?;
     let endpoint = scope::endpoint(scope);
-    let deadline = Instant::now() + limits::FIND_SERVER;
+    let started = Instant::now();
+    let deadline = started + limits::FIND_SERVER;
+    debug!(
+        endpoint = %endpoint.scope,
+        files = files.paths.len(),
+        new_window = files.new_window,
+        wait = files.wait_until_closed,
+        "Looking for the running Watch Tower"
+    );
     let mut last_start: Option<Instant> = None;
     while Instant::now() < deadline {
         let connection = match ipc::connect(&endpoint, deadline) {
             Ok(connection) => connection,
             Err(ConnectError::NoServer) => {
                 if last_start.is_none_or(|at| at.elapsed() >= limits::START_ANOTHER) {
-                    debug!("Nobody is listening; starting a server");
+                    debug!(
+                        started = last_start.is_some(),
+                        "Nobody is listening; starting a server"
+                    );
                     start_server().map_err(OpenHere::CantStartServer)?;
                     last_start = Some(Instant::now());
+                } else {
+                    trace!("Nobody is listening yet");
                 }
                 thread::sleep(limits::RETRY);
                 continue;
             }
             Err(ConnectError::TimedOut) => {
+                trace!("Connecting timed out; trying again");
                 thread::sleep(limits::RETRY);
                 continue;
             }
             Err(ConnectError::Io(err)) => return Err(OpenHere::Io(err)),
         };
+        trace!("Connected to the server");
         match attempt(connection, &request, files.wait_until_closed) {
-            Attempt::Opened(opened) => return Ok(opened),
+            Attempt::Opened(opened) => {
+                info!(
+                    files = files.paths.len(),
+                    waiting = matches!(opened, Opened::Waiting(_)),
+                    elapsed = ?started.elapsed(),
+                    "The running Watch Tower opened the files"
+                );
+                return Ok(opened);
+            }
             Attempt::OpenHere(open_here) => return Err(open_here),
             Attempt::Retry => thread::sleep(limits::RETRY),
         }
@@ -239,6 +262,7 @@ fn attempt(connection: Connection, request: &[u8], wait_until_closed: bool) -> A
         .is_err()
     {
         // A message that wasn't sent whole is thrown away by the server.
+        debug!("Couldn't send the request whole; trying again");
         return Attempt::Retry;
     }
     // The server answers itself when it can't take the request, so this only

@@ -92,7 +92,6 @@ todo = "warn"
 print_stdout = "warn"
 allow_attributes_without_reason = "warn"
 clone_on_ref_ptr = "warn"
-let_underscore_must_use = "warn"
 as_conversions = "warn"
 
 [profile.release]
