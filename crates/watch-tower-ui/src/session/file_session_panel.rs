@@ -75,7 +75,6 @@ const PANEL_NAME: &str = "FileSessionPanel";
 #[serde(default)]
 pub struct SavedTab {
     pub search_visible: bool,
-    /// Whether the search across files hid the search pane.
     pub search_set_aside: bool,
     pub follow_tail: bool,
     pub search: SavedSearch,
@@ -222,7 +221,6 @@ impl FileSessionPanel {
         pane.has_query(cx).then(|| pane.options())
     }
 
-    /// What the tab searches its file for, if anything.
     #[must_use]
     pub fn search_query(&self, cx: &App) -> Option<(SharedString, MatchOptions)> {
         let pane = self.search_pane.read(cx);
@@ -230,13 +228,11 @@ impl FileSessionPanel {
             .then(|| (pane.query(cx), pane.options().clone()))
     }
 
-    /// Sets what the search across files highlights in the log.
     pub fn set_all_files_matcher(&self, matcher: Option<SearchMatcher>, cx: &mut Context<Self>) {
         self.log_view
             .update(cx, |view, cx| view.set_all_files_matcher(matcher, cx));
     }
 
-    /// Has the log highlight the search across files, as it is being used.
     pub fn highlight_all_files_search(&self, cx: &mut Context<Self>) {
         self.log_view.update(cx, |view, cx| {
             view.highlight_search(SearchScope::AllFiles, cx);

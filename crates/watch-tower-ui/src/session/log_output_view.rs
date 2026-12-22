@@ -319,19 +319,16 @@ impl LogOutputView {
         self.follow_tail
     }
 
-    /// Sets what the file's own search highlights.
     pub fn set_search_matcher(&mut self, matcher: Option<SearchMatcher>, cx: &mut Context<Self>) {
         self.highlights.file = matcher;
         cx.notify();
     }
 
-    /// Sets what the search across files highlights here.
     pub fn set_all_files_matcher(&mut self, matcher: Option<SearchMatcher>, cx: &mut Context<Self>) {
         self.highlights.all_files = matcher;
         cx.notify();
     }
 
-    /// Highlights this search's matches from now on, as it was just used.
     pub fn highlight_search(&mut self, scope: SearchScope, cx: &mut Context<Self>) {
         if self.highlights.last_used != scope {
             debug!(?scope, "Highlighting another search's matches");
@@ -340,7 +337,6 @@ impl LogOutputView {
         }
     }
 
-    /// The highlighted text, for tests that drive a whole window.
     #[cfg(test)]
     pub(crate) fn highlighted<'a>(&self, text: &'a str) -> Vec<&'a str> {
         search_ranges(self.highlights.shown(), text)
@@ -929,7 +925,6 @@ mod tests {
     use super::*;
     use gpui_kit::TestAppContext;
 
-    /// Opens a log over `lines` lines, before any of them has been read.
     fn open_unread(cx: &mut TestAppContext, lines: usize) -> (tempfile::TempDir, Entity<LogOutputView>) {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let path = tmp.path().join("app.log");
@@ -951,7 +946,6 @@ mod tests {
             .map(|scroll| scroll.item_index)
     }
 
-    /// Jumps to `line` before the file is read, and checks which is shown.
     fn check_early_jump(cx: &mut TestAppContext, line: usize, shown: usize) {
         let (_tmp, view) = open_unread(cx, 300);
         view.update(cx, |view, cx| {

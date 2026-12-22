@@ -47,11 +47,9 @@ use tracing::debug;
 use watch_tower_config::{MatchOptions, Toggle};
 use watch_tower_localization::{isolate, translate};
 
-/// The search was dismissed, so the focus goes back to a log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dismissed;
 
-/// What the logs are to highlight changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HighlightEvent {
     /// The results are another query's.
@@ -160,7 +158,6 @@ impl AllFilesSearch {
         }
     }
 
-    /// Searches these files, in this order.
     pub fn set_files(&self, files: Vec<ResultFile>, cx: &mut Context<Self>) {
         self.searches
             .update(cx, |searches, cx| searches.set_files(files, cx));
@@ -170,7 +167,6 @@ impl AllFilesSearch {
         self.query_input.focus_handle(cx).focus(window, cx);
     }
 
-    /// The results, for tests that drive a whole window.
     #[cfg(test)]
     pub(crate) const fn results_view(&self) -> &Entity<SearchResultsView> {
         &self.results_view
@@ -181,7 +177,6 @@ impl AllFilesSearch {
         self.shared_matcher.as_ref()
     }
 
-    /// The search to save with the window.
     pub fn saved(&self, cx: &App) -> SavedSearch {
         SavedSearch {
             query: self.query_input.read(cx).value().to_string(),
@@ -202,7 +197,6 @@ impl AllFilesSearch {
         self.search_for(saved.query.into(), saved.options, window, cx);
     }
 
-    /// Searches for this in place of what was searched for.
     pub fn search_for(
         &mut self,
         query: SharedString,
@@ -262,7 +256,6 @@ impl AllFilesSearch {
         self.focus_input(window, cx);
     }
 
-    /// Clears the query and its results, and returns focus to a log.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_query(cx) {
             self.clear(window, cx);

@@ -43,11 +43,9 @@ const MAX_PARALLEL: usize = 4;
 /// How long found matches wait to be shown together with others.
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Live search added this many matches to the results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MatchesAdded(pub usize);
 
-/// An invalid search pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternProblem {
     pub message: String,
@@ -154,7 +152,6 @@ impl FileSearches {
                 .any(|search| !matches!(search.progress, Progress::Idle))
     }
 
-    /// Whether the results shown are those of the present query.
     #[must_use]
     pub const fn has_outcome(&self) -> bool {
         self.shown && !self.query.is_empty() && self.problem.is_none()
@@ -165,7 +162,6 @@ impl FileSearches {
         self.files.len()
     }
 
-    /// The names of the files that couldn't be searched.
     #[must_use]
     pub fn failed_files(&self) -> Vec<SharedString> {
         self.files
@@ -183,7 +179,6 @@ impl FileSearches {
             .count()
     }
 
-    /// Whether a file has more matches than are listed.
     #[must_use]
     pub fn limit_reached(&self) -> bool {
         self.files.iter().any(|search| {
@@ -538,7 +533,6 @@ impl FileSearches {
         }
     }
 
-    /// Shows the matches found since the last time.
     fn publish(&mut self, cx: &mut Context<Self>) {
         self.publishing = None;
         let arrived = std::mem::take(&mut self.arrived);

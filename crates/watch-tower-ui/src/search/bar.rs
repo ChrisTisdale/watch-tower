@@ -126,7 +126,6 @@ impl NewMatches {
     }
 }
 
-/// The query field, with the match count in it.
 #[derive(Debug)]
 pub struct QueryField<'a> {
     pub scope: SearchScope,

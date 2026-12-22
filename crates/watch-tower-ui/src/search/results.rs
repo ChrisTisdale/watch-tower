@@ -62,7 +62,6 @@ const FILE_NAME_CHARS: usize = 20;
 const NARROW_FILE_NAME_CHARS: usize = 12;
 const FILE_NAME_PADDING: f32 = 17.0;
 
-/// A file whose matches are listed.
 #[derive(Debug, Clone)]
 pub struct ResultFile {
     /// Identifies the file while it is open, whatever its path or place among
@@ -78,7 +77,6 @@ pub struct ResultFile {
 #[derive(Debug)]
 struct FileResults {
     file: ResultFile,
-    /// The list row of its first match.
     first_row: usize,
     matches: Vec<SearchMatch>,
 }
@@ -89,7 +87,6 @@ impl FileResults {
     }
 }
 
-/// A result was chosen, to be shown in its file's log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenResult {
     pub file: EntityId,
@@ -99,7 +96,6 @@ pub struct OpenResult {
 #[derive(Debug)]
 pub struct SearchResultsView {
     files: Vec<FileResults>,
-    /// Whether each row shows its file's name.
     names_files: bool,
     /// The height of the rows last drawn, to keep them in place when others
     /// are added above.
@@ -116,7 +112,6 @@ pub struct SearchResultsView {
 }
 
 impl SearchResultsView {
-    /// A list of one file's matches.
     pub fn new(file: ResultFile, cx: &Context<Self>) -> Self {
         let results = FileResults {
             file,
@@ -130,7 +125,6 @@ impl SearchResultsView {
         }
     }
 
-    /// A list of the matches in several files, whose rows name their file.
     pub fn across_files(cx: &Context<Self>) -> Self {
         trace!("Created a search results list");
         Self {
@@ -161,13 +155,11 @@ impl SearchResultsView {
         self.len() == 0
     }
 
-    /// What the results are matches of.
     #[must_use]
     pub const fn matcher(&self) -> Option<&SearchMatcher> {
         self.matcher.as_ref()
     }
 
-    /// How many files have matches.
     #[must_use]
     pub fn matched_files(&self) -> usize {
         self.files
@@ -176,7 +168,6 @@ impl SearchResultsView {
             .count()
     }
 
-    /// Each row's file name and line, for tests that drive a whole tab.
     #[cfg(test)]
     pub(crate) fn shown(&self) -> Vec<(String, usize)> {
         (0..self.len())
@@ -185,7 +176,6 @@ impl SearchResultsView {
             .collect()
     }
 
-    /// The match a row shows, and the results of the file it is in.
     fn row(&self, row_ix: usize) -> Option<(&FileResults, &SearchMatch)> {
         let ix = self
             .files
@@ -327,8 +317,6 @@ impl SearchResultsView {
         cx.notify();
     }
 
-    /// Replaces one file's matches, as when it was searched again from its
-    /// start.
     pub fn replace_matches(&mut self, file: EntityId, matches: Vec<SearchMatch>, cx: &mut Context<Self>) {
         self.rearrange(|files| {
             if let Some(results) = files.iter_mut().find(|results| results.file.id == file) {
@@ -728,7 +716,6 @@ struct CopyPiece {
     cut_line: Option<usize>,
 }
 
-/// Rows to copy from one file.
 #[derive(Debug)]
 struct FileCopy {
     pieces: Vec<CopyPiece>,
@@ -796,7 +783,6 @@ fn results_text(copies: &[FileCopy], limit: usize) -> Result<String, LineCopyErr
     Ok(text)
 }
 
-/// The column naming the file each match is in.
 #[derive(Debug)]
 struct FileColumn {
     width: Pixels,
@@ -925,7 +911,6 @@ impl Render for SearchResultsView {
         let file_column = self
             .names_files
             .then(|| FileColumn::new(&metrics, window, cx));
-        // Where the scrolled text starts.
         let text_left = gutter + file_column.as_ref().map_or(px(0.0), |column| column.width);
         let list = self.render_list(count, metrics, gutter, file_column, focused, cx);
         let theme = cx.theme();

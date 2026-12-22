@@ -158,7 +158,6 @@ pub struct WatchTower {
     _dock_skin: Option<Rc<DockSkin>>,
     focus_handle: FocusHandle,
     open_sessions: Vec<Entity<FileSessionPanel>>,
-    /// The search across all of them, if it is on.
     all_files: Option<Entity<AllFilesSearch>>,
     all_files_split: Entity<ResizableState>,
     all_files_height: Pixels,
@@ -959,7 +958,6 @@ impl WatchTower {
     }
 }
 
-/// The search across all files, which takes the place of a file's own.
 impl WatchTower {
     /// Shows the search below the files if it isn't on, and puts the focus in
     /// its query field. It takes over the search of `source`,
@@ -1048,7 +1046,6 @@ impl WatchTower {
             },
         )
         .detach();
-        // It takes the place of a file's own search pane, at the same height.
         self.all_files_height = search_pane_height(self.session.read(cx).state().search_pane_height);
         self.all_files_split = Self::create_all_files_split(cx);
         self.all_files = Some(search);
@@ -1066,7 +1063,6 @@ impl WatchTower {
         split
     }
 
-    /// Goes from the search of `session` to that across files, or back.
     fn toggle_all_files(&mut self, session: &Entity<FileSessionPanel>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(search) = self.all_files.clone() else {
             self.show_all_files(Some(session), window, cx);
@@ -1088,7 +1084,6 @@ impl WatchTower {
         }
     }
 
-    /// Sets what the search across files highlights in every log.
     fn highlight_in_files(&self, matcher: Option<&SearchMatcher>, cx: &mut Context<Self>) {
         for session in &self.open_sessions {
             session.update(cx, |session, cx| {
@@ -1843,7 +1838,6 @@ mod tests {
         }
     }
 
-    /// Opens the search across files with the command, and types `query`.
     fn search_all(
         app: &gpui_kit::Entity<WatchTower>,
         query: &str,

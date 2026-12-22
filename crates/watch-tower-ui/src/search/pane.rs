@@ -45,7 +45,6 @@ use watch_tower_config::{MatchOptions, Toggle, error_field};
 use watch_tower_localization::{isolate, translate};
 use watch_tower_search::{MAX_SEARCH_RESULTS, SearchError, SearchProgress, SearchStart, search_file_from};
 
-/// How long typing must pause before it is searched for.
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,7 +93,6 @@ pub enum SavedResults {
     Tailing,
 }
 
-/// What is wrong with a search pattern, and where if that is known.
 #[must_use]
 pub fn pattern_error_text(message: &str, column: Option<usize>) -> String {
     column.map_or_else(
@@ -246,7 +244,6 @@ impl StatusLine {
     }
 }
 
-/// Asks to turn the search across files on, or off if it is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllFilesToggled;
 
@@ -269,7 +266,6 @@ pub struct SearchPane {
     refresh_pending: bool,
     freshness: Freshness,
     new_matches: NewMatches,
-    /// Whether the search across files is open too.
     all_files: Toggle,
 }
 
@@ -406,7 +402,6 @@ impl SearchPane {
         cx.notify();
     }
 
-    /// Searches for this in place of what was searched for.
     pub fn search_for(&mut self, query: String, options: MatchOptions, window: &mut Window, cx: &mut Context<Self>) {
         let search = SavedSearch {
             query,
