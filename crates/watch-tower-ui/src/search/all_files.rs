@@ -90,7 +90,10 @@ enum Status {
     Limit(usize),
     LiveOff,
     Matched(usize),
-    Scope,
+    /// Searching, with nothing found yet.
+    Searching,
+    /// There is no query.
+    Ready,
 }
 
 #[derive(Debug)]
@@ -325,8 +328,11 @@ impl AllFilesSearch {
         if let Some(problem) = searches.problem() {
             return Status::PatternError(pattern_error_text(&problem.message, problem.column));
         }
+        if !self.has_query(cx) {
+            return Status::Ready;
+        }
         if !searches.has_outcome() {
-            return Status::Scope;
+            return Status::Searching;
         }
         let failed = searches.failed_files();
         if !failed.is_empty() {
@@ -347,7 +353,7 @@ impl AllFilesSearch {
             Status::OutOfDate(out_of_date)
         } else if results.is_empty() {
             if searches.is_searching() {
-                Status::Scope
+                Status::Searching
             } else {
                 Status::NoMatches(self.launched_query.clone())
             }
@@ -446,10 +452,18 @@ impl AllFilesSearch {
                 ),
                 muted,
             ),
-            Status::Scope => (
+            Status::Searching => (
                 format!(
                     "{} · {}",
                     translate!("search-scope-files", { "count" => files }),
+                    mode_text(&self.options)
+                ),
+                muted,
+            ),
+            Status::Ready => (
+                format!(
+                    "{} · {}",
+                    translate!("search-ready-files", { "count" => files }),
                     mode_text(&self.options)
                 ),
                 muted,
@@ -671,7 +685,18 @@ mod tests {
         assert_eq!(shown(&view, cx), rows(&[("a.log", 1)]));
         click(cx, "search-clear");
         assert_eq!(shown(&view, cx), rows(&[]));
-        assert_eq!(status(&view, cx), Status::Scope);
+        assert_eq!(status(&view, cx), Status::Ready);
+    }
+
+    #[gpui_kit::test]
+    fn the_status_says_searching_only_while_it_is(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (view, _buffers, cx) = open(cx, tmp.path(), &LOGS, "");
+        assert_eq!(status(&view, cx), Status::Ready);
+        cx.update(|window, cx| window.input("error", cx));
+        assert_eq!(status(&view, cx), Status::Searching);
+        settle(cx);
+        assert_ne!(status(&view, cx), Status::Searching);
     }
 
     #[gpui_kit::test]
