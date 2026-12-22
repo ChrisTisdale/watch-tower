@@ -26,13 +26,15 @@ use crate::commands::registry::SEARCH_PANE_CONTEXT;
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::search::bar::{self, NewMatches, QueryField, SearchScope};
 use crate::search::file_searches::{FileSearches, MatchesAdded};
-use crate::search::pane::{CountLabel, SEARCH_DEBOUNCE, mode_text, pattern_error_text, placeholder_for};
+use crate::search::pane::{
+    CountLabel, SEARCH_DEBOUNCE, SavedResults, SavedSearch, mode_text, pattern_error_text, placeholder_for,
+};
 use crate::search::results::{OpenResult, ResultFile, SearchResultsView};
 use crate::session::log_output_view::SearchMatcher;
 use crate::state::AppState;
 use crate::style::TOOLBAR_HEIGHT;
 use crate::theme::desktop::bar_background;
-use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent, PanelState, panel_handle};
+use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState, panel_handle};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
@@ -49,8 +51,18 @@ use watch_tower_localization::{isolate, translate};
 const PANEL_NAME: &str = "AllFilesSearch";
 
 pub fn register_panel(cx: &mut App) {
-    gpui_kit::component::dock::register_panel(cx, PANEL_NAME, |_, window, cx| {
-        panel_handle(cx.new(|cx| AllFilesSearch::new(window, cx)))
+    gpui_kit::component::dock::register_panel(cx, PANEL_NAME, |context, window, cx| {
+        let saved = match context.info() {
+            PanelInfo::Panel(info) => info
+                .get("search")
+                .and_then(|search| serde_json::from_value::<SavedSearch>(search.clone()).ok()),
+            _ => None,
+        };
+        let panel = cx.new(|cx| AllFilesSearch::new(window, cx));
+        if let Some(saved) = saved.filter(|_| AppState::config(cx).startup.restore_search) {
+            panel.update(cx, |panel, cx| panel.restore(saved, window, cx));
+        }
+        panel_handle(panel)
     });
 }
 
@@ -188,6 +200,27 @@ impl AllFilesSearch {
     #[must_use]
     pub const fn shared_matcher(&self) -> Option<&SearchMatcher> {
         self.shared_matcher.as_ref()
+    }
+
+    /// The search to save with the tab.
+    pub fn saved(&self, cx: &App) -> SavedSearch {
+        SavedSearch {
+            query: self.query_input.read(cx).value().to_string(),
+            options: self.options.clone(),
+            results: if self.searches.read(cx).is_live() {
+                SavedResults::Live
+            } else {
+                SavedResults::Paused
+            },
+        }
+    }
+
+    /// Takes back a saved search. It runs once the files are known.
+    pub fn restore(&mut self, saved: SavedSearch, window: &mut Window, cx: &mut Context<Self>) {
+        let live = saved.results != SavedResults::Paused;
+        self.searches
+            .update(cx, |searches, cx| searches.set_live(live, cx));
+        self.search_for(saved.query.into(), saved.options, window, cx);
     }
 
     /// Searches for this in place of what was searched for.
@@ -452,8 +485,12 @@ impl BasePanel for AllFilesSearch {
         true
     }
 
-    fn dump(&self, _cx: &App) -> PanelState {
-        PanelState::new(PANEL_NAME)
+    fn dump(&self, cx: &App) -> PanelState {
+        let search = serde_json::to_value(self.saved(cx)).unwrap_or_default();
+        PanelState {
+            info: PanelInfo::panel(serde_json::json!({ "search": search })),
+            ..PanelState::new(PANEL_NAME)
+        }
     }
 }
 

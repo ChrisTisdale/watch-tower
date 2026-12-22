@@ -1278,6 +1278,89 @@ mod tests {
         assert!(restored.search_visible);
     }
 
+    /// Searches two files with the tab for it, restarts, and checks the tab is
+    /// back in its place. Returns its search and how many matches it lists.
+    fn search_all_and_restart(
+        restore_search: bool,
+        first: &mut TestAppContext,
+        second: &TestAppContext,
+    ) -> (SavedSearch, usize) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let files = logs(tmp.path(), ["a.log", "b.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        let window = open_with(files.to_vec(), first);
+        activate(window, first);
+        first.dispatch_action(window, crate::commands::actions::SearchAllFiles);
+        first.run_until_parked();
+        let search = view(window, first)
+            .read_with(first, |view, _| view.all_files().cloned())
+            .expect("the search is open");
+        window
+            .update(first, |_, window, cx| {
+                search.update(cx, |search, cx| search.restore(searched_all(), window, cx));
+            })
+            .expect("the window is open");
+        first.run_until_parked();
+        first.update(App::shutdown);
+
+        restart_with(
+            &state_dir,
+            Vec::new(),
+            |config| config.startup.restore_search = restore_search,
+            second,
+        );
+        let window = second.update(|cx| most_recent(cx)).expect("restored");
+        assert_eq!(tab_count(window, second), 2, "it isn't a file");
+        for _ in 0..3 {
+            second.executor().advance_clock(Duration::from_secs(1));
+            second.run_until_parked();
+        }
+        let search = view(window, second)
+            .read_with(second, |view, _| view.all_files().cloned())
+            .expect("the search is back");
+        second.update(|cx| {
+            let session = SessionStore::global(cx).read(cx).state();
+            let layout = session.windows[0].layout.as_ref().expect("it has tabs");
+            let groups: Vec<usize> = layout
+                .center
+                .children
+                .iter()
+                .map(|group| group.children.len())
+                .collect();
+            assert_eq!(groups, [2, 1], "below the files");
+            let search = search.read(cx);
+            (search.saved(cx), search.results_view().read(cx).len())
+        })
+    }
+
+    fn searched_all() -> SavedSearch {
+        SavedSearch {
+            query: "o.e".to_owned(),
+            options: MatchOptions {
+                is_regex: true,
+                case_sensitive: true,
+            },
+            results: SavedResults::Paused,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_search_across_files_is_restored_in_its_place(first: &mut TestAppContext, second: &TestAppContext) {
+        let (search, matches) = search_all_and_restart(true, first, second);
+        assert_eq!(search, searched_all());
+        assert_eq!(matches, 2, "it runs again");
+    }
+
+    #[gpui_kit::test]
+    fn the_search_across_files_is_restored_empty_when_set(first: &mut TestAppContext, second: &TestAppContext) {
+        let (search, matches) = search_all_and_restart(false, first, second);
+        assert_eq!(search.query, "");
+        assert_eq!(search.options, MatchOptions::default());
+        assert_eq!(matches, 0);
+    }
+
     #[gpui_kit::test]
     fn the_recent_files_follow_their_settings(cx: &TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");

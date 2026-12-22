@@ -480,6 +480,11 @@ impl WatchTower {
     }
 
     #[cfg(test)]
+    pub const fn all_files(&self) -> Option<&Entity<AllFilesSearch>> {
+        self.all_files.as_ref()
+    }
+
+    #[cfg(test)]
     pub fn sessions(&self) -> &[Entity<FileSessionPanel>] {
         &self.open_sessions
     }
