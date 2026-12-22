@@ -66,7 +66,7 @@ pub fn file_change_action(
     if !has_query {
         return FileChangeAction::Nothing;
     }
-    if !live.is_on() {
+    if live.is_off() {
         // The search may have read lines the file's reported length didn't
         // count yet, so reaching the length it searched to is no change.
         let changed = cursor.is_some_and(|c| {

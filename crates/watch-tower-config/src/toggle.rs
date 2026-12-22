@@ -37,6 +37,12 @@ impl Toggle {
     pub const fn is_on(self) -> bool {
         matches!(self, Self::On)
     }
+
+    /// Whether it is turned off.
+    #[must_use]
+    pub const fn is_off(self) -> bool {
+        matches!(self, Self::Off)
+    }
 }
 
 impl From<bool> for Toggle {
@@ -95,6 +101,7 @@ mod tests {
         assert_eq!(toml::from_str::<Holder>(stored).unwrap(), Holder { value });
         assert_eq!(value.to_string(), shown);
         assert_eq!(Toggle::from(value.is_on()), value);
+        assert_eq!(value.is_off(), !value.is_on());
         assert_eq!(!!value, value);
         assert_ne!(!value, value);
     }

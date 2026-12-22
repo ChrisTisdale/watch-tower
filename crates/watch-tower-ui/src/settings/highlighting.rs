@@ -104,7 +104,7 @@ fn preview_line(rule: &HighlightRuleConfig, compiled: Option<&CompiledHighlightR
     if let Some(line) = compiled.and_then(|compiled| PREVIEW_SAMPLES.iter().find(|line| compiled.matches(line))) {
         return (*line).to_owned();
     }
-    if !rule.match_options.is_regex.is_on() && !rule.pattern.trim().is_empty() {
+    if rule.match_options.is_regex.is_off() && !rule.pattern.trim().is_empty() {
         return format!(
             "2026-12-04T09:00:31Z INFO  [app] {} id=42",
             rule.pattern.trim()

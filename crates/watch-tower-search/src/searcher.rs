@@ -93,8 +93,8 @@ pub fn build_matcher(options: &MatchOptions, pattern: &str) -> Result<RegexMatch
 fn matcher_builder(options: &MatchOptions) -> RegexMatcherBuilder {
     let mut builder = RegexMatcherBuilder::new();
     builder
-        .fixed_strings(!options.is_regex.is_on())
-        .case_insensitive(!options.case_sensitive.is_on());
+        .fixed_strings(options.is_regex.is_off())
+        .case_insensitive(options.case_sensitive.is_off());
     builder
 }
 

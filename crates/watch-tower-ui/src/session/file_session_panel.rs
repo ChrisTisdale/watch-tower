@@ -303,7 +303,7 @@ impl FileSessionPanel {
     pub fn set_all_files_toggle(&mut self, on: Toggle, cx: &mut Context<Self>) {
         self.search_pane
             .update(cx, |pane, cx| pane.set_all_files_toggle(on, cx));
-        if !on.is_on() && self.search_set_aside {
+        if on.is_off() && self.search_set_aside {
             self.search_set_aside = false;
             self.search_visible = true;
             cx.notify();

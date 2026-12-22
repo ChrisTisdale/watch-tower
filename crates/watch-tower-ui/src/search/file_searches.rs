@@ -486,7 +486,7 @@ impl FileSearches {
                 debug!(error = %err, "A file's search stopped");
             }
         }
-        let refresh = std::mem::take(&mut search.refresh_pending) || !live.is_on();
+        let refresh = std::mem::take(&mut search.refresh_pending) || live.is_off();
         if let Some(matches) = arrival {
             self.arrive(id, whole_file, matches);
         }

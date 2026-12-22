@@ -746,7 +746,7 @@ mod window_tests {
         assert_eq!(rules.len(), before.len() + 1);
         let ix = before.len();
         let added = rules[ix].clone();
-        assert!(added.enabled && !added.match_options.is_regex.is_on() && !added.match_options.case_sensitive.is_on());
+        assert!(added.enabled && added.match_options.is_regex.is_off() && added.match_options.case_sensitive.is_off());
         cx.update(crate::test_support::assert_controls_are_named);
         let rule = |cx: &mut VisualTestContext| highlight_rules(cx)[ix].clone();
 
