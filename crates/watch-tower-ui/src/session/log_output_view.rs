@@ -285,11 +285,6 @@ impl LogOutputView {
     }
 
     #[must_use]
-    pub const fn buffer(&self) -> &Entity<FileBufferModel> {
-        &self.buffer
-    }
-
-    #[must_use]
     pub const fn is_following(&self) -> bool {
         self.follow_tail
     }

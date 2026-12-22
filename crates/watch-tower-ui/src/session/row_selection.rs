@@ -101,6 +101,28 @@ impl RowSet {
     }
 }
 
+/// Rows that stay in a list while others are added or removed around them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowMove {
+    pub from: Range<usize>,
+    /// Where the first of them is now.
+    pub to: usize,
+}
+
+impl RowMove {
+    fn moved(&self, row: usize) -> Option<usize> {
+        self.from
+            .contains(&row)
+            .then(|| self.to + (row - self.from.start))
+    }
+}
+
+/// Where `row` is after `moves`, if it is still in the list.
+#[must_use]
+pub fn moved_row(moves: &[RowMove], row: usize) -> Option<usize> {
+    moves.iter().find_map(|rows| rows.moved(row))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowSelection {
     selected: RowSet,
@@ -140,6 +162,24 @@ impl RowSelection {
     pub fn select_all(&mut self, count: usize) {
         self.selected.clear();
         self.selected.insert_range(0..count);
+    }
+
+    /// Keeps the same rows selected after others were added or removed around
+    /// them. Rows no longer in the list are no longer selected.
+    pub fn rearrange(&mut self, moves: &[RowMove]) {
+        let selected = std::mem::take(&mut self.selected);
+        for rows in moves {
+            for range in selected.ranges() {
+                let start = range.start.max(rows.from.start);
+                let end = range.end.min(rows.from.end);
+                if start < end {
+                    let to = rows.to + (start - rows.from.start);
+                    self.selected.insert_range(to..to + (end - start));
+                }
+            }
+        }
+        self.anchor = self.anchor.and_then(|row| moved_row(moves, row));
+        self.cursor = self.cursor.and_then(|row| moved_row(moves, row));
     }
 
     pub fn click(&mut self, row: usize, shift: bool, toggle: bool) {
@@ -198,6 +238,29 @@ impl RowSelection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_selection_stays_on_its_rows_when_others_come_and_go() {
+        let mut selection = RowSelection::default();
+        selection.click(2, false, false);
+        selection.click(6, true, false);
+        // Three rows went in before row 4, and rows 6 and up went away.
+        selection.rearrange(&[RowMove { from: 0..4, to: 0 }, RowMove { from: 4..6, to: 7 }]);
+        assert_eq!(selection.rows().ranges(), [2..4, 7..9]);
+        assert_eq!(selection.anchor, Some(2));
+        assert_eq!(selection.cursor, None, "its row is gone");
+
+        selection.rearrange(&[RowMove { from: 7..9, to: 0 }, RowMove { from: 0..7, to: 2 }]);
+        assert_eq!(
+            selection.rows().ranges(),
+            [0..2, 4..6],
+            "the parts swapped places"
+        );
+        assert_eq!(selection.anchor, Some(4));
+
+        selection.rearrange(&[]);
+        assert_eq!(selection, RowSelection::default());
+    }
 
     fn rows(selection: &RowSelection) -> Vec<usize> {
         selection.rows().iter().collect()

@@ -20,7 +20,7 @@ use crate::commands::actions::{DismissSearch, NextMatch, PreviousMatch};
 use crate::commands::registry::SEARCH_PANE_CONTEXT;
 use crate::controls::{display_file_name, toggle_button, toolbar_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
-use crate::search::results::SearchResultsView;
+use crate::search::results::{OpenResult, ResultFile, SearchResultsView};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::{LogOutputView, SearchMatcher};
 use crate::state::AppState;
@@ -44,7 +44,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tracing::{debug, trace, warn};
-use watch_tower_config::MatchOptions;
+use watch_tower_config::{MatchOptions, error_field};
 use watch_tower_localization::{isolate, translate};
 use watch_tower_search::{MAX_SEARCH_RESULTS, SearchError, SearchProgress, SearchStart, search_file_from};
 
@@ -354,7 +354,11 @@ impl SearchPane {
         let defaults = AppState::search(cx).clone();
 
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for(defaults.regex)));
-        let results_view = cx.new(|cx| SearchResultsView::new(log_view.clone(), cx));
+        let file = ResultFile {
+            id: buffer.entity_id(),
+            buffer: buffer.downgrade(),
+        };
+        let results_view = cx.new(|cx| SearchResultsView::new(vec![file], cx));
 
         debug!(path = %file_path.display(), %defaults, "Creating the search pane");
 
@@ -376,6 +380,20 @@ impl SearchPane {
         cx.observe(buffer, |this, _, cx| this.on_file_changed(cx))
             .detach();
         cx.observe(&results_view, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&results_view, |this, _, result: &OpenResult, cx| {
+            let line_index = result.line_index;
+            if let Err(err) = this
+                .log_view
+                .update(cx, |view, cx| view.jump_to_line(line_index, cx))
+            {
+                debug!(
+                    line_number = line_index + 1,
+                    error = error_field(&*err),
+                    "Log view is no longer available"
+                );
+            }
+        })
+        .detach();
 
         Self {
             file_path,
@@ -658,7 +676,7 @@ impl SearchPane {
             self.error = None;
             self.searched_query = None;
             self.results_view
-                .update(cx, |view, cx| view.set_matches(Vec::new(), None, cx));
+                .update(cx, |view, cx| view.set_matches([], None, cx));
             self.share_matcher(None, cx);
             cx.notify();
             return;
@@ -772,12 +790,13 @@ impl SearchPane {
                     limit_reached: progress.limit_reached,
                     file_len,
                 });
+                let file = self.buffer.entity_id();
                 if appending {
                     if !progress.matches.is_empty() {
                         let added = progress.matches.len();
-                        let followed = self
-                            .results_view
-                            .update(cx, |view, cx| view.append_matches(progress.matches, cx));
+                        let followed = self.results_view.update(cx, |view, cx| {
+                            view.append_matches(file, progress.matches, cx)
+                        });
                         if followed {
                             self.clear_new_matches();
                         } else {
@@ -789,7 +808,7 @@ impl SearchPane {
                         .ok()
                         .map(Arc::new);
                     self.results_view.update(cx, |view, cx| {
-                        view.set_matches(progress.matches, matcher.clone(), cx);
+                        view.set_matches([(file, progress.matches)], matcher.clone(), cx);
                     });
                     self.share_matcher(matcher.as_ref(), cx);
                 }
