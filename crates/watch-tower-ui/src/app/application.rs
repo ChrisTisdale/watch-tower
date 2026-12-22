@@ -978,7 +978,8 @@ impl WatchTower {
 impl WatchTower {
     /// Shows the tab, opening it below the files if it isn't open, and puts
     /// the focus in its query field. It takes over the search of `source`,
-    /// unless that has none.
+    /// unless that has none, and `source` hides its own search pane to leave
+    /// the room to its log.
     fn show_all_files(
         &mut self,
         source: Option<&Entity<FileSessionPanel>>,
@@ -1008,6 +1009,9 @@ impl WatchTower {
             }
             search.focus_input(window, cx);
         });
+        if let Some(source) = source {
+            source.update(cx, FileSessionPanel::hide_search);
+        }
         cx.notify();
     }
 
@@ -1964,6 +1968,19 @@ mod tests {
         };
         assert_eq!(found(cx), 2, "both files match the regular expression");
         assert_eq!(pane.read_with(cx, SearchPane::query), "o.e");
+        let shows_search = |cx: &gpui_kit::VisualTestContext| {
+            app.read_with(cx, |app, cx| {
+                app.open_sessions
+                    .iter()
+                    .map(|session| session.read(cx).shows_search())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            shows_search(cx),
+            [true, false],
+            "the file's own pane makes room"
+        );
 
         // The command from the tab itself leaves its query alone.
         cx.update(|window, cx| window.input("x", cx));
@@ -1972,6 +1989,10 @@ mod tests {
         cx.dispatch_action(SearchAllFiles);
         settle(cx);
         assert_eq!(found(cx), 0);
+        focus_active(&app, cx);
+        cx.dispatch_action(crate::commands::actions::ToggleSearchPane);
+        settle(cx);
+        assert_eq!(shows_search(cx), [true, true], "it can be shown again");
 
         // From a file it takes over that file's, unless there is none.
         focus_active(&app, cx);

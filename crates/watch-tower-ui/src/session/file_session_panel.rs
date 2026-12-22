@@ -243,6 +243,11 @@ impl FileSessionPanel {
     }
 
     #[cfg(test)]
+    pub(crate) const fn shows_search(&self) -> bool {
+        self.search_visible
+    }
+
+    #[cfg(test)]
     pub(crate) const fn search_pane(&self) -> &Entity<SearchPane> {
         &self.search_pane
     }
@@ -271,6 +276,15 @@ impl FileSessionPanel {
         self.search_visible = !self.search_visible;
         debug!(path = %self.path.display(), visible = self.search_visible, "Toggled search pane");
         cx.notify();
+    }
+
+    /// Hides the search pane, which keeps its search.
+    pub fn hide_search(&mut self, cx: &mut Context<Self>) {
+        if self.search_visible {
+            debug!(path = %self.path.display(), "Hiding the search pane");
+            self.search_visible = false;
+            cx.notify();
+        }
     }
 
     /// Shows the search pane first if it is hidden.
