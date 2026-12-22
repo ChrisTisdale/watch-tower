@@ -746,7 +746,7 @@ mod window_tests {
         assert_eq!(rules.len(), before.len() + 1);
         let ix = before.len();
         let added = rules[ix].clone();
-        assert!(added.enabled && !added.match_options.is_regex && !added.match_options.case_sensitive);
+        assert!(added.enabled && added.match_options.is_regex.is_off() && added.match_options.case_sensitive.is_off());
         cx.update(crate::test_support::assert_controls_are_named);
         let rule = |cx: &mut VisualTestContext| highlight_rules(cx)[ix].clone();
 
@@ -755,9 +755,9 @@ mod window_tests {
         click_rule(cx, "rule-enabled", ix);
         assert!(rule(cx).enabled);
         click_rule(cx, "rule-regex", ix);
-        assert!(rule(cx).match_options.is_regex);
+        assert!(rule(cx).match_options.is_regex.is_on());
         click_rule(cx, "rule-case", ix);
-        assert!(rule(cx).match_options.case_sensitive);
+        assert!(rule(cx).match_options.case_sensitive.is_on());
 
         assert!(!cx.update(|window, cx| {
             window.render_frame(cx);
@@ -869,10 +869,16 @@ mod window_tests {
                 window.render_frame(cx);
                 let size = window.viewport_size();
                 let page = point(size.width * 0.7, size.height * 0.5);
-                (window.find(gpui_kit::SharedString::from(add.clone())), page)
+                // Rows far below the visible part aren't drawn until scrolled near.
+                (
+                    window.try_find(gpui_kit::SharedString::from(add.clone())),
+                    page,
+                )
             });
-            let bounds = button.bounds();
-            if button.visible() {
+            if let Some(button) = &button
+                && button.visible()
+            {
+                let bounds = button.bounds();
                 let first = *first_shown.get_or_insert(bounds);
                 let risen = first.top() - bounds.top() >= bounds.size.height;
                 if risen || last_top == Some(bounds.top()) {
@@ -881,7 +887,7 @@ mod window_tests {
                     return;
                 }
             }
-            last_top = Some(bounds.top());
+            last_top = button.map(|button| button.bounds().top());
             cx.simulate_event(ScrollEvent {
                 position: page,
                 delta: ScrollDelta::Lines(point(0.0, -1.0)),

@@ -24,6 +24,7 @@ use crate::commands::actions::{
 use crate::commands::registry::LOG_VIEW_CONTEXT;
 use crate::controls::{display_file_name, focus_outline};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast, match_ranges};
+use crate::search::bar::SearchScope;
 use crate::session::clipboard::finish_copy;
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::line_gutter::gutter_width;
@@ -130,6 +131,13 @@ const fn follows_after_jump(jump: Jump) -> bool {
     matches!(jump, Jump::Bottom)
 }
 
+/// A jump made before the file's lines were known, to make once they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingJump {
+    Top,
+    Line(usize),
+}
+
 #[derive(Debug, Clone)]
 struct RowFlash {
     row: usize,
@@ -185,6 +193,35 @@ fn friendly_error(problem: Option<ReadProblem>, raw: &str) -> String {
 
 pub type SearchMatcher = Arc<RegexMatcher>;
 
+/// The searches whose matches a log can highlight. It shows those of the one
+/// used last, or of the other if that one has no query.
+#[derive(Debug)]
+struct SearchHighlights {
+    file: Option<SearchMatcher>,
+    all_files: Option<SearchMatcher>,
+    last_used: SearchScope,
+}
+
+impl Default for SearchHighlights {
+    fn default() -> Self {
+        Self {
+            file: None,
+            all_files: None,
+            last_used: SearchScope::File,
+        }
+    }
+}
+
+impl SearchHighlights {
+    fn shown(&self) -> Option<&SearchMatcher> {
+        let (file, all_files) = (self.file.as_ref(), self.all_files.as_ref());
+        match self.last_used {
+            SearchScope::File => file.or(all_files),
+            SearchScope::AllFiles => all_files.or(file),
+        }
+    }
+}
+
 #[must_use]
 pub fn search_ranges(matcher: Option<&SearchMatcher>, text: &str) -> Vec<Range<usize>> {
     matcher.map_or_else(Vec::new, |matcher| match_ranges(matcher, text))
@@ -202,9 +239,10 @@ pub struct LogOutputView {
     follow_tail: bool,
     paused_at: Option<usize>,
     first_index_done: bool,
+    pending_jump: Option<PendingJump>,
     stopped_by_scroll: bool,
     scrollbar_moved: Rc<Cell<bool>>,
-    search_matcher: Option<SearchMatcher>,
+    highlights: SearchHighlights,
     copy_task: Option<Task<()>>,
 }
 
@@ -238,7 +276,16 @@ impl LogOutputView {
                 .map(|paused_at| paused_baseline(paused_at, len, first_index_done));
             let just_indexed = !first_index_done && !buf.read(cx).is_indexing();
             this.first_index_done |= !buf.read(cx).is_indexing();
-            let target = follow_target(this.follow_tail || just_indexed, len);
+            let pending_jump = this.pending_jump.take_if(|_| just_indexed);
+            let target = follow_target(
+                this.follow_tail || (just_indexed && pending_jump.is_none()),
+                len,
+            );
+            match pending_jump {
+                Some(PendingJump::Top) => this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top),
+                Some(PendingJump::Line(line)) => this.show_line(line, cx),
+                None => {}
+            }
             if let Some(target) = target {
                 trace!(line = target, "Auto-scrolling to bottom on buffer update");
                 this.scroll_handle
@@ -259,16 +306,12 @@ impl LogOutputView {
             follow_tail,
             paused_at: (!follow_tail).then_some(count),
             first_index_done,
+            pending_jump: None,
             stopped_by_scroll: false,
             scrollbar_moved: Rc::default(),
-            search_matcher: None,
+            highlights: SearchHighlights::default(),
             copy_task: None,
         }
-    }
-
-    #[must_use]
-    pub const fn buffer(&self) -> &Entity<FileBufferModel> {
-        &self.buffer
     }
 
     #[must_use]
@@ -277,8 +320,29 @@ impl LogOutputView {
     }
 
     pub fn set_search_matcher(&mut self, matcher: Option<SearchMatcher>, cx: &mut Context<Self>) {
-        self.search_matcher = matcher;
+        self.highlights.file = matcher;
         cx.notify();
+    }
+
+    pub fn set_all_files_matcher(&mut self, matcher: Option<SearchMatcher>, cx: &mut Context<Self>) {
+        self.highlights.all_files = matcher;
+        cx.notify();
+    }
+
+    pub fn highlight_search(&mut self, scope: SearchScope, cx: &mut Context<Self>) {
+        if self.highlights.last_used != scope {
+            debug!(?scope, "Highlighting another search's matches");
+            self.highlights.last_used = scope;
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn highlighted<'a>(&self, text: &'a str) -> Vec<&'a str> {
+        search_ranges(self.highlights.shown(), text)
+            .into_iter()
+            .filter_map(|range| text.get(range))
+            .collect()
     }
 
     pub fn set_follow_tail(&mut self, follow: bool, cx: &mut Context<Self>) {
@@ -287,6 +351,7 @@ impl LogOutputView {
             "Following the end of the file changed"
         );
         self.stopped_by_scroll = false;
+        self.pending_jump = None;
         if follow == self.follow_tail {
             if follow {
                 self.scroll_to_end(cx);
@@ -315,6 +380,8 @@ impl LogOutputView {
             )
         };
         let at_end = shows_end(scrolled, max_scroll, row_height / 2.0);
+        // The user has chosen what to look at since the jump.
+        self.pending_jump = None;
         match follow_after_user_scroll(self.follow_tail, self.stopped_by_scroll, at_end) {
             FollowChange::Keep => false,
             FollowChange::Stop => {
@@ -352,6 +419,7 @@ impl LogOutputView {
 
     pub fn jump_to_top(&mut self, cx: &mut Context<Self>) {
         self.set_follow_tail(follows_after_jump(Jump::Top), cx);
+        self.pending_jump = (!self.first_index_done).then_some(PendingJump::Top);
         self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
@@ -359,6 +427,28 @@ impl LogOutputView {
     pub fn jump_to_line(&mut self, line_index: usize, cx: &mut Context<Self>) {
         debug!(line_index, "Jumping to a line");
         self.set_follow_tail(follows_after_jump(Jump::Line), cx);
+        if self.first_index_done {
+            self.show_line(line_index, cx);
+        } else {
+            // The line may not be known yet, and the end of indexing scrolls
+            // to the end of the file.
+            trace!(
+                line_index,
+                "Still reading the file; jumping once it is read"
+            );
+            self.pending_jump = Some(PendingJump::Line(line_index));
+        }
+        cx.notify();
+    }
+
+    /// Selects, flashes and centers a line, or the last one if the file has
+    /// fewer lines.
+    fn show_line(&mut self, line_index: usize, cx: &App) {
+        let Some(last) = self.buffer.read(cx).len().checked_sub(1) else {
+            debug!(line_index, "The file has no lines to jump to");
+            return;
+        };
+        let line_index = line_index.min(last);
         self.selection.select_only(line_index);
         self.flash_row = Some(RowFlash {
             row: line_index,
@@ -366,7 +456,6 @@ impl LogOutputView {
         });
         self.scroll_handle
             .scroll_to_item(line_index, ScrollStrategy::Center);
-        cx.notify();
     }
 
     pub fn copy_selection(&mut self, window: &Window, cx: &Context<Self>) {
@@ -717,7 +806,7 @@ impl LogOutputView {
                         let shown = raw.as_ref().map(|raw| shown_text(&raw.text, raw.truncated));
                         let row = row_cx.prepare(shown.as_deref().unwrap_or_default());
                         widest = widest.max(row_cx.text_width(&row.line));
-                        let search = search_ranges(view.search_matcher.as_ref(), &row.line.text);
+                        let search = search_ranges(view.highlights.shown(), &row.line.text);
                         let spec = RowSpec {
                             id: ("log-row", ix).into(),
                             line_number: ix + 1,
@@ -834,6 +923,68 @@ impl Render for LogOutputView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::TestAppContext;
+
+    fn open_unread(cx: &mut TestAppContext, lines: usize) -> (tempfile::TempDir, Entity<LogOutputView>) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "line\n".repeat(lines)).expect("write the log");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(tmp.path()));
+        });
+        let buffer = cx.new(|cx| FileBufferModel::open(path, cx));
+        let view = cx.new(|cx| LogOutputView::new(buffer, cx));
+        (tmp, view)
+    }
+
+    fn scroll_target(view: &LogOutputView) -> Option<usize> {
+        let state = view.scroll_handle.0.borrow();
+        state
+            .deferred_scroll_to_item
+            .as_ref()
+            .map(|scroll| scroll.item_index)
+    }
+
+    fn check_early_jump(cx: &mut TestAppContext, line: usize, shown: usize) {
+        let (_tmp, view) = open_unread(cx, 300);
+        view.update(cx, |view, cx| {
+            assert!(!view.first_index_done, "not read yet");
+            view.jump_to_line(line, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.first_index_done);
+            assert_eq!(view.selection.cursor, Some(shown));
+            assert_eq!(scroll_target(view), Some(shown));
+            assert_eq!(view.pending_jump, None);
+            assert!(!view.is_following());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_jump_while_the_file_loads_is_made_once_it_is_read(cx: &mut TestAppContext) {
+        check_early_jump(cx, 120, 120);
+    }
+
+    #[gpui_kit::test]
+    fn a_jump_past_the_end_shows_the_last_line(cx: &mut TestAppContext) {
+        check_early_jump(cx, 900, 299);
+    }
+
+    #[gpui_kit::test]
+    fn the_last_choice_made_while_the_file_loads_wins(cx: &mut TestAppContext) {
+        let (_tmp, view) = open_unread(cx, 300);
+        view.update(cx, |view, cx| {
+            view.jump_to_line(120, cx);
+            view.jump_to_bottom(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.selection.cursor, None);
+            assert_eq!(scroll_target(view), Some(299));
+        });
+    }
 
     #[test]
     fn the_navigation_flash_fades_out() {

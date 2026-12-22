@@ -93,8 +93,8 @@ pub fn build_matcher(options: &MatchOptions, pattern: &str) -> Result<RegexMatch
 fn matcher_builder(options: &MatchOptions) -> RegexMatcherBuilder {
     let mut builder = RegexMatcherBuilder::new();
     builder
-        .fixed_strings(!options.is_regex)
-        .case_insensitive(!options.case_sensitive);
+        .fixed_strings(options.is_regex.is_off())
+        .case_insensitive(options.case_sensitive.is_off());
     builder
 }
 
@@ -382,8 +382,8 @@ mod tests {
         case_sensitive: bool,
     ) -> Result<Vec<SearchMatch>, SearchError> {
         let options = MatchOptions {
-            is_regex,
-            case_sensitive,
+            is_regex: is_regex.into(),
+            case_sensitive: case_sensitive.into(),
         };
         search_file_from(
             path,

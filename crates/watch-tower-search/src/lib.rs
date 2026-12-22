@@ -23,8 +23,10 @@
 //! searches only the new lines.
 
 pub mod searcher;
+pub mod shared_limit;
 
 pub use grep::{matcher::Matcher, regex::RegexMatcher};
 pub use searcher::{
     MAX_SEARCH_RESULTS, SearchError, SearchMatch, SearchProgress, SearchStart, build_matcher, search_file_from,
 };
+pub use shared_limit::matches_per_file;

@@ -213,7 +213,7 @@ mod tests {
         use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
         use gpui_kit::{Entity, Modifiers, Role, TestAppContext, VisualTestContext};
         use std::path::Path;
-        use watch_tower_config::MatchOptions;
+        use watch_tower_config::{MatchOptions, Toggle};
 
         fn open_panel<'a>(
             cx: &'a mut TestAppContext,
@@ -303,8 +303,8 @@ mod tests {
             cx.update(|window, cx| window.click("toggle-regex", cx));
             cx.run_until_parked();
             let regex = mode_text(&MatchOptions {
-                is_regex: true,
-                case_sensitive: false,
+                is_regex: Toggle::On,
+                case_sensitive: Toggle::Off,
             });
             assert_eq!(
                 items(&panel, cx).right[0],

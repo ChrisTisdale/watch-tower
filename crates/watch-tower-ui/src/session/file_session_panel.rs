@@ -22,9 +22,10 @@ use crate::commands::actions::{
 };
 use crate::controls::{display_file_name, display_path, short_path, toggle_button, toolbar_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
-use crate::search::pane::{SavedSearch, SearchPane};
+use crate::search::bar::SearchScope;
+use crate::search::pane::{AllFilesToggled, SavedSearch, SearchPane};
 use crate::session::file_buffer::FileBufferModel;
-use crate::session::log_output_view::LogOutputView;
+use crate::session::log_output_view::{LogOutputView, SearchMatcher};
 use crate::session_state::SessionStore;
 use crate::state::AppState;
 use crate::style::{
@@ -45,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tracing::{debug, trace};
-use watch_tower_config::MatchOptions;
+use watch_tower_config::{MatchOptions, Toggle};
 use watch_tower_localization::translate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +75,7 @@ const PANEL_NAME: &str = "FileSessionPanel";
 #[serde(default)]
 pub struct SavedTab {
     pub search_visible: bool,
+    pub search_set_aside: bool,
     pub follow_tail: bool,
     pub search: SavedSearch,
 }
@@ -110,6 +112,9 @@ pub struct FileSessionPanel {
     search_pane: Entity<SearchPane>,
     search_pane_height: Pixels,
     search_visible: bool,
+    /// The search across files hid the search pane, which comes back with the
+    /// end of that search.
+    search_set_aside: bool,
     seen_lines: Option<usize>,
 }
 
@@ -136,6 +141,10 @@ impl FileSessionPanel {
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let log_view = cx.new(|cx| LogOutputView::new(buffer.clone(), cx));
         let search_pane = cx.new(|cx| SearchPane::new(&buffer, log_view.downgrade(), window, cx));
+        cx.subscribe(&search_pane, |_, _, event: &AllFilesToggled, cx| {
+            cx.emit(*event);
+        })
+        .detach();
         cx.observe(&log_view, |_, _, cx| cx.notify()).detach();
         cx.observe(&buffer, |_, _, cx| cx.notify()).detach();
         // Showing a tab focuses the panel, but the keys that move through the
@@ -155,6 +164,7 @@ impl FileSessionPanel {
             search_pane,
             search_pane_height,
             search_visible: true,
+            search_set_aside: false,
             seen_lines: None,
         }
     }
@@ -162,6 +172,20 @@ impl FileSessionPanel {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    #[must_use]
+    pub const fn buffer(&self) -> &Entity<FileBufferModel> {
+        &self.buffer
+    }
+
+    pub fn jump_to_line(&self, line_index: usize, cx: &mut Context<Self>) {
+        self.log_view
+            .update(cx, |view, cx| view.jump_to_line(line_index, cx));
+    }
+
+    pub fn jump_to_top(&self, cx: &mut Context<Self>) {
+        self.log_view.update(cx, LogOutputView::jump_to_top);
     }
 
     #[must_use]
@@ -197,11 +221,45 @@ impl FileSessionPanel {
         pane.has_query(cx).then(|| pane.options())
     }
 
+    #[must_use]
+    pub fn search_query(&self, cx: &App) -> Option<(SharedString, MatchOptions)> {
+        let pane = self.search_pane.read(cx);
+        pane.has_query(cx)
+            .then(|| (pane.query(cx), pane.options().clone()))
+    }
+
+    pub fn set_all_files_matcher(&self, matcher: Option<SearchMatcher>, cx: &mut Context<Self>) {
+        self.log_view
+            .update(cx, |view, cx| view.set_all_files_matcher(matcher, cx));
+    }
+
+    pub fn highlight_all_files_search(&self, cx: &mut Context<Self>) {
+        self.log_view.update(cx, |view, cx| {
+            view.highlight_search(SearchScope::AllFiles, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn log_view(&self) -> &Entity<LogOutputView> {
+        &self.log_view
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn shows_search(&self) -> bool {
+        self.search_visible
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn search_pane(&self) -> &Entity<SearchPane> {
+        &self.search_pane
+    }
+
     /// What the tab saves besides its file.
     #[must_use]
     pub fn saved(&self, cx: &App) -> SavedTab {
         SavedTab {
             search_visible: self.search_visible,
+            search_set_aside: self.search_set_aside,
             follow_tail: self.log_view.read(cx).is_following(),
             search: self.search_pane.read(cx).saved(cx),
         }
@@ -210,6 +268,7 @@ impl FileSessionPanel {
     /// Shows the tab as it was saved, and runs its search again.
     pub fn restore(&mut self, saved: SavedTab, window: &mut Window, cx: &mut Context<Self>) {
         self.search_visible = saved.search_visible;
+        self.search_set_aside = saved.search_set_aside;
         self.log_view
             .update(cx, |view, cx| view.set_follow_tail(saved.follow_tail, cx));
         self.search_pane
@@ -219,14 +278,56 @@ impl FileSessionPanel {
 
     fn toggle_search(&mut self, cx: &mut Context<Self>) {
         self.search_visible = !self.search_visible;
+        self.search_set_aside = false;
         debug!(path = %self.path.display(), visible = self.search_visible, "Toggled search pane");
         cx.notify();
+    }
+
+    /// Hides the search pane, which keeps its search, while all files are
+    /// searched.
+    pub fn set_search_aside(&mut self, cx: &mut Context<Self>) {
+        if self.search_visible {
+            debug!(path = %self.path.display(), "Setting the search pane aside");
+            self.search_visible = false;
+            self.search_set_aside = true;
+            cx.notify();
+        }
+    }
+
+    /// Tells the tab whether the search across files is open. Without it, a
+    /// search pane it had set aside is shown again.
+    pub fn set_all_files_toggle(&mut self, on: Toggle, cx: &mut Context<Self>) {
+        self.search_pane
+            .update(cx, |pane, cx| pane.set_all_files_toggle(on, cx));
+        if on.is_off() && self.search_set_aside {
+            self.search_set_aside = false;
+            self.search_visible = true;
+            cx.notify();
+        }
+    }
+
+    /// Goes back from the search across files to this file's own, which takes
+    /// over the other's query if it has none.
+    pub fn return_to_search(
+        &mut self,
+        query: String,
+        options: MatchOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_search(cx, |pane, cx| {
+            if !query.is_empty() && !pane.has_query(cx) {
+                pane.search_for(query, options, window, cx);
+            }
+            pane.focus_input(window, cx);
+        });
     }
 
     /// Shows the search pane first if it is hidden.
     fn update_search(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut SearchPane, &mut Context<SearchPane>)) {
         if !self.search_visible {
             self.search_visible = true;
+            self.search_set_aside = false;
             cx.notify();
         }
         self.search_pane.update(cx, f);
@@ -237,7 +338,7 @@ impl FileSessionPanel {
         self.log_view.read(cx).is_following()
     }
 
-    fn toggle_follow(&self, cx: &mut Context<Self>) {
+    pub fn toggle_follow(&self, cx: &mut Context<Self>) {
         self.log_view.update(cx, |view, cx| {
             view.set_follow_tail(!view.is_following(), cx);
         });
@@ -255,7 +356,7 @@ impl FileSessionPanel {
         });
     }
 
-    fn jump_to_bottom(&self, cx: &mut Context<Self>) {
+    pub fn jump_to_bottom(&self, cx: &mut Context<Self>) {
         self.log_view.update(cx, LogOutputView::jump_to_bottom);
     }
 
@@ -376,6 +477,8 @@ impl EventEmitter<PanelEvent> for FileSessionPanel {}
 
 impl EventEmitter<SearchPaneResized> for FileSessionPanel {}
 
+impl EventEmitter<AllFilesToggled> for FileSessionPanel {}
+
 impl Focusable for FileSessionPanel {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -478,7 +581,7 @@ impl Render for FileSessionPanel {
                 this.jump_to_bottom(cx);
             }))
             .on_action(cx.listener(|this, _: &JumpToTop, _, cx| {
-                this.log_view.update(cx, LogOutputView::jump_to_top);
+                this.jump_to_top(cx);
             }))
             .child(self.render_toolbar(window, cx))
             .when(indexing, |panel| panel.child(Self::render_progress(cx)))

@@ -208,12 +208,14 @@ mod tests {
                 ("cmd-m".to_owned(), "MinimizeWindow", None),
                 ("cmd-alt-r".to_owned(), "ToggleRegex", None),
                 ("cmd-alt-c".to_owned(), "ToggleCaseSensitive", None),
+                ("cmd-alt-a".to_owned(), "SearchAllFiles", None),
             ]);
         } else {
             list.extend([
                 ("f11".to_owned(), "ToggleFullScreen", None),
                 ("alt-r".to_owned(), "ToggleRegex", None),
                 ("alt-c".to_owned(), "ToggleCaseSensitive", None),
+                ("alt-a".to_owned(), "SearchAllFiles", None),
             ]);
         }
         if os == ShortcutOs::Mac {

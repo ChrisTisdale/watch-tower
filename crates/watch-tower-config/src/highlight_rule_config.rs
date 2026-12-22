@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::Toggle;
 use serde::{Deserialize, Serialize};
 use watch_tower_localization::{english_text, translate};
 
@@ -28,16 +29,20 @@ const fn default_true() -> bool {
 pub struct MatchOptions {
     /// The pattern is a regular expression rather than plain text.
     #[serde(default)]
-    pub is_regex: bool,
+    pub is_regex: Toggle,
     /// Letter case must match.
     #[serde(default)]
-    pub case_sensitive: bool,
+    pub case_sensitive: Toggle,
 }
 
 impl std::fmt::Display for MatchOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let kind = if self.is_regex { "regex" } else { "plain text" };
-        let case = if self.case_sensitive {
+        let kind = if self.is_regex.is_on() {
+            "regex"
+        } else {
+            "plain text"
+        };
+        let case = if self.case_sensitive.is_on() {
             "case-sensitive"
         } else {
             "ignoring case"
@@ -138,8 +143,8 @@ pub fn default_highlight_rules() -> Vec<HighlightRuleConfig> {
             name_key: Some("default-errors".to_string()),
             pattern: r"\b(ERROR|FATAL|PANIC)\b".to_string(),
             match_options: MatchOptions {
-                is_regex: true,
-                case_sensitive: false,
+                is_regex: Toggle::On,
+                case_sensitive: Toggle::Off,
             },
             enabled: false,
             foreground: Some("theme:danger".to_string()),
@@ -153,8 +158,8 @@ pub fn default_highlight_rules() -> Vec<HighlightRuleConfig> {
             name_key: Some("default-warnings".to_string()),
             pattern: r"\b(WARN|WARNING)\b".to_string(),
             match_options: MatchOptions {
-                is_regex: true,
-                case_sensitive: false,
+                is_regex: Toggle::On,
+                case_sensitive: Toggle::Off,
             },
             enabled: false,
             foreground: Some("theme:warning".to_string()),
@@ -245,8 +250,8 @@ mod tests {
     #[test]
     fn match_options_display_for_the_log() {
         let options = MatchOptions {
-            is_regex: true,
-            case_sensitive: false,
+            is_regex: Toggle::On,
+            case_sensitive: Toggle::Off,
         };
         assert_eq!(options.to_string(), "regex, ignoring case");
     }

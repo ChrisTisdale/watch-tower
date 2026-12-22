@@ -18,121 +18,34 @@
 
 use crate::commands::actions::{DismissSearch, NextMatch, PreviousMatch};
 use crate::commands::registry::SEARCH_PANE_CONTEXT;
-use crate::controls::{display_file_name, toggle_button, toolbar_button};
+use crate::controls::{display_file_name, toggle_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
-use crate::search::results::SearchResultsView;
+use crate::search::bar::{self, NewMatches, QueryField, SearchScope};
+use crate::search::file_search::{FileChangeAction, RunningSearch, SearchCursor, SearchResume, file_change_action};
+use crate::search::results::{OpenResult, ResultFile, SearchResultsView};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::{LogOutputView, SearchMatcher};
 use crate::state::AppState;
-use crate::style::{
-    MATCH_COUNT_WIDTH, NARROW_MATCH_COUNT_WIDTH, NARROW_WINDOW_WIDTH, SEARCH_STATUS_HEIGHT, TOOLBAR_HEIGHT,
-};
+use crate::style::TOOLBAR_HEIGHT;
 use crate::theme::desktop::bar_background;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::live_region::LiveRegion;
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, WeakEntity, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window, div,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tracing::{debug, trace, warn};
-use watch_tower_config::MatchOptions;
+use watch_tower_config::{MatchOptions, Toggle, error_field};
 use watch_tower_localization::{isolate, translate};
 use watch_tower_search::{MAX_SEARCH_RESULTS, SearchError, SearchProgress, SearchStart, search_file_from};
 
-const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
-/// How long the "+N new" tag stays after live search finds matches out of view.
-const NEW_MATCHES_VISIBLE: Duration = Duration::from_secs(3);
-const NEW_MATCHES_FADE_IN: Duration = Duration::from_millis(250);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SearchCursor {
-    content_generation: u64,
-    end_byte: u64,
-    end_line: usize,
-    match_count: usize,
-    limit_reached: bool,
-    file_len: Option<u64>,
-}
-
-/// Where a search that extends the last one starts.
-#[derive(Debug)]
-struct SearchResume {
-    start: SearchStart,
-    match_count: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FileChangeAction {
-    Nothing,
-    MarkOutOfDate,
-    Defer,
-    /// Search the lines added after the current cursor.
-    Extend,
-    Rerun,
-}
-
-/// Live search is the pane's own toggle; following the tail in the log plays
-/// no part here.
-fn file_change_action(
-    live: bool,
-    has_query: bool,
-    running: bool,
-    cursor: Option<&SearchCursor>,
-    content_generation: u64,
-    file_len: Option<u64>,
-) -> FileChangeAction {
-    if !has_query {
-        return FileChangeAction::Nothing;
-    }
-    if !live {
-        // The search may have read lines the file's reported length didn't
-        // count yet, so reaching the length it searched to is no change.
-        let changed = cursor.is_some_and(|c| {
-            c.content_generation != content_generation || (c.file_len != file_len && Some(c.end_byte) != file_len)
-        });
-        // A running search is checked against the file when it ends.
-        return if changed && !running {
-            FileChangeAction::MarkOutOfDate
-        } else {
-            FileChangeAction::Nothing
-        };
-    }
-    if running {
-        return FileChangeAction::Defer;
-    }
-    match cursor {
-        Some(cursor) if cursor.content_generation == content_generation => {
-            if cursor.limit_reached {
-                FileChangeAction::Nothing
-            } else {
-                FileChangeAction::Extend
-            }
-        }
-        Some(_) => FileChangeAction::Rerun,
-        None => FileChangeAction::Nothing,
-    }
-}
-
-#[derive(Debug)]
-struct RunningSearch {
-    cancel: Arc<AtomicBool>,
-    _task: Task<()>,
-}
-
-impl Drop for RunningSearch {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
-    }
-}
+pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum QueryError {
@@ -145,12 +58,12 @@ enum QueryError {
 
 #[must_use]
 pub fn mode_text(options: &MatchOptions) -> String {
-    let kind = if options.is_regex {
+    let kind = if options.is_regex.is_on() {
         translate!("search-scope-regex")
     } else {
         translate!("search-scope-literal")
     };
-    let case = if options.case_sensitive {
+    let case = if options.case_sensitive.is_on() {
         translate!("search-scope-case")
     } else {
         translate!("search-scope-ignore-case")
@@ -158,7 +71,6 @@ pub fn mode_text(options: &MatchOptions) -> String {
     format!("{kind} · {case}")
 }
 
-#[must_use]
 /// A tab's search as it is saved with the window's tabs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -181,8 +93,22 @@ pub enum SavedResults {
     Tailing,
 }
 
-pub fn placeholder_for(use_regex: bool) -> String {
-    if use_regex {
+#[must_use]
+pub fn pattern_error_text(message: &str, column: Option<usize>) -> String {
+    column.map_or_else(
+        || message.to_owned(),
+        |column| {
+            translate!("search-pattern-error-at", {
+                "message" => message.to_owned(),
+                "position" => column + 1,
+            })
+        },
+    )
+}
+
+#[must_use]
+pub fn placeholder_for(use_regex: Toggle) -> String {
+    if use_regex.is_on() {
         translate!("search-placeholder-regex")
     } else {
         translate!("search-placeholder-literal")
@@ -222,7 +148,8 @@ impl CountLabel {
         }
     }
 
-    fn text(&self) -> Option<String> {
+    #[must_use]
+    pub fn text(&self) -> Option<String> {
         match *self {
             Self::None => None,
             Self::Searching => Some(translate!("search-searching")),
@@ -245,7 +172,8 @@ impl CountLabel {
         }
     }
 
-    const fn tone(&self) -> CountTone {
+    #[must_use]
+    pub const fn tone(&self) -> CountTone {
         match *self {
             Self::NoMatches => CountTone::Danger,
             Self::Matches {
@@ -258,7 +186,7 @@ impl CountLabel {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CountTone {
+pub enum CountTone {
     Muted,
     Warning,
     Danger,
@@ -316,6 +244,9 @@ impl StatusLine {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllFilesToggled;
+
 #[derive(Debug)]
 pub struct SearchPane {
     file_path: PathBuf,
@@ -334,12 +265,8 @@ pub struct SearchPane {
     cursor: Option<SearchCursor>,
     refresh_pending: bool,
     freshness: Freshness,
-    /// Matches live search appended out of view recently, shown as "+N new"
-    /// for a moment.
-    new_matches: usize,
-    /// Restarts the tag's fade-in each time more matches arrive.
-    new_matches_batch: usize,
-    hide_new_matches: Option<Task<()>>,
+    new_matches: NewMatches,
+    all_files: Toggle,
 }
 
 impl SearchPane {
@@ -354,7 +281,13 @@ impl SearchPane {
         let defaults = AppState::search(cx).clone();
 
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for(defaults.regex)));
-        let results_view = cx.new(|cx| SearchResultsView::new(log_view.clone(), cx));
+        let file = ResultFile {
+            id: buffer.entity_id(),
+            path: file_path.clone(),
+            label: file_name.clone(),
+            buffer: buffer.downgrade(),
+        };
+        let results_view = cx.new(|cx| SearchResultsView::new(file, cx));
 
         debug!(path = %file_path.display(), %defaults, "Creating the search pane");
 
@@ -365,6 +298,7 @@ impl SearchPane {
                 // still reports a change, which must not reset the results.
                 InputEvent::Change if this.query_input.read(cx).value() != this.launched_query => {
                     this.unconfirmed = true;
+                    this.highlight(cx);
                     this.start_search(Some(SEARCH_DEBOUNCE), cx);
                 }
                 InputEvent::PressEnter { shift: true, .. } => this.step(false, cx),
@@ -376,6 +310,21 @@ impl SearchPane {
         cx.observe(buffer, |this, _, cx| this.on_file_changed(cx))
             .detach();
         cx.observe(&results_view, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&results_view, |this, _, result: &OpenResult, cx| {
+            let line_index = result.line_index;
+            this.highlight(cx);
+            if let Err(err) = this
+                .log_view
+                .update(cx, |view, cx| view.jump_to_line(line_index, cx))
+            {
+                debug!(
+                    line_number = line_index + 1,
+                    error = error_field(&*err),
+                    "Log view is no longer available"
+                );
+            }
+        })
+        .detach();
 
         Self {
             file_path,
@@ -385,7 +334,7 @@ impl SearchPane {
             query_input,
             options: MatchOptions {
                 is_regex: defaults.regex,
-                case_sensitive: false,
+                case_sensitive: Toggle::Off,
             },
             error: None,
             launched_query: String::new(),
@@ -396,14 +345,13 @@ impl SearchPane {
             running: None,
             cursor: None,
             refresh_pending: false,
-            freshness: if defaults.live {
+            freshness: if defaults.live.is_on() {
                 Freshness::Live
             } else {
                 Freshness::Paused
             },
-            new_matches: 0,
-            new_matches_batch: 0,
-            hide_new_matches: None,
+            new_matches: NewMatches::default(),
+            all_files: Toggle::Off,
         }
     }
 
@@ -447,11 +395,27 @@ impl SearchPane {
             input.set_placeholder(placeholder_for(use_regex), window, cx);
             input.set_value(query, window, cx);
         });
-        let tailing = results == SavedResults::Tailing;
+        let tailing = Toggle::from(results == SavedResults::Tailing);
         self.results_view
             .update(cx, |view, cx| view.set_following(tailing, cx));
         self.start_search(None, cx);
         cx.notify();
+    }
+
+    pub fn search_for(&mut self, query: String, options: MatchOptions, window: &mut Window, cx: &mut Context<Self>) {
+        let search = SavedSearch {
+            query,
+            options,
+            ..self.saved(cx)
+        };
+        self.restore(search, window, cx);
+    }
+
+    pub fn set_all_files_toggle(&mut self, on: Toggle, cx: &mut Context<Self>) {
+        if self.all_files != on {
+            self.all_files = on;
+            cx.notify();
+        }
     }
 
     pub fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -464,12 +428,12 @@ impl SearchPane {
     }
 
     /// Turning live search on searches whatever arrived in the meantime.
-    pub fn set_live(&mut self, live: bool, cx: &mut Context<Self>) {
-        if self.is_live() == live {
+    pub fn set_live(&mut self, live: Toggle, cx: &mut Context<Self>) {
+        if self.is_live() == live.is_on() {
             return;
         }
-        debug!(path = %self.file_path.display(), live, "Toggled live search");
-        if live {
+        debug!(path = %self.file_path.display(), %live, "Toggled live search");
+        if live.is_on() {
             self.freshness = Freshness::Live;
             self.on_file_changed(cx);
         } else {
@@ -483,6 +447,11 @@ impl SearchPane {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.start_search(None, cx);
         self.focus_input(window, cx);
+    }
+
+    #[must_use]
+    pub fn query(&self, cx: &App) -> SharedString {
+        self.query_input.read(cx).value()
     }
 
     #[must_use]
@@ -519,7 +488,8 @@ impl SearchPane {
         }
     }
 
-    fn set_regex(&mut self, use_regex: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_regex(&mut self, use_regex: Toggle, window: &mut Window, cx: &mut Context<Self>) {
+        self.highlight(cx);
         self.options.is_regex = use_regex;
         self.query_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder_for(use_regex), window, cx);
@@ -538,7 +508,7 @@ impl SearchPane {
     }
 
     pub fn toggle_live(&mut self, cx: &mut Context<Self>) {
-        self.set_live(!self.is_live(), cx);
+        self.set_live(Toggle::from(!self.is_live()), cx);
     }
 
     #[must_use]
@@ -548,13 +518,13 @@ impl SearchPane {
 
     /// Tailing turns live search on; stopping leaves it on.
     pub fn toggle_tail_results(&mut self, cx: &mut Context<Self>) {
-        let tail = !self.is_tailing_results(cx);
-        debug!(path = %self.file_path.display(), tail, "Toggled tailing search results");
+        let tail = Toggle::from(!self.is_tailing_results(cx));
+        debug!(path = %self.file_path.display(), %tail, "Toggled tailing search results");
         self.results_view
             .update(cx, |view, cx| view.set_following(tail, cx));
-        if tail {
-            self.clear_new_matches();
-            self.set_live(true, cx);
+        if tail.is_on() {
+            self.new_matches.clear();
+            self.set_live(Toggle::On, cx);
         }
         cx.notify();
     }
@@ -565,6 +535,7 @@ impl SearchPane {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
+        self.highlight(cx);
         // Typing already searched, so the first Enter only confirms the
         // query; stepping to a match would stop the tail.
         let confirms = std::mem::take(&mut self.unconfirmed) && self.is_tailing_results(cx);
@@ -579,7 +550,8 @@ impl SearchPane {
         }
     }
 
-    fn set_case_sensitive(&mut self, case_sensitive: bool, cx: &mut Context<Self>) {
+    fn set_case_sensitive(&mut self, case_sensitive: Toggle, cx: &mut Context<Self>) {
+        self.highlight(cx);
         self.options.case_sensitive = case_sensitive;
         self.start_search(None, cx);
     }
@@ -598,7 +570,7 @@ impl SearchPane {
 
     fn on_file_changed(&mut self, cx: &mut Context<Self>) {
         let action = file_change_action(
-            self.is_live(),
+            self.is_live().into(),
             self.has_query(cx),
             self.running.is_some(),
             self.cursor.as_ref(),
@@ -630,12 +602,20 @@ impl SearchPane {
 
     fn start_search(&mut self, delay: Option<Duration>, cx: &mut Context<Self>) {
         self.cursor = None;
-        self.clear_new_matches();
+        self.new_matches.clear();
         self.refresh_pending = false;
         if self.freshness == Freshness::OutOfDate {
             self.freshness = Freshness::Paused;
         }
         self.launch(None, delay, cx);
+    }
+
+    /// Has the log highlight this search, not the one across files, as it is
+    /// being used.
+    fn highlight(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.log_view.upgrade() {
+            view.update(cx, |view, cx| view.highlight_search(SearchScope::File, cx));
+        }
     }
 
     fn share_matcher(&self, matcher: Option<&SearchMatcher>, cx: &mut Context<Self>) {
@@ -658,7 +638,7 @@ impl SearchPane {
             self.error = None;
             self.searched_query = None;
             self.results_view
-                .update(cx, |view, cx| view.set_matches(Vec::new(), None, cx));
+                .update(cx, |view, cx| view.set_matches([], None, cx));
             self.share_matcher(None, cx);
             cx.notify();
             return;
@@ -726,10 +706,7 @@ impl SearchPane {
                 trace!("Search pane closed before its search finished");
             }
         });
-        self.running = Some(RunningSearch {
-            cancel,
-            _task: task,
-        });
+        self.running = Some(RunningSearch::new(cancel, task));
         cx.notify();
     }
 
@@ -772,16 +749,18 @@ impl SearchPane {
                     limit_reached: progress.limit_reached,
                     file_len,
                 });
+                let file = self.buffer.entity_id();
                 if appending {
                     if !progress.matches.is_empty() {
                         let added = progress.matches.len();
-                        let followed = self
-                            .results_view
-                            .update(cx, |view, cx| view.append_matches(progress.matches, cx));
+                        let followed = self.results_view.update(cx, |view, cx| {
+                            view.append_matches(file, progress.matches, cx)
+                        });
                         if followed {
-                            self.clear_new_matches();
+                            self.new_matches.clear();
                         } else {
-                            self.note_new_matches(added, cx);
+                            self.new_matches
+                                .note(added, |pane: &mut Self| &mut pane.new_matches, cx);
                         }
                     }
                 } else {
@@ -789,7 +768,7 @@ impl SearchPane {
                         .ok()
                         .map(Arc::new);
                     self.results_view.update(cx, |view, cx| {
-                        view.set_matches(progress.matches, matcher.clone(), cx);
+                        view.set_matches([(file, progress.matches)], matcher.clone(), cx);
                     });
                     self.share_matcher(matcher.as_ref(), cx);
                 }
@@ -810,148 +789,38 @@ impl SearchPane {
         }
     }
 
-    /// Shows "+N new" beside the count, adding to it while more arrive, and
-    /// hides it once no more have arrived for a moment.
-    fn note_new_matches(&mut self, added: usize, cx: &Context<Self>) {
-        self.new_matches += added;
-        self.new_matches_batch += 1;
-        // Replacing the task cancels the previous timer.
-        self.hide_new_matches
-            .replace(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(NEW_MATCHES_VISIBLE).await;
-                this.update(cx, |pane, cx| {
-                    pane.new_matches = 0;
-                    cx.notify();
-                })
-                .ok();
-            }));
-    }
-
-    fn clear_new_matches(&mut self) {
-        self.new_matches = 0;
-        self.hide_new_matches.take();
-    }
-
-    fn render_new_matches(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        if self.new_matches == 0 {
-            return None;
-        }
-        let theme = cx.theme();
-        Some(
-            div()
-                .flex_shrink_0()
-                .px_1p5()
-                .rounded_full()
-                .bg(theme.primary)
-                .text_color(ensure_contrast(
-                    theme.primary_foreground,
-                    theme.primary,
-                    MIN_TEXT_CONTRAST,
-                ))
-                .text_xs()
-                .whitespace_nowrap()
-                .child(translate!("search-match-new", { "count" => self.new_matches }))
-                .with_animation(
-                    ("search-new-matches", self.new_matches_batch),
-                    Animation::new(NEW_MATCHES_FADE_IN),
-                    Styled::opacity,
-                ),
-        )
-    }
-
     fn error_text(&self) -> Option<String> {
         self.error.as_ref().map(|error| match error {
-            QueryError::Pattern {
-                message,
-                column: Some(column),
-            } => translate!("search-pattern-error-at", {
-                "message" => message.clone(),
-                "position" => column + 1,
-            }),
-            QueryError::Pattern {
-                message,
-                column: None,
-            } => message.clone(),
+            QueryError::Pattern { message, column } => pattern_error_text(message, *column),
             QueryError::Failed => translate!("search-error"),
         })
     }
 
     fn render_query_field(&self, window: &Window, cx: &Context<Self>) -> Input {
-        let theme = cx.theme();
-        let muted = ensure_contrast(theme.muted_foreground, theme.background, MIN_TEXT_CONTRAST);
         let results = self.results_view.read(cx);
-        let has_query = self.has_query(cx);
-        let label = CountLabel::new(
-            !has_query || self.error.is_some(),
-            self.running.is_some(),
-            results.len(),
-            results.current(),
-            self.cursor.as_ref().is_some_and(|c| c.limit_reached),
-        );
-        let label_text = label.text().unwrap_or_default();
-        let label_color = match label.tone() {
-            CountTone::Muted => muted,
-            CountTone::Warning => ensure_contrast(theme.warning, theme.background, MIN_TEXT_CONTRAST),
-            CountTone::Danger => ensure_contrast(theme.danger, theme.background, MIN_TEXT_CONTRAST),
-        };
-        let count_width = if window.viewport_size().width < NARROW_WINDOW_WIDTH {
-            NARROW_MATCH_COUNT_WIDTH
-        } else {
-            MATCH_COUNT_WIDTH
-        };
-
-        // The spinner, count and clear button have fixed widths and the
-        // spinner keeps its slot when idle, so nothing moves while typing.
-        Input::new(&self.query_input)
-            .small()
-            .prefix(Icon::new(IconName::Search).xsmall().text_color(muted))
-            .suffix(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_1()
-                    .items_center()
-                    .child(
-                        div()
-                            .size(px(12.0))
-                            .flex_shrink_0()
-                            .when(
-                                label != CountLabel::Searching && self.running.is_none(),
-                                Styled::invisible,
-                            )
-                            .child(Spinner::new().xsmall().color(muted)),
-                    )
-                    .children(self.render_new_matches(cx))
-                    .child(
-                        LiveRegion::new("search-match-count", label_text)
-                            .w(count_width)
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_right()
-                            .text_xs()
-                            .text_color(label_color),
-                    )
-                    .child(
-                        Button::new("search-clear")
-                            .icon(IconName::Close)
-                            .xsmall()
-                            .text()
-                            .tab_stop(false)
-                            .disabled(!has_query)
-                            .accessibility_label(translate!("search-clear"))
-                            .tooltip(translate!("search-clear"))
-                            .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
-                    ),
-            )
-            .when(self.error.is_some(), |input| {
-                input.border_color(theme.danger)
-            })
+        QueryField {
+            scope: SearchScope::File,
+            input: &self.query_input,
+            count: CountLabel::new(
+                !self.has_query(cx) || self.error.is_some(),
+                self.running.is_some(),
+                results.len(),
+                results.current(),
+                self.cursor.as_ref().is_some_and(|c| c.limit_reached),
+            ),
+            searching: self.running.is_some(),
+            has_error: self.error.is_some(),
+            new_matches: &self.new_matches,
+        }
+        .render(
+            cx.listener(|this, _, window, cx| this.clear(window, cx)),
+            window,
+            cx,
+        )
     }
 
     fn render_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        // `.*` in the mono font matches the weight of the `Aa` icon beside it.
-        let mono = cx.theme().mono_font_family.clone();
+        let scope = SearchScope::File;
         let can_step = !self.results_view.read(cx).is_empty() && self.error.is_none();
 
         h_flex()
@@ -970,42 +839,21 @@ impl SearchPane {
                     .child(self.render_query_field(window, cx)),
             )
             .child(
-                toggle_button(Button::new("toggle-regex"), self.options.is_regex, cx)
-                    .label(translate!("toggle-regex-label"))
-                    .font_family(mono)
-                    .text_size(px(12.0))
-                    .accessibility_label(translate!("search-regex-tooltip"))
-                    .tooltip(translate!("search-regex-tooltip"))
+                bar::regex_toggle(scope, self.options.is_regex, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_regex(window, cx))),
             )
             .child(
-                toggle_button(Button::new("toggle-case"), self.options.case_sensitive, cx)
-                    .icon(IconName::CaseSensitive)
-                    .accessibility_label(translate!("search-case-tooltip"))
-                    .tooltip(translate!("search-case-tooltip"))
+                bar::case_toggle(scope, self.options.case_sensitive, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_case_sensitive(cx))),
             )
             .child(
-                toolbar_button(Button::new("search-previous"))
-                    .icon(IconName::ChevronUp)
-                    .disabled(!can_step)
-                    .accessibility_label(translate!("search-previous-tooltip"))
-                    .tooltip_with_action(translate!("search-previous-tooltip"), &PreviousMatch, None)
-                    .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
+                bar::all_files_toggle(scope, self.all_files, window, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AllFilesToggled))),
             )
+            .child(bar::previous_button(scope, can_step).on_click(cx.listener(|this, _, _, cx| this.step(false, cx))))
+            .child(bar::next_button(scope, can_step).on_click(cx.listener(|this, _, _, cx| this.step(true, cx))))
             .child(
-                toolbar_button(Button::new("search-next"))
-                    .icon(IconName::ChevronDown)
-                    .disabled(!can_step)
-                    .accessibility_label(translate!("search-next-tooltip"))
-                    .tooltip_with_action(translate!("search-next-tooltip"), &NextMatch, None)
-                    .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
-            )
-            .child(
-                toggle_button(Button::new("toggle-live-search"), self.is_live(), cx)
-                    .icon(IconName::RefreshCw)
-                    .accessibility_label(translate!("search-live-label"))
-                    .tooltip(translate!("search-live-tooltip"))
+                bar::live_toggle(scope, self.is_live().into(), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))),
             )
             .child(
@@ -1041,43 +889,9 @@ impl SearchPane {
             StatusLine::Limit(count) => (translate!("search-limit-note", { "count" => count }), muted),
             StatusLine::Scope => (self.scope_text(), muted),
         };
-
-        h_flex()
-            .w_full()
-            .h(SEARCH_STATUS_HEIGHT)
-            .flex_shrink_0()
-            .px_2()
-            .gap_2()
-            .items_center()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.tab_bar)
-            .text_xs()
-            .child(
-                div()
-                    .id("search-status")
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(color)
-                    .tooltip({
-                        let text = text.clone();
-                        move |window, cx| Tooltip::new(text.clone()).build(window, cx)
-                    })
-                    .child(text),
-            )
-            .child(
-                Button::new("copy-all-results")
-                    .xsmall()
-                    .ghost()
-                    .icon(IconName::Copy)
-                    .label(translate!("search-copy-all"))
-                    .disabled(!has_matches)
-                    .tooltip(translate!("search-copy-all-tooltip"))
-                    .on_click(cx.listener(|this, _, window, cx| this.copy_all_results(window, cx))),
-            )
+        let copy_all = bar::copy_all_button(SearchScope::File, has_matches)
+            .on_click(cx.listener(|this, _, window, cx| this.copy_all_results(window, cx)));
+        bar::status_row(SearchScope::File, text, color, copy_all, cx)
     }
 
     fn scope_text(&self) -> String {
@@ -1088,6 +902,8 @@ impl SearchPane {
         )
     }
 }
+
+impl EventEmitter<AllFilesToggled> for SearchPane {}
 
 impl Render for SearchPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1116,6 +932,7 @@ impl Render for SearchPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::session::log_output_view::follow_target;
     use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{Bounds, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
@@ -1164,21 +981,21 @@ mod tests {
             pane.query_input
                 .update(cx, |input, cx| input.set_value("match", window, cx));
             pane.start_search(None, cx);
-            pane.set_live(true, cx);
+            pane.set_live(Toggle::On, cx);
         });
         cx.run_until_parked();
         pane.update(cx, |pane, cx| pane.step(true, cx));
         append_match(cx);
         pane.read_with(cx, |pane, cx| {
             assert_eq!(results(pane, cx), (501, Some(0)));
-            assert_eq!(pane.new_matches, 1, "added out of view");
+            assert_eq!(pane.new_matches.count(), 1, "added out of view");
         });
 
         pane.update(cx, |pane, cx| {
-            pane.set_live(false, cx);
+            pane.set_live(Toggle::Off, cx);
             assert!(!pane.is_tailing_results(cx));
             pane.toggle_tail_results(cx);
-            assert_eq!(pane.new_matches, 0);
+            assert_eq!(pane.new_matches.count(), 0);
             assert!(pane.is_live() && pane.is_tailing_results(cx));
         });
         cx.run_until_parked();
@@ -1186,7 +1003,7 @@ mod tests {
             append_match(cx);
             pane.read_with(cx, |pane, cx| {
                 assert_eq!(results(pane, cx), (count, None));
-                assert_eq!(pane.new_matches, 0, "added in view");
+                assert_eq!(pane.new_matches.count(), 0, "added in view");
                 assert!(pane.is_tailing_results(cx));
             });
         }
@@ -1206,7 +1023,7 @@ mod tests {
             "scrolled up"
         );
         append_match(cx);
-        assert_eq!(pane.read_with(cx, |pane, _| pane.new_matches), 1);
+        assert_eq!(pane.read_with(cx, |pane, _| pane.new_matches.count()), 1);
         scroll(cx, -100.0);
         assert!(
             pane.read_with(cx, SearchPane::is_tailing_results),
@@ -1493,7 +1310,7 @@ mod tests {
         assert_eq!(control(cx, "toggle-regex").checked(), Some(true));
         assert_eq!(
             control(cx, "input-state").label(),
-            Some(placeholder_for(true).as_str())
+            Some(placeholder_for(Toggle::On).as_str())
         );
     }
 
@@ -1576,23 +1393,30 @@ mod tests {
     fn live_search_extends_results_when_lines_arrive() {
         let c = cursor(1, 100, false);
         assert_eq!(
-            file_change_action(true, true, false, Some(&c), 1, Some(150)),
+            file_change_action(Toggle::On, true, false, Some(&c), 1, Some(150)),
             FileChangeAction::Extend
         );
         assert_eq!(
-            file_change_action(true, true, true, Some(&c), 1, Some(150)),
+            file_change_action(Toggle::On, true, true, Some(&c), 1, Some(150)),
             FileChangeAction::Defer
         );
         assert_eq!(
-            file_change_action(true, true, false, Some(&c), 2, Some(10)),
+            file_change_action(Toggle::On, true, false, Some(&c), 2, Some(10)),
             FileChangeAction::Rerun
         );
         assert_eq!(
-            file_change_action(true, true, false, Some(&cursor(1, 100, true)), 1, Some(150)),
+            file_change_action(
+                Toggle::On,
+                true,
+                false,
+                Some(&cursor(1, 100, true)),
+                1,
+                Some(150)
+            ),
             FileChangeAction::Nothing
         );
         assert_eq!(
-            file_change_action(true, false, false, Some(&c), 1, Some(150)),
+            file_change_action(Toggle::On, false, false, Some(&c), 1, Some(150)),
             FileChangeAction::Nothing
         );
     }
@@ -1601,19 +1425,19 @@ mod tests {
     fn with_live_search_off_results_stay_and_are_marked_out_of_date() {
         let c = cursor(1, 100, false);
         assert_eq!(
-            file_change_action(false, true, false, Some(&c), 1, Some(100)),
+            file_change_action(Toggle::Off, true, false, Some(&c), 1, Some(100)),
             FileChangeAction::Nothing
         );
         assert_eq!(
-            file_change_action(false, true, false, Some(&c), 1, Some(150)),
+            file_change_action(Toggle::Off, true, false, Some(&c), 1, Some(150)),
             FileChangeAction::MarkOutOfDate
         );
         assert_eq!(
-            file_change_action(false, true, false, Some(&c), 2, Some(10)),
+            file_change_action(Toggle::Off, true, false, Some(&c), 2, Some(10)),
             FileChangeAction::MarkOutOfDate
         );
         assert_eq!(
-            file_change_action(false, true, true, Some(&c), 1, Some(150)),
+            file_change_action(Toggle::Off, true, true, Some(&c), 1, Some(150)),
             FileChangeAction::Nothing
         );
         let read_ahead = SearchCursor {
@@ -1621,7 +1445,7 @@ mod tests {
             ..c
         };
         assert_eq!(
-            file_change_action(false, true, false, Some(&read_ahead), 1, Some(100)),
+            file_change_action(Toggle::Off, true, false, Some(&read_ahead), 1, Some(100)),
             FileChangeAction::Nothing
         );
     }
@@ -1630,9 +1454,9 @@ mod tests {
     fn following_the_tail_and_live_search_are_independent() {
         let c = cursor(1, 100, false);
         for follow in [false, true] {
-            for live in [false, true] {
+            for live in [Toggle::Off, Toggle::On] {
                 assert_eq!(follow_target(follow, 120).is_some(), follow);
-                let expected = if live {
+                let expected = if live.is_on() {
                     FileChangeAction::Extend
                 } else {
                     FileChangeAction::MarkOutOfDate
@@ -1681,8 +1505,8 @@ mod tests {
 
     #[test]
     fn placeholder_follows_the_regex_toggle() {
-        assert_eq!(placeholder_for(false), "Search text");
-        assert_eq!(placeholder_for(true), "Search regular expression");
+        assert_eq!(placeholder_for(Toggle::Off), "Search text");
+        assert_eq!(placeholder_for(Toggle::On), "Search regular expression");
     }
 
     #[test]

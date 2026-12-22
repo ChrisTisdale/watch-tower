@@ -63,6 +63,7 @@ unit_actions![
     PreviousMatch,
     DismissSearch,
     FocusSearch,
+    SearchAllFiles,
     ToggleSearchPane,
     ToggleRegex,
     ToggleCaseSensitive,

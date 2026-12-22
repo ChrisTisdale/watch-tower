@@ -35,7 +35,6 @@ use crate::style::{
     TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_POSITION, WINDOW_HAS_MENU_BAR, WINDOW_MIN_SIZE, default_window_bounds,
 };
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::dock::DockAreaState;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, EntityId, Global, Pixels, PlatformDisplay,
     TitlebarOptions, WeakEntity, WindowBounds, WindowId, WindowOptions, point, px,
@@ -389,8 +388,9 @@ pub fn quit_if_idle_later(cx: &App) {
 #[derive(Debug)]
 enum Content {
     Files(StartupFiles),
-    /// The tabs a window had, and files to open in it after them.
-    Layout(Option<Box<DockAreaState>>, Option<StartupFiles>),
+    /// A window with the tabs and the search it had, and files to open in it
+    /// after them.
+    Saved(Box<SavedWindow>, Option<StartupFiles>),
 }
 
 /// Opens `files` in one new window, without the windows of the last run,
@@ -433,7 +433,7 @@ fn restore(saved: Vec<SavedWindow>, mut files: Option<StartupFiles>, mut pending
     );
     let last = saved.len().saturating_sub(1);
     for (ix, window) in saved.into_iter().enumerate() {
-        let placement = match window.geometry {
+        let placement = match window.geometry.clone() {
             Some(geometry) => saved_placement(geometry, window.display.as_deref(), cx),
             None => placement(cx),
         };
@@ -446,7 +446,7 @@ fn restore(saved: Vec<SavedWindow>, mut files: Option<StartupFiles>, mut pending
         };
         open_at(
             placement,
-            Content::Layout(window.layout.map(Box::new), files),
+            Content::Saved(Box::new(window), files),
             joins,
             cx,
         );
@@ -491,7 +491,7 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
                 let placement = placement(cx);
                 open_at(
                     placement,
-                    Content::Layout(None, None),
+                    Content::Saved(Box::default(), None),
                     vec![(files, request)],
                     cx,
                 );
@@ -548,7 +548,7 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
     let placement = placement(cx);
     open_at(
         placement,
-        Content::Layout(None, None),
+        Content::Saved(Box::default(), None),
         vec![(files, request)],
         cx,
     );
@@ -677,11 +677,10 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
             maximized: matches!(bounds, WindowBounds::Maximized(_)),
             ..WindowGeometry::from(bounds.get_bounds())
         }),
-        layout: match &content {
-            Content::Files(_) => None,
-            Content::Layout(layout, _) => layout.as_deref().cloned(),
-        },
-        ..SavedWindow::default()
+        ..match &content {
+            Content::Files(_) => SavedWindow::default(),
+            Content::Saved(window, _) => SavedWindow::clone(window),
+        }
     };
     let key = SessionStore::global(cx).update(cx, |session, _| session.add_window(saved));
     // macOS animates maximizing a window that is on screen, which takes about
@@ -713,10 +712,10 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
             let watch_tower = WatchTower::new(key, window, cx);
             match content {
                 Content::Files(files) => WatchTower::open_startup_files(files, window, cx),
-                Content::Layout(layout, files) => {
+                Content::Saved(saved, files) => {
                     // Both are deferred, so the files open after the tabs.
-                    if let Some(layout) = layout {
-                        WatchTower::restore_layout(*layout, window, cx);
+                    if let Some(layout) = saved.layout {
+                        WatchTower::restore_layout(layout, saved.all_files, window, cx);
                     }
                     if let Some(files) = files {
                         WatchTower::open_startup_files(files, window, cx);
@@ -842,7 +841,7 @@ mod tests {
     use crate::state::Changed;
     use gpui_kit::{Entity, TestAppContext, size};
     use std::path::{Path, PathBuf};
-    use watch_tower_config::{ConfirmClose, MatchOptions};
+    use watch_tower_config::{ConfirmClose, MatchOptions, Toggle};
 
     fn start(state_dir: &Path, cx: &TestAppContext) {
         cx.update(|cx| {
@@ -1226,12 +1225,13 @@ mod tests {
     fn searched_tab() -> SavedTab {
         SavedTab {
             search_visible: false,
+            search_set_aside: true,
             follow_tail: false,
             search: SavedSearch {
                 query: "error".to_owned(),
                 options: MatchOptions {
-                    is_regex: true,
-                    case_sensitive: true,
+                    is_regex: Toggle::On,
+                    case_sensitive: Toggle::On,
                 },
                 results: SavedResults::Live,
             },
@@ -1275,6 +1275,187 @@ mod tests {
         let restored = search_and_restart(false, first, second);
         assert_eq!(restored.search, SavedSearch::default());
         assert!(restored.search_visible);
+    }
+
+    /// Searches two files at once, restarts, and checks the search is still
+    /// on. Returns its search and how many matches it lists.
+    fn search_all_and_restart(
+        restore_search: bool,
+        first: &mut TestAppContext,
+        second: &TestAppContext,
+    ) -> (SavedSearch, usize) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let files = logs(tmp.path(), ["a.log", "b.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        let window = open_with(files.to_vec(), first);
+        activate(window, first);
+        first.dispatch_action(window, crate::commands::actions::SearchAllFiles);
+        first.run_until_parked();
+        let search = view(window, first)
+            .read_with(first, |view, _| view.all_files().cloned())
+            .expect("the search is open");
+        window
+            .update(first, |_, window, cx| {
+                search.update(cx, |search, cx| search.restore(searched_all(), window, cx));
+            })
+            .expect("the window is open");
+        first.run_until_parked();
+        first.update(App::shutdown);
+
+        restart_with(
+            &state_dir,
+            Vec::new(),
+            |config| config.startup.restore_search = restore_search,
+            second,
+        );
+        let window = second.update(|cx| most_recent(cx)).expect("restored");
+        assert_eq!(tab_count(window, second), 2, "it isn't a file");
+        for _ in 0..3 {
+            second.executor().advance_clock(Duration::from_secs(1));
+            second.run_until_parked();
+        }
+        let search = view(window, second)
+            .read_with(second, |view, _| view.all_files().cloned())
+            .expect("the search is back");
+        second.update(|cx| {
+            let session = SessionStore::global(cx).read(cx).state();
+            let layout = session.windows[0].layout.as_ref().expect("it has tabs");
+            assert_eq!(layout.center.children.len(), 1, "only the files have tabs");
+            let search = search.read(cx);
+            (search.saved(cx), search.results_view().read(cx).len())
+        })
+    }
+
+    fn searched_all() -> SavedSearch {
+        SavedSearch {
+            query: "o.e".to_owned(),
+            options: MatchOptions {
+                is_regex: Toggle::On,
+                case_sensitive: Toggle::On,
+            },
+            results: SavedResults::Paused,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_search_across_files_is_restored(first: &mut TestAppContext, second: &TestAppContext) {
+        let (search, matches) = search_all_and_restart(true, first, second);
+        assert_eq!(search, searched_all());
+        assert_eq!(matches, 2, "it runs again");
+    }
+
+    #[gpui_kit::test]
+    fn the_search_across_files_is_restored_empty_when_set(first: &mut TestAppContext, second: &TestAppContext) {
+        let (search, matches) = search_all_and_restart(false, first, second);
+        assert_eq!(search.query, "");
+        assert_eq!(search.options, MatchOptions::default());
+        assert_eq!(matches, 0);
+    }
+
+    fn all_files_on(window: AnyWindowHandle, cx: &TestAppContext) -> bool {
+        view(window, cx).read_with(cx, |view, _| view.all_files().is_some())
+    }
+
+    fn own_searches_shown(window: AnyWindowHandle, cx: &TestAppContext) -> Vec<bool> {
+        view(window, cx).read_with(cx, |view, cx| {
+            view.sessions()
+                .iter()
+                .map(|session| session.read(cx).shows_search())
+                .collect()
+        })
+    }
+
+    fn search_all_by_default(on: bool, cx: &TestAppContext) {
+        cx.update(|cx| {
+            AppState::update(cx, Changed::empty(), |config| {
+                config.search.all_files = on.into();
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn windows_search_all_files_from_the_start_when_set(cx: &TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let [a, b, c] = logs(tmp.path(), ["a.log", "b.log", "c.log"]);
+        cx.executor().allow_parking();
+        start(&tmp.path().join("state"), cx);
+        let before = open_with(vec![a.clone()], cx);
+        assert!(!all_files_on(before, cx), "it is off unless set");
+
+        search_all_by_default(true, cx);
+        assert!(!all_files_on(before, cx), "an open window stays as it is");
+        let window = open_with(vec![a, b], cx);
+        assert!(all_files_on(window, cx));
+        assert_eq!(own_searches_shown(window, cx), [false, false]);
+        let watch_tower = view(window, cx);
+        cx.clone()
+            .update_window(window, |_, window, cx| {
+                watch_tower.update(cx, |_, cx| {
+                    WatchTower::open_files(vec![c], true, window, cx);
+                });
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert_eq!(
+            own_searches_shown(window, cx),
+            [false, false, false],
+            "a file opened later leaves its log the room too"
+        );
+        let empty = open_with(Vec::new(), cx);
+        assert!(!all_files_on(empty, cx), "nothing to search");
+    }
+
+    /// Restarts with All files `on` and the setting the other way around.
+    fn restart_against_the_default(
+        on: bool,
+        restore_search: bool,
+        first: &TestAppContext,
+        second: &TestAppContext,
+    ) -> (bool, Vec<bool>) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let files = logs(tmp.path(), ["a.log", "b.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        search_all_by_default(on, first);
+        let window = open_with(files.to_vec(), first);
+        assert_eq!(all_files_on(window, first), on);
+        first.update(App::shutdown);
+
+        restart_with(
+            &state_dir,
+            Vec::new(),
+            |config| {
+                config.search.all_files = (!on).into();
+                config.startup.restore_search = restore_search;
+            },
+            second,
+        );
+        let window = second.update(|cx| most_recent(cx)).expect("restored");
+        (
+            all_files_on(window, second),
+            own_searches_shown(window, second),
+        )
+    }
+
+    #[gpui_kit::test]
+    fn a_restored_window_keeps_all_files_on(first: &TestAppContext, second: &TestAppContext) {
+        let restored = restart_against_the_default(true, true, first, second);
+        assert_eq!(restored, (true, vec![false, false]));
+    }
+
+    #[gpui_kit::test]
+    fn a_restored_window_keeps_all_files_on_without_its_search(first: &TestAppContext, second: &TestAppContext) {
+        let restored = restart_against_the_default(true, false, first, second);
+        assert_eq!(restored, (true, vec![false, false]));
+    }
+
+    #[gpui_kit::test]
+    fn a_restored_window_keeps_all_files_off(first: &TestAppContext, second: &TestAppContext) {
+        let restored = restart_against_the_default(false, true, first, second);
+        assert_eq!(restored, (false, vec![true, true]));
     }
 
     #[gpui_kit::test]

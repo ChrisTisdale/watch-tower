@@ -204,6 +204,8 @@ settings-live-search = Search new lines as the file grows
 settings-live-search-description = New tabs keep their search results up to date as lines are appended. This is separate from following the tail.
 settings-regex-default = Enable regex search by default
 settings-regex-description = Default search pane query matching mode to regular expressions
+settings-all-files-default = Search all files by default
+settings-all-files-default-description = Windows start with All files turned on. Restored windows keep it on or off, as you left it.
 
 settings-language-region = Language & region
 settings-language = Language
@@ -421,10 +423,12 @@ empty-about = About { -product-name }
 
 menu-toggle-search = Toggle Search Pane
 menu-find = Find...
+menu-search-all-files = Search All Files...
 menu-next-match = Next Match
 menu-previous-match = Previous Match
 shortcuts-group-search = Search
 shortcut-search-focus = Find
+shortcut-search-all-files = Search All Files
 shortcut-search-toggle-pane = Show or Hide Search Pane
 shortcut-search-next-match = Next Match
 shortcut-search-previous-match = Previous Match
@@ -442,6 +446,7 @@ search-previous-tooltip = Previous match
 search-next-tooltip = Next match
 search-live-label = Live search
 search-live-tooltip = Live search: also search lines added to the file
+search-live-tooltip-files = Live search: also search lines added to the files
 search-tail-label = Tail results
 search-tail-tooltip = Tail results: jump to the newest match and follow new ones with live search
 search-clear = Clear search
@@ -465,6 +470,34 @@ search-live-off = Live search is off. New lines aren’t searched.
 search-out-of-date = The file changed since this search. Results may be out of date.
 search-limit-note = Showing the first { $count } matches. Narrow the query to see the rest.
 search-scope = Results in { $file }
+search-all-files = All files
+search-all-files-narrow = All
+search-all-files-label = Search all open files
+search-all-files-tooltip = Search all open files for this
+search-all-files-off-tooltip = Go back to searching one file
+search-result-label = { $file }, line { $line }
+search-ready-files = { $count ->
+    [one] Ready to search { $count } open file
+   *[other] Ready to search { $count } open files
+}
+search-scope-files = { $count ->
+    [one] Searching { $count } open file
+   *[other] Searching { $count } open files
+}
+search-files-matched = Matches in { $matched } of { $count } files
+search-no-matches-files = { $count ->
+    [one] No matches for “{ $query }” in { $count } file
+   *[other] No matches for “{ $query }” in { $count } files
+}
+search-out-of-date-files = { $count ->
+    [one] { $count } file changed since this search. Press Enter to search again.
+   *[other] { $count } files changed since this search. Press Enter to search again.
+}
+search-limit-note-files = Showing { $count } matches, shared between the files. Narrow the query to see the rest.
+search-files-failed = { $count ->
+    [one] Couldn’t search { $files }
+   *[other] Couldn’t search { $count } files: { $files }
+}
 search-scope-literal = text
 search-scope-regex = regex
 search-scope-case = case-sensitive
