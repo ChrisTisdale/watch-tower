@@ -699,6 +699,47 @@ mod tests {
         assert_ne!(status(&view, cx), Status::Searching);
     }
 
+    fn nodes_with_role<'a>(tree: &'a serde_json::Value, role: &str) -> Vec<&'a serde_json::Value> {
+        let own = tree
+            .get("role")
+            .is_some_and(|found| found == role)
+            .then_some(tree);
+        let children: Vec<&serde_json::Value> = match tree {
+            serde_json::Value::Object(fields) => fields.values().collect(),
+            serde_json::Value::Array(items) => items.iter().collect(),
+            _ => Vec::new(),
+        };
+        own.into_iter()
+            .chain(
+                children
+                    .into_iter()
+                    .flat_map(|child| nodes_with_role(child, role)),
+            )
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn assistive_technology_can_choose_every_result(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_view, _buffers, cx) = open(cx, tmp.path(), &LOGS, "error");
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.debug_a11y_tree_json()
+        });
+        let tree: serde_json::Value = serde_json::from_str(&tree.expect("a tree is built")).expect("the tree is JSON");
+        let results = nodes_with_role(&tree, "ListBoxOption");
+        assert_eq!(results.len(), 3);
+        for result in results {
+            assert_eq!(
+                result.get("on_action"),
+                Some(&serde_json::json!(["Click"])),
+                "{result}"
+            );
+        }
+    }
+
     #[gpui_kit::test]
     fn results_stay_until_the_next_are_found(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");

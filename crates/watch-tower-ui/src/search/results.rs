@@ -41,10 +41,10 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    App, Context, Div, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Role, ScrollEvent, ScrollStrategy,
-    SharedString, Stateful, Styled as _, Task, TestSupportExt as _, UniformList, UniformListScrollHandle, WeakEntity,
-    Window, div, point, prelude::*, px, uniform_list,
+    AccessibleAction, App, Context, Div, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Role,
+    ScrollEvent, ScrollStrategy, SharedString, Stateful, Styled as _, Task, TestSupportExt as _, UniformList,
+    UniformListScrollHandle, WeakEntity, Window, div, point, prelude::*, px, uniform_list,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -657,7 +657,19 @@ impl SearchResultsView {
                         let selected = spec.selected;
                         let row = render_row(spec, &row_cx);
                         let row = match &file_column {
-                            Some(column) => column.render_row(row, results, ix, mat.line_index + 1, selected),
+                            Some(column) => column
+                                .render_row(row, results, ix, mat.line_index + 1, selected)
+                                // Assistive technology only offers to choose a
+                                // row that says it can be clicked.
+                                .on_a11y_action(AccessibleAction::Click, {
+                                    let list = cx.entity();
+                                    move |_, window, cx| {
+                                        list.update(cx, |this, cx| {
+                                            window.focus(&this.focus_handle, cx);
+                                            this.handle_row_click(ix, false, false, cx);
+                                        });
+                                    }
+                                }),
                             None => row,
                         };
                         row.on_mouse_down(
