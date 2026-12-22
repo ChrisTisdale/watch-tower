@@ -473,7 +473,6 @@ search-all-files-narrow = All
 search-all-files-label = Search all open files
 search-all-files-tooltip = Search all open files for this
 search-all-files-off-tooltip = Go back to searching one file
-search-all-files-title = Search all files
 search-result-label = { $file }, line { $line }
 search-ready-files = { $count ->
     [one] Ready to search { $count } open file

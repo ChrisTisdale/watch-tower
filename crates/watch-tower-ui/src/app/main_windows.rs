@@ -35,7 +35,6 @@ use crate::style::{
     TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_POSITION, WINDOW_HAS_MENU_BAR, WINDOW_MIN_SIZE, default_window_bounds,
 };
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::dock::DockAreaState;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, EntityId, Global, Pixels, PlatformDisplay,
     TitlebarOptions, WeakEntity, WindowBounds, WindowId, WindowOptions, point, px,
@@ -121,7 +120,6 @@ struct Placement {
 pub fn init(cx: &mut App) {
     cx.set_global(MainWindows::default());
     file_session_panel::register_panel(cx);
-    crate::search::all_files::register_panel(cx);
     cx.on_window_closed(|cx, id| {
         let windows = cx.global_mut::<MainWindows>();
         windows
@@ -390,8 +388,9 @@ pub fn quit_if_idle_later(cx: &App) {
 #[derive(Debug)]
 enum Content {
     Files(StartupFiles),
-    /// The tabs a window had, and files to open in it after them.
-    Layout(Option<Box<DockAreaState>>, Option<StartupFiles>),
+    /// A window with the tabs and the search it had, and files to open in it
+    /// after them.
+    Saved(Box<SavedWindow>, Option<StartupFiles>),
 }
 
 /// Opens `files` in one new window, without the windows of the last run,
@@ -434,7 +433,7 @@ fn restore(saved: Vec<SavedWindow>, mut files: Option<StartupFiles>, mut pending
     );
     let last = saved.len().saturating_sub(1);
     for (ix, window) in saved.into_iter().enumerate() {
-        let placement = match window.geometry {
+        let placement = match window.geometry.clone() {
             Some(geometry) => saved_placement(geometry, window.display.as_deref(), cx),
             None => placement(cx),
         };
@@ -447,7 +446,7 @@ fn restore(saved: Vec<SavedWindow>, mut files: Option<StartupFiles>, mut pending
         };
         open_at(
             placement,
-            Content::Layout(window.layout.map(Box::new), files),
+            Content::Saved(Box::new(window), files),
             joins,
             cx,
         );
@@ -492,7 +491,7 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
                 let placement = placement(cx);
                 open_at(
                     placement,
-                    Content::Layout(None, None),
+                    Content::Saved(Box::default(), None),
                     vec![(files, request)],
                     cx,
                 );
@@ -549,7 +548,7 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
     let placement = placement(cx);
     open_at(
         placement,
-        Content::Layout(None, None),
+        Content::Saved(Box::default(), None),
         vec![(files, request)],
         cx,
     );
@@ -678,11 +677,10 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
             maximized: matches!(bounds, WindowBounds::Maximized(_)),
             ..WindowGeometry::from(bounds.get_bounds())
         }),
-        layout: match &content {
-            Content::Files(_) => None,
-            Content::Layout(layout, _) => layout.as_deref().cloned(),
-        },
-        ..SavedWindow::default()
+        ..match &content {
+            Content::Files(_) => SavedWindow::default(),
+            Content::Saved(window, _) => SavedWindow::clone(window),
+        }
     };
     let key = SessionStore::global(cx).update(cx, |session, _| session.add_window(saved));
     // macOS animates maximizing a window that is on screen, which takes about
@@ -714,10 +712,10 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
             let watch_tower = WatchTower::new(key, window, cx);
             match content {
                 Content::Files(files) => WatchTower::open_startup_files(files, window, cx),
-                Content::Layout(layout, files) => {
+                Content::Saved(saved, files) => {
                     // Both are deferred, so the files open after the tabs.
-                    if let Some(layout) = layout {
-                        WatchTower::restore_layout(*layout, window, cx);
+                    if let Some(layout) = saved.layout {
+                        WatchTower::restore_layout(layout, saved.all_files, window, cx);
                     }
                     if let Some(files) = files {
                         WatchTower::open_startup_files(files, window, cx);
@@ -1279,8 +1277,8 @@ mod tests {
         assert!(restored.search_visible);
     }
 
-    /// Searches two files with the tab for it, restarts, and checks the tab is
-    /// back in its place. Returns its search and how many matches it lists.
+    /// Searches two files at once, restarts, and checks the search is still
+    /// on. Returns its search and how many matches it lists.
     fn search_all_and_restart(
         restore_search: bool,
         first: &mut TestAppContext,
@@ -1324,13 +1322,7 @@ mod tests {
         second.update(|cx| {
             let session = SessionStore::global(cx).read(cx).state();
             let layout = session.windows[0].layout.as_ref().expect("it has tabs");
-            let groups: Vec<usize> = layout
-                .center
-                .children
-                .iter()
-                .map(|group| group.children.len())
-                .collect();
-            assert_eq!(groups, [2, 1], "below the files");
+            assert_eq!(layout.center.children.len(), 1, "only the files have tabs");
             let search = search.read(cx);
             (search.saved(cx), search.results_view().read(cx).len())
         })
@@ -1348,7 +1340,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_search_across_files_is_restored_in_its_place(first: &mut TestAppContext, second: &TestAppContext) {
+    fn the_search_across_files_is_restored(first: &mut TestAppContext, second: &TestAppContext) {
         let (search, matches) = search_all_and_restart(true, first, second);
         assert_eq!(search, searched_all());
         assert_eq!(matches, 2, "it runs again");

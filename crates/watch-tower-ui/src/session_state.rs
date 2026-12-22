@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::search::pane::SavedSearch;
 use crate::state::AppState;
 use gpui_kit::component::dock::DockAreaState;
 use gpui_kit::{App, AppContext as _, Bounds, Context, Entity, Global, Pixels, point, px, size};
@@ -105,6 +106,9 @@ pub struct SavedWindow {
     /// Its tabs and how they are split. `None` if it never had any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<DockAreaState>,
+    /// The search across its files, if that is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_files: Option<SavedSearch>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -329,11 +333,12 @@ impl SessionStore {
         }
     }
 
-    pub fn set_layout(&mut self, key: WindowKey, layout: DockAreaState) {
+    pub fn set_layout(&mut self, key: WindowKey, layout: DockAreaState, all_files: Option<SavedSearch>) {
         if let Some(window) = self.window_mut(key)
-            && window.layout.as_ref() != Some(&layout)
+            && (window.layout.as_ref() != Some(&layout) || window.all_files != all_files)
         {
             window.layout = Some(layout);
+            window.all_files = all_files;
             self.save();
         }
     }

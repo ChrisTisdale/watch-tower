@@ -16,7 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The tab that searches every open file of its window.
+//! The pane that searches every open file of its window.
 
 use crate::commands::actions::{
     CopyAllResults, DismissSearch, FocusSearch, NextMatch, PreviousMatch, ToggleCaseSensitive, ToggleLiveSearch,
@@ -35,7 +35,6 @@ use crate::session::log_output_view::SearchMatcher;
 use crate::state::AppState;
 use crate::style::TOOLBAR_HEIGHT;
 use crate::theme::desktop::bar_background;
-use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState, panel_handle};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
@@ -47,25 +46,6 @@ use std::time::Duration;
 use tracing::debug;
 use watch_tower_config::MatchOptions;
 use watch_tower_localization::{isolate, translate};
-
-/// The tab's name in a saved layout, which must stay the same.
-const PANEL_NAME: &str = "AllFilesSearch";
-
-pub fn register_panel(cx: &mut App) {
-    gpui_kit::component::dock::register_panel(cx, PANEL_NAME, |context, window, cx| {
-        let saved = match context.info() {
-            PanelInfo::Panel(info) => info
-                .get("search")
-                .and_then(|search| serde_json::from_value::<SavedSearch>(search.clone()).ok()),
-            _ => None,
-        };
-        let panel = cx.new(|cx| AllFilesSearch::new(window, cx));
-        if let Some(saved) = saved.filter(|_| AppState::config(cx).startup.restore_search) {
-            panel.update(cx, |panel, cx| panel.restore(saved, window, cx));
-        }
-        panel_handle(panel)
-    });
-}
 
 /// The search was dismissed, so the focus goes back to a log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,7 +138,7 @@ impl AllFilesSearch {
             cx.emit(*result);
         })
         .detach();
-        // Showing a tab focuses the panel, but its keys are the query field's.
+        // The pane's keys are the query field's.
         let focus_handle = cx.focus_handle();
         cx.on_focus(&focus_handle, window, |this, window, cx| {
             this.focus_input(window, cx);
@@ -178,11 +158,6 @@ impl AllFilesSearch {
             new_matches: NewMatches::default(),
             shared_matcher: None,
         }
-    }
-
-    #[must_use]
-    pub fn title() -> String {
-        translate!("search-all-files-title")
     }
 
     /// Searches these files, in this order.
@@ -206,7 +181,7 @@ impl AllFilesSearch {
         self.shared_matcher.as_ref()
     }
 
-    /// The search to save with the tab.
+    /// The search to save with the window.
     pub fn saved(&self, cx: &App) -> SavedSearch {
         SavedSearch {
             query: self.query_input.read(cx).value().to_string(),
@@ -481,8 +456,6 @@ impl AllFilesSearch {
     }
 }
 
-impl EventEmitter<PanelEvent> for AllFilesSearch {}
-
 impl EventEmitter<OpenResult> for AllFilesSearch {}
 
 impl EventEmitter<Dismissed> for AllFilesSearch {}
@@ -494,38 +467,6 @@ impl EventEmitter<HighlightEvent> for AllFilesSearch {}
 impl Focusable for AllFilesSearch {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
-    }
-}
-
-impl BasePanel for AllFilesSearch {
-    fn panel_name(&self) -> &'static str {
-        PANEL_NAME
-    }
-
-    fn closable(&self, _cx: &App) -> bool {
-        true
-    }
-
-    fn dump(&self, cx: &App) -> PanelState {
-        let search = serde_json::to_value(self.saved(cx)).unwrap_or_default();
-        PanelState {
-            info: PanelInfo::panel(serde_json::json!({ "search": search })),
-            ..PanelState::new(PANEL_NAME)
-        }
-    }
-}
-
-impl Panel for AllFilesSearch {
-    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        Self::title()
-    }
-
-    fn inner_padding(&self, _cx: &App) -> bool {
-        false
-    }
-
-    fn title_bar(&self, _cx: &App) -> bool {
-        false
     }
 }
 

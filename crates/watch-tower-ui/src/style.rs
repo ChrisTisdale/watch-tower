@@ -57,6 +57,8 @@ pub const MATCH_COUNT_WIDTH: Pixels = px(104.0);
 pub const NARROW_MATCH_COUNT_WIDTH: Pixels = px(72.0);
 pub const SEARCH_STATUS_HEIGHT: Pixels = px(22.0);
 pub const LOG_PANE_MIN_HEIGHT: Pixels = px(120.0);
+/// Room for the tabs, a toolbar and a few lines of the log.
+pub const FILES_MIN_HEIGHT: Pixels = px(190.0);
 pub const SEARCH_PANE_HEIGHT: Pixels = px(220.0);
 pub const SEARCH_PANE_MIN_HEIGHT: Pixels = px(100.0);
 pub const SEARCH_PANE_MAX_HEIGHT: Pixels = px(700.0);
