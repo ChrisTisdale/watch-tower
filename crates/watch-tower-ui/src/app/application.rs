@@ -978,8 +978,8 @@ impl WatchTower {
 impl WatchTower {
     /// Shows the tab, opening it below the files if it isn't open, and puts
     /// the focus in its query field. It takes over the search of `source`,
-    /// unless that has none, and `source` hides its own search pane to leave
-    /// the room to its log.
+    /// unless that has none. `source` hides its own search pane, and the other
+    /// files theirs if it has no query, to leave the room to the logs.
     fn show_all_files(
         &mut self,
         source: Option<&Entity<FileSessionPanel>>,
@@ -1010,7 +1010,11 @@ impl WatchTower {
             search.focus_input(window, cx);
         });
         if let Some(source) = source {
-            source.update(cx, FileSessionPanel::hide_search);
+            for session in &self.open_sessions {
+                if session == source || session.read(cx).search_query(cx).is_none() {
+                    session.update(cx, FileSessionPanel::hide_search);
+                }
+            }
         }
         cx.notify();
     }
@@ -1978,8 +1982,8 @@ mod tests {
         };
         assert_eq!(
             shows_search(cx),
-            [true, false],
-            "the file's own pane makes room"
+            [false, false],
+            "the file's own pane makes room, and so do empty ones"
         );
 
         // The command from the tab itself leaves its query alone.
@@ -1992,7 +1996,7 @@ mod tests {
         focus_active(&app, cx);
         cx.dispatch_action(crate::commands::actions::ToggleSearchPane);
         settle(cx);
-        assert_eq!(shows_search(cx), [true, true], "it can be shown again");
+        assert_eq!(shows_search(cx), [false, true], "it can be shown again");
 
         // From a file it takes over that file's, unless there is none.
         focus_active(&app, cx);
@@ -2005,6 +2009,30 @@ mod tests {
         settle(cx);
         assert_eq!(found(cx), 2);
         assert!(focused(&search, cx));
+    }
+
+    #[gpui_kit::test]
+    fn another_files_search_stays_shown_while_it_has_a_query(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        click(cx, ("session-tab", 1_usize));
+        focus_active(&app, cx);
+        cx.dispatch_action(crate::commands::actions::FocusSearch);
+        settle(cx);
+        cx.update(|window, cx| window.input("one", cx));
+        settle(cx);
+        click(cx, ("session-tab", 0_usize));
+        focus_active(&app, cx);
+        cx.dispatch_action(SearchAllFiles);
+        settle(cx);
+        let shown: Vec<bool> = app.read_with(cx, |app, cx| {
+            app.open_sessions
+                .iter()
+                .map(|session| session.read(cx).shows_search())
+                .collect()
+        });
+        assert_eq!(shown, [false, true, false]);
     }
 
     #[gpui_kit::test]
