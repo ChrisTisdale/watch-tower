@@ -165,6 +165,20 @@ impl FileSessionPanel {
     }
 
     #[must_use]
+    pub const fn buffer(&self) -> &Entity<FileBufferModel> {
+        &self.buffer
+    }
+
+    pub fn jump_to_line(&self, line_index: usize, cx: &mut Context<Self>) {
+        self.log_view
+            .update(cx, |view, cx| view.jump_to_line(line_index, cx));
+    }
+
+    pub fn jump_to_top(&self, cx: &mut Context<Self>) {
+        self.log_view.update(cx, LogOutputView::jump_to_top);
+    }
+
+    #[must_use]
     pub fn line_count(&self, cx: &App) -> usize {
         self.buffer.read(cx).len()
     }
@@ -237,7 +251,7 @@ impl FileSessionPanel {
         self.log_view.read(cx).is_following()
     }
 
-    fn toggle_follow(&self, cx: &mut Context<Self>) {
+    pub fn toggle_follow(&self, cx: &mut Context<Self>) {
         self.log_view.update(cx, |view, cx| {
             view.set_follow_tail(!view.is_following(), cx);
         });
@@ -255,7 +269,7 @@ impl FileSessionPanel {
         });
     }
 
-    fn jump_to_bottom(&self, cx: &mut Context<Self>) {
+    pub fn jump_to_bottom(&self, cx: &mut Context<Self>) {
         self.log_view.update(cx, LogOutputView::jump_to_bottom);
     }
 
@@ -478,7 +492,7 @@ impl Render for FileSessionPanel {
                 this.jump_to_bottom(cx);
             }))
             .on_action(cx.listener(|this, _: &JumpToTop, _, cx| {
-                this.log_view.update(cx, LogOutputView::jump_to_top);
+                this.jump_to_top(cx);
             }))
             .child(self.render_toolbar(window, cx))
             .when(indexing, |panel| panel.child(Self::render_progress(cx)))

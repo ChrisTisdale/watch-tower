@@ -22,9 +22,10 @@ use crate::commands::actions::{
     ActivateTab7, ActivateTab8, BringAllToFront, CloseActiveTab, CloseSettings, CloseWindow, CopyAllResults,
     CopySelection, DismissSearch, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
     ExtendSelectionUp, FocusSearch, JumpToBottom, JumpToTop, MinimizeWindow, NewWindow, NextMatch, NextTab, OpenFile,
-    OpenSelectedResult, OpenSettings, PreviousMatch, PreviousTab, Quit, ResetZoom, SelectAllRows, SelectFirstRow,
-    SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow, ToggleCaseSensitive,
-    ToggleFullScreen, ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow, ZoomIn, ZoomOut, ZoomWindow,
+    OpenSelectedResult, OpenSettings, PreviousMatch, PreviousTab, Quit, ResetZoom, SearchAllFiles, SelectAllRows,
+    SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow,
+    ToggleCaseSensitive, ToggleFullScreen, ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow, ZoomIn,
+    ZoomOut, ZoomWindow,
 };
 use crate::commands::conflicts::{self, Verdict};
 use crate::commands::placement::{EmptySlot, MenuName, MenuSlot};
@@ -403,6 +404,16 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         menu: &[MenuSlot::new(MenuName::Edit, 30, "menu-find").after_separator()],
         ..shortcut!("search.focus", FocusSearch, Global, Search, All(&["Mod+F"]))
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::Edit, 40, "menu-search-all-files")],
+        ..shortcut!(
+            "search.all_files",
+            SearchAllFiles,
+            Global,
+            Search,
+            MacOther(&["Mod+Alt+A"], &["Alt+A"])
+        )
     },
     ShortcutDef {
         menu: &[MenuSlot::new(MenuName::View, 5, "menu-toggle-search")],

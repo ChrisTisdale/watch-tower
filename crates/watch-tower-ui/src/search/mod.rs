@@ -18,5 +18,9 @@
 
 //! The search pane and its list of matching rows.
 
+pub mod all_files;
+pub mod bar;
+pub mod file_search;
+pub mod file_searches;
 pub mod pane;
 pub mod results;

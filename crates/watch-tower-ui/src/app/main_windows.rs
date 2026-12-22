@@ -121,6 +121,7 @@ struct Placement {
 pub fn init(cx: &mut App) {
     cx.set_global(MainWindows::default());
     file_session_panel::register_panel(cx);
+    crate::search::all_files::register_panel(cx);
     cx.on_window_closed(|cx, id| {
         let windows = cx.global_mut::<MainWindows>();
         windows

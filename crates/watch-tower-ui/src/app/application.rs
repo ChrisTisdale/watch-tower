@@ -22,26 +22,32 @@ use crate::app::menu_bar::MenuBar;
 use crate::app::status_bar::{render_status_bar, updated_label};
 use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
-    ActivateTab7, ActivateTab8, ClearRecentFiles, CloseActiveTab, NextTab, OpenFile, OpenRecentFile, PreviousTab,
-    RemoveRecentFile,
+    ActivateTab7, ActivateTab8, ClearRecentFiles, CloseActiveTab, JumpToBottom, JumpToTop, NextTab, OpenFile,
+    OpenRecentFile, PreviousTab, RemoveRecentFile, SearchAllFiles, ToggleTailFollow,
 };
 use crate::controls::{display_file_name, display_path};
+use crate::search::all_files::{AllFilesSearch, Dismissed};
+use crate::search::results::{OpenResult, ResultFile};
 use crate::session::file_session_panel::{FileSessionPanel, SearchPaneResized, search_pane_height};
-use crate::session::tab_bar::WatchTowerSkin;
+use crate::session::tab_bar::{WatchTowerSkin, tab_labels};
 use crate::session_state::{RecentFile, SessionStore, WindowGeometry, WindowKey};
 use crate::state::AppState;
 use crate::style::{
-    CONFIG_NOTIFICATION_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, WINDOW_HAS_MENU_BAR, default_window_bounds,
+    CONFIG_NOTIFICATION_WIDTH, SEARCH_PANE_HEIGHT, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, WINDOW_HAS_MENU_BAR,
+    default_window_bounds,
 };
 use crate::theme;
 use crate::window_frame::{TitleBarSide, tab_strip_is_title_bar, window_buttons, window_drag_region};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{
-    DockArea, DockAreaState, DockEvent, DockPlacement, DockSkin, PaneRef, PaneTree, PanelId, PanelStyle, panel_handle,
+    DockArea, DockAreaState, DockEvent, DockPlacement, DockSkin, InsertTarget, PaneRef, PaneTree, PanelId, PanelStyle,
+    panel_handle,
 };
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme, Selectable as _, Sizable as _, ThemeMode, h_flex, v_flex, window_corner_radii};
+use gpui_kit::component::{
+    ActiveTheme, Placement, Selectable as _, Sizable as _, ThemeMode, h_flex, v_flex, window_corner_radii,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle,
@@ -152,6 +158,8 @@ pub struct WatchTower {
     _dock_skin: Option<Rc<DockSkin>>,
     focus_handle: FocusHandle,
     open_sessions: Vec<Entity<FileSessionPanel>>,
+    /// The tab searching all of them, if it is open. It isn't a file's tab.
+    all_files: Option<Entity<AllFilesSearch>>,
     active_panel: Option<PanelId>,
     session: Entity<SessionStore>,
     key: WindowKey,
@@ -273,25 +281,7 @@ impl WatchTower {
             window,
             |this, area, event: &DockEvent, window, cx| {
                 if matches!(event, DockEvent::LayoutChanged) {
-                    trace!("Tab layout changed; dropping closed tabs");
-                    let area_ref = area.read(cx);
-                    let before_len = this.open_sessions.len();
-                    this.open_sessions
-                        .retain(|session| area_ref.panel(PanelId::from(session.entity_id())).is_some());
-                    this.prune_file_keys(window, cx);
-                    if before_len > 0 && this.open_sessions.is_empty() {
-                        this.last_tab_closed(window, cx);
-                    }
-                    if this.open_sessions.len() != before_len {
-                        debug!(
-                            closed = before_len - this.open_sessions.len(),
-                            remaining = this.open_sessions.len(),
-                            "Tabs closed"
-                        );
-                    }
-                    this.refresh_active_panel(window, cx);
-                    this.save_layout(cx);
-                    cx.notify();
+                    this.layout_changed(area, window, cx);
                 }
             },
         )
@@ -342,6 +332,7 @@ impl WatchTower {
             _dock_skin: skin,
             focus_handle,
             open_sessions: Vec::new(),
+            all_files: None,
             active_panel: None,
             session,
             key,
@@ -365,6 +356,29 @@ impl WatchTower {
         };
         this.check_recent_files(cx);
         this
+    }
+
+    fn layout_changed(&mut self, area: &Entity<DockArea>, window: &mut Window, cx: &mut Context<Self>) {
+        trace!("Tab layout changed; dropping closed tabs");
+        let area = area.read(cx);
+        let before_len = self.open_sessions.len();
+        self.open_sessions
+            .retain(|session| area.panel(PanelId::from(session.entity_id())).is_some());
+        self.prune_file_keys(window, cx);
+        self.update_all_files(window, cx);
+        if before_len > 0 && self.open_sessions.is_empty() {
+            self.last_tab_closed(window, cx);
+        }
+        if self.open_sessions.len() != before_len {
+            debug!(
+                closed = before_len - self.open_sessions.len(),
+                remaining = self.open_sessions.len(),
+                "Tabs closed"
+            );
+        }
+        self.refresh_active_panel(window, cx);
+        self.save_layout(cx);
+        cx.notify();
     }
 
     fn check_recent_files(&mut self, cx: &Context<Self>) {
@@ -651,14 +665,25 @@ impl WatchTower {
                         .ok()
                 })
                 .collect();
+            let all_files = groups
+                .iter()
+                .flat_map(|group| &group.panels)
+                .find_map(|panel| area.panel(*panel)?.view().downcast::<AllFilesSearch>().ok());
             info!(tabs = sessions.len(), "Restored the window's tabs");
             for session in sessions {
                 let path = session.read(cx).path().to_path_buf();
                 Self::resolve_key(&session, path.clone(), cx);
                 this.add_session(session, path, cx);
             }
-            if let Some(active) = displayed_panels(&groups).first() {
-                this.focus_tab(*active, window, cx);
+            if let Some(search) = all_files {
+                this.add_all_files(search, window, cx);
+                this.update_all_files(window, cx);
+            }
+            let first_file = displayed_panels(&groups)
+                .into_iter()
+                .find(|panel| this.session_of(*panel).is_some());
+            if let Some(active) = first_file {
+                this.focus_tab(active, window, cx);
             }
             cx.notify();
         });
@@ -763,6 +788,7 @@ impl WatchTower {
         self.dock_area.update(cx, |area, cx| {
             area.add_panel_view(view, DockPlacement::Center, None, window, cx);
         });
+        self.keep_beside_files(panel_id, window, cx);
         self.focus_tab(panel_id, window, cx);
         cx.notify();
         id
@@ -791,6 +817,10 @@ impl WatchTower {
             return;
         }
         self.refresh_active_panel(window, cx);
+        if let Some(search) = self.focused_all_files(window, cx) {
+            self.close_all_files(&search, window, cx);
+            return;
+        }
         let target = self.active_session().cloned();
 
         let Some(session) = target else {
@@ -805,6 +835,7 @@ impl WatchTower {
         self.open_sessions
             .retain(|s| s.entity_id() != session.entity_id());
         self.prune_file_keys(window, cx);
+        self.update_all_files(window, cx);
         if self.open_sessions.is_empty() {
             self.last_tab_closed(window, cx);
         }
@@ -816,12 +847,22 @@ impl WatchTower {
         cx.notify();
     }
 
-    fn refresh_active_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let groups = self
-            .dock_area
+    fn tab_groups(&self, cx: &App) -> Vec<TabGroup> {
+        self.dock_area
             .read(cx)
             .layout(DockPlacement::Center)
-            .map_or_else(Vec::new, tab_groups);
+            .map_or_else(Vec::new, tab_groups)
+    }
+
+    fn refresh_active_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut groups = self.tab_groups(cx);
+        // The active tab is always a file's, also while another is shown.
+        groups.retain(|group| {
+            group
+                .panels
+                .get(group.active_ix)
+                .is_some_and(|panel| self.session_of(*panel).is_some())
+        });
         let focused = self
             .open_sessions
             .iter()
@@ -832,7 +873,16 @@ impl WatchTower {
                     .contains_focused(window, cx)
             })
             .map(|session| PanelId::from(session.entity_id()));
-        let active = choose_active_panel(&groups, focused, self.active_panel);
+        let active = choose_active_panel(&groups, focused, self.active_panel)
+            .or_else(|| {
+                self.active_panel
+                    .filter(|panel| self.session_of(*panel).is_some())
+            })
+            .or_else(|| {
+                self.open_sessions
+                    .first()
+                    .map(|session| PanelId::from(session.entity_id()))
+            });
         if active != self.active_panel {
             trace!(?active, "Active tab changed");
             self.active_panel = active;
@@ -847,17 +897,17 @@ impl WatchTower {
     }
 
     fn switch_tab(&mut self, target: TabTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let groups = self
-            .dock_area
-            .read(cx)
-            .layout(DockPlacement::Center)
-            .map_or_else(Vec::new, tab_groups);
-        let group = groups
-            .iter()
-            .find(|group| {
-                self.active_panel
-                    .is_some_and(|active| group.panels.contains(&active))
-            })
+        let groups = self.tab_groups(cx);
+        // The search across files has a group of its own unless it was moved,
+        // and there the command is about the files.
+        let searching = self
+            .focused_all_files(window, cx)
+            .map(|search| PanelId::from(search.entity_id()));
+        let group_of = |panel: PanelId| groups.iter().find(|group| group.panels.contains(&panel));
+        let group = searching
+            .and_then(group_of)
+            .filter(|group| group.panels.len() > 1)
+            .or_else(|| self.active_panel.and_then(group_of))
             .or_else(|| groups.first());
         let Some(group) = group else {
             return;
@@ -875,23 +925,245 @@ impl WatchTower {
     /// Moves the focus to a tab that was just shown, as clicking it does, and
     /// makes it the active one. An open dialog keeps the focus.
     fn focus_tab(&mut self, panel: PanelId, window: &mut Window, cx: &mut Context<Self>) {
-        let session = self
-            .open_sessions
-            .iter()
-            .find(|session| PanelId::from(session.entity_id()) == panel);
-        if let Some(session) = session
+        let focus_handle = self
+            .session_of(panel)
+            .map(|session| session.focus_handle(cx))
+            .or_else(|| {
+                self.all_files
+                    .as_ref()
+                    .filter(|search| PanelId::from(search.entity_id()) == panel)
+                    .map(|search| search.focus_handle(cx))
+            });
+        if let Some(focus_handle) = focus_handle
             && !window.has_active_dialog(cx)
         {
-            session.focus_handle(cx).focus(window, cx);
+            focus_handle.focus(window, cx);
         }
         self.refresh_active_panel(window, cx);
     }
 
-    fn active_session(&self) -> Option<&Entity<FileSessionPanel>> {
-        let active = self.active_panel?;
+    fn session_of(&self, panel: PanelId) -> Option<&Entity<FileSessionPanel>> {
         self.open_sessions
             .iter()
-            .find(|session| PanelId::from(session.entity_id()) == active)
+            .find(|session| PanelId::from(session.entity_id()) == panel)
+    }
+
+    fn active_session(&self) -> Option<&Entity<FileSessionPanel>> {
+        self.active_panel.and_then(|panel| self.session_of(panel))
+    }
+}
+
+/// The tab that searches all files.
+impl WatchTower {
+    /// Shows the tab, opening it below the files if it isn't open, and puts
+    /// the focus in its query field.
+    fn show_all_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_sessions.is_empty() {
+            debug!("No files are open to search");
+            return;
+        }
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let search = match &self.all_files {
+            Some(search) => {
+                let panel = PanelId::from(search.entity_id());
+                self.dock_area
+                    .update(cx, |area, cx| area.select_panel(panel, window, cx));
+                search.clone()
+            }
+            None => self.open_all_files(window, cx),
+        };
+        search.update(cx, |search, cx| search.focus_input(window, cx));
+        cx.notify();
+    }
+
+    fn open_all_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<AllFilesSearch> {
+        info!("Opening the search across files");
+        let search = cx.new(|cx| AllFilesSearch::new(window, cx));
+        let panel = PanelId::from(search.entity_id());
+        self.add_all_files(search.clone(), window, cx);
+        // The dock adds a tab to its first group and shows it there. Moving it
+        // out leaves another of the group's tabs shown than before.
+        let shown = displayed_panels(&self.tab_groups(cx)).first().copied();
+        let view = panel_handle(search.clone());
+        self.dock_area.update(cx, |area, cx| {
+            area.add_panel_view(view, DockPlacement::Center, None, window, cx);
+            let Some(root) = area
+                .layout(DockPlacement::Center)
+                .map(|layout| layout.root().id())
+            else {
+                return;
+            };
+            let below = InsertTarget::Split {
+                node: root,
+                placement: Placement::Bottom,
+                size: Some(SEARCH_PANE_HEIGHT + TAB_BAR_HEIGHT),
+            };
+            area.move_panel(panel, below, window, cx);
+            if let Some(shown) = shown {
+                area.select_panel(shown, window, cx);
+            }
+        });
+        self.update_all_files(window, cx);
+        search
+    }
+
+    fn add_all_files(&mut self, search: Entity<AllFilesSearch>, window: &Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(
+            &search,
+            window,
+            |this, _, result: &OpenResult, window, cx| this.show_result(*result, window, cx),
+        )
+        .detach();
+        cx.subscribe_in(&search, window, |this, _, _: &Dismissed, window, cx| {
+            if let Some(active) = this.active_panel {
+                this.dock_area
+                    .update(cx, |area, cx| area.select_panel(active, window, cx));
+                this.focus_tab(active, window, cx);
+            }
+        })
+        .detach();
+        self.all_files = Some(search);
+    }
+
+    /// Tells the search which files are open, in the order of their tabs.
+    /// Without files there is nothing to search, so its tab closes.
+    fn update_all_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = self.all_files.clone() else {
+            return;
+        };
+        let panel = PanelId::from(search.entity_id());
+        if self.dock_area.read(cx).panel(panel).is_none() {
+            debug!("The search across files was closed");
+            self.all_files = None;
+            return;
+        }
+        if self.open_sessions.is_empty() {
+            self.close_all_files(&search, window, cx);
+            return;
+        }
+        let sessions: Vec<&Entity<FileSessionPanel>> = self
+            .tab_groups(cx)
+            .iter()
+            .flat_map(|group| &group.panels)
+            .filter_map(|panel| self.session_of(*panel))
+            .collect();
+        let paths: Vec<PathBuf> = sessions
+            .iter()
+            .map(|session| session.read(cx).path().to_path_buf())
+            .collect();
+        let files = sessions
+            .iter()
+            .zip(tab_labels(&paths))
+            .zip(&paths)
+            .map(|((session, label), path)| ResultFile {
+                id: session.entity_id(),
+                path: path.clone(),
+                label: match label.parent {
+                    Some(parent) => format!("{parent}/{}", label.name).into(),
+                    None => label.name.into(),
+                },
+                buffer: session.read(cx).buffer().downgrade(),
+            })
+            .collect();
+        search.update(cx, |search, cx| search.set_files(files, cx));
+    }
+
+    fn close_all_files(&mut self, search: &Entity<AllFilesSearch>, window: &mut Window, cx: &mut Context<Self>) {
+        info!("Closing the search across files");
+        self.all_files = None;
+        self.dock_area.update(cx, |area, cx| {
+            area.remove_panel(search.clone(), window, cx);
+        });
+        if let Some(active) = self.active_panel {
+            self.focus_tab(active, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn focused_all_files(&self, window: &Window, cx: &App) -> Option<Entity<AllFilesSearch>> {
+        self.all_files
+            .as_ref()
+            .filter(|search| search.focus_handle(cx).contains_focused(window, cx))
+            .cloned()
+    }
+
+    /// Shows a result in its file's tab. The focus stays in the results, to go
+    /// on to the next, unless the file's tab now covers them.
+    fn show_result(&mut self, result: OpenResult, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = PanelId::from(result.file);
+        let Some(session) = self.session_of(panel).cloned() else {
+            debug!("The result's file was closed");
+            return;
+        };
+        self.dock_area
+            .update(cx, |area, cx| area.select_panel(panel, window, cx));
+        self.active_panel = Some(panel);
+        session.update(cx, |session, cx| {
+            session.jump_to_line(result.line_index, cx);
+        });
+        let displayed = displayed_panels(&self.tab_groups(cx));
+        let covered = self
+            .all_files
+            .as_ref()
+            .is_some_and(|search| !displayed.contains(&PanelId::from(search.entity_id())));
+        if covered {
+            self.focus_tab(panel, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Moves a file's new tab to the other files if the dock put it in a group
+    /// that only has the search across files.
+    fn keep_beside_files(&self, new_tab: PanelId, window: &mut Window, cx: &mut Context<Self>) {
+        let is_other_file = |panel: &PanelId| *panel != new_tab && self.session_of(*panel).is_some();
+        let groups = self.tab_groups(cx);
+        let among_files = groups
+            .iter()
+            .any(|group| group.panels.contains(&new_tab) && group.panels.iter().any(is_other_file));
+        let Some(file) = groups
+            .iter()
+            .flat_map(|group| &group.panels)
+            .copied()
+            .find(is_other_file)
+            .filter(|_| !among_files)
+        else {
+            return;
+        };
+        self.dock_area.update(cx, |area, cx| {
+            let node = area
+                .layout(DockPlacement::Center)
+                .and_then(|layout| layout.find_panel_node(file));
+            if let Some(node) = node {
+                let target = InsertTarget::Tabs {
+                    node,
+                    ix: None,
+                    activate: true,
+                };
+                area.move_panel(new_tab, target, window, cx);
+            }
+        });
+    }
+
+    /// Commands about a log, given while the focus isn't in a file's tab, are
+    /// for the active one.
+    fn on_log_actions(root: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        root.on_action(cx.listener(|this, _: &ToggleTailFollow, _, cx| {
+            if let Some(session) = this.active_session() {
+                session.update(cx, |session, cx| session.toggle_follow(cx));
+            }
+        }))
+        .on_action(cx.listener(|this, _: &JumpToTop, _, cx| {
+            if let Some(session) = this.active_session() {
+                session.update(cx, |session, cx| session.jump_to_top(cx));
+            }
+        }))
+        .on_action(cx.listener(|this, _: &JumpToBottom, _, cx| {
+            if let Some(session) = this.active_session() {
+                session.update(cx, |session, cx| session.jump_to_bottom(cx));
+            }
+        }))
     }
 }
 
@@ -1006,7 +1278,10 @@ impl Render for WatchTower {
             .on_action(cx.listener(|this, _: &ClearRecentFiles, _, cx| {
                 this.session.update(cx, SessionStore::clear_recent_files);
             }));
-        Self::on_tab_actions(root, cx)
+        let root = root.on_action(cx.listener(|this, _: &SearchAllFiles, window, cx| {
+            this.show_all_files(window, cx);
+        }));
+        Self::on_tab_actions(Self::on_log_actions(root, cx), cx)
             .children(self.menu_bar.clone())
             .child(
                 div()
@@ -1076,14 +1351,19 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
 
 #[cfg(test)]
 mod tests {
-    use super::{TabGroup, TabTarget, WatchTower, choose_active_panel, displayed_panels, file_key, target_tab};
-    use crate::commands::actions::CloseActiveTab;
+    use super::{
+        TabGroup, TabTarget, WatchTower, choose_active_panel, displayed_panels, file_key, tab_groups, target_tab,
+    };
+    use crate::commands::actions::{CloseActiveTab, SearchAllFiles};
+    use crate::controls::display_file_name;
+    use crate::search::all_files::AllFilesSearch;
     use crate::session::file_session_panel::FileSessionPanel;
     use crate::session_state::{SavedWindow, SessionStore};
     use crate::style::SEARCH_PANE_HEIGHT;
+    use gpui_kit::component::Placement;
     use gpui_kit::component::Root;
-    use gpui_kit::component::dock::{DockPlacement, panel_handle};
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::component::dock::{DockPlacement, InsertTarget, panel_handle};
+    use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
     use rstest::rstest;
     use std::path::Path;
 
@@ -1162,7 +1442,7 @@ mod tests {
             app.update_in(cx, |app, window, cx| {
                 let session = cx.new(|cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
                 let panel = PanelId::from(session.entity_id());
-                app.open_sessions.push(session.clone());
+                app.add_session(session.clone(), dir.join(name), cx);
                 app.dock_area.update(cx, |area, cx| {
                     area.add_panel_view(
                         panel_handle(session),
@@ -1506,5 +1786,209 @@ mod tests {
             choose_active_panel(&groups, None, Some(PanelId::from_u64(2))),
             Some(PanelId::from_u64(3))
         );
+    }
+
+    fn settle(cx: &gpui_kit::VisualTestContext) {
+        for _ in 0..3 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+    }
+
+    /// Opens the search across files with the command, and types `query`.
+    fn search_all(
+        app: &gpui_kit::Entity<WatchTower>,
+        query: &str,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) -> gpui_kit::Entity<AllFilesSearch> {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.dispatch_action(SearchAllFiles);
+        settle(cx);
+        cx.update(|window, cx| window.input(query, cx));
+        settle(cx);
+        app.read_with(cx, |app, _| app.all_files.clone())
+            .expect("the search is open")
+    }
+
+    fn focused(view: &gpui_kit::Entity<impl gpui_kit::Focusable>, cx: &mut gpui_kit::VisualTestContext) -> bool {
+        cx.update(|window, cx| view.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    fn focus_active(app: &gpui_kit::Entity<WatchTower>, cx: &mut gpui_kit::VisualTestContext) {
+        let active = app
+            .read_with(cx, |app, _| app.active_session().cloned())
+            .expect("a file is active");
+        cx.update(|window, cx| active.focus_handle(cx).focus(window, cx));
+        cx.run_until_parked();
+    }
+
+    fn active_name(app: &gpui_kit::Entity<WatchTower>, cx: &gpui_kit::VisualTestContext) -> Option<String> {
+        app.read_with(cx, |app, cx| {
+            let session = app.active_session()?;
+            Some(display_file_name(session.read(cx).path()))
+        })
+    }
+
+    fn panels(app: &gpui_kit::Entity<WatchTower>, cx: &gpui_kit::VisualTestContext) -> Vec<TabGroup> {
+        app.read_with(cx, WatchTower::tab_groups)
+    }
+
+    #[gpui_kit::test]
+    fn the_search_across_files_opens_below_them_and_is_no_file(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        click(cx, ("session-tab", 1_usize));
+        let search = search_all(&app, "one", cx);
+
+        let groups = panels(&app, cx);
+        assert_eq!(groups.len(), 2, "a group of its own");
+        assert_eq!(groups[0].panels.len(), 3);
+        assert_eq!(groups[0].active_ix, 1, "the same file is shown");
+        assert_eq!(groups[1].panels, [PanelId::from(search.entity_id())]);
+        assert!(focused(&search, cx));
+        assert_eq!(active_name(&app, cx).as_deref(), Some("b.log"));
+        assert_eq!(app.read_with(cx, |app, _| app.tab_count()), 3);
+        let shown = search.read_with(cx, |search, cx| search.results_view().read(cx).shown());
+        assert_eq!(
+            shown,
+            ["a.log", "b.log", "c.log"].map(|name| (name.to_owned(), 0))
+        );
+
+        cx.dispatch_action(SearchAllFiles);
+        settle(cx);
+        assert_eq!(panels(&app, cx), groups, "it opens once");
+        cx.update(crate::test_support::assert_controls_are_named);
+
+        cx.dispatch_action(CloseActiveTab);
+        settle(cx);
+        assert!(app.read_with(cx, |app, _| app.all_files.is_none()));
+        assert_eq!(app.read_with(cx, |app, _| app.tab_count()), 3);
+        assert_eq!(panels(&app, cx).len(), 1);
+        let active = app.read_with(cx, |app, _| app.active_session().cloned());
+        assert!(focused(&active.expect("a file is active"), cx));
+    }
+
+    #[gpui_kit::test]
+    fn choosing_a_result_shows_its_file_and_keeps_the_focus(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        let search = search_all(&app, "one", cx);
+        for name in ["a.log", "b.log", "c.log", "a.log"] {
+            press(cx, "enter");
+            assert_eq!(active_name(&app, cx).as_deref(), Some(name));
+            assert!(focused(&search, cx));
+        }
+        cx.dispatch_action(crate::commands::actions::PreviousMatch);
+        settle(cx);
+        assert_eq!(active_name(&app, cx).as_deref(), Some("c.log"));
+        click(cx, ("search-file-row", 1_usize));
+        assert_eq!(active_name(&app, cx).as_deref(), Some("b.log"));
+        assert!(focused(&search, cx));
+
+        cx.dispatch_action(crate::commands::actions::DismissSearch);
+        settle(cx);
+        assert!(!focused(&search, cx), "the log has the focus");
+        assert!(app.read_with(cx, |app, _| app.all_files.is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn moved_among_the_files_the_search_is_covered_by_the_result(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log"]);
+        let search = search_all(&app, "one", cx);
+        let panel = PanelId::from(search.entity_id());
+        app.update_in(cx, |app, window, cx| {
+            app.dock_area.update(cx, |area, cx| {
+                let layout = area.layout(DockPlacement::Center).expect("a layout");
+                let file = tab_groups(layout)[0].panels[0];
+                let node = layout.find_panel_node(file).expect("the files' group");
+                let target = InsertTarget::Tabs {
+                    node,
+                    ix: None,
+                    activate: true,
+                };
+                area.move_panel(panel, target, window, cx);
+            });
+            app.focus_tab(panel, window, cx);
+        });
+        settle(cx);
+        assert_eq!(panels(&app, cx).len(), 1);
+        assert!(
+            active_name(&app, cx).is_some(),
+            "a file is active while the search is shown"
+        );
+        search.update_in(cx, |search, window, cx| search.focus_input(window, cx));
+        press(cx, "enter");
+        settle(cx);
+        assert_eq!(active_name(&app, cx).as_deref(), Some("a.log"));
+        assert!(!focused(&search, cx));
+        let results = search.read_with(cx, |search, cx| search.results_view().read(cx).len());
+        assert_eq!(results, 2, "the results are kept");
+    }
+
+    #[gpui_kit::test]
+    fn the_search_across_files_closes_with_the_last_file(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log"]);
+        let search = search_all(&app, "one", cx);
+        focus_active(&app, cx);
+        cx.dispatch_action(CloseActiveTab);
+        settle(cx);
+        let shown = search.read_with(cx, |search, cx| search.results_view().read(cx).shown());
+        assert_eq!(shown.len(), 1, "a closed file's matches go");
+
+        focus_active(&app, cx);
+        cx.dispatch_action(CloseActiveTab);
+        settle(cx);
+        assert!(app.read_with(cx, |app, _| app.all_files.is_none()
+            && app.open_sessions.is_empty()));
+        let root = app.read_with(cx, |app, _| app.focus_handle.clone());
+        assert!(cx.update(|window, _| root.is_focused(window)));
+        cx.dispatch_action(SearchAllFiles);
+        settle(cx);
+        assert!(
+            app.read_with(cx, |app, _| app.all_files.is_none()),
+            "nothing to search"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_new_file_opens_beside_the_others_not_the_search(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log"]);
+        let search = search_all(&app, "one", cx);
+        let panel = PanelId::from(search.entity_id());
+        // Puts the search above the files, in the dock's first group.
+        app.update_in(cx, |app, window, cx| {
+            app.dock_area.update(cx, |area, cx| {
+                let root = area
+                    .layout(DockPlacement::Center)
+                    .expect("a layout")
+                    .root()
+                    .id();
+                let target = InsertTarget::Split {
+                    node: root,
+                    placement: Placement::Top,
+                    size: None,
+                };
+                area.move_panel(panel, target, window, cx);
+            });
+        });
+        settle(cx);
+        assert_eq!(panels(&app, cx)[0].panels, [panel]);
+
+        let path = tmp.path().join("b.log");
+        std::fs::write(&path, "one\none\n").expect("write the log");
+        app.update_in(cx, |app, window, cx| {
+            app.open_resolved(path.clone(), path, window, cx);
+        });
+        settle(cx);
+        let groups = panels(&app, cx);
+        assert_eq!(groups[0].panels, [panel]);
+        assert_eq!(groups[1].panels.len(), 2);
+        assert_eq!(active_name(&app, cx).as_deref(), Some("b.log"));
+        let shown = search.read_with(cx, |search, cx| search.results_view().read(cx).len());
+        assert_eq!(shown, 3, "it is searched too");
     }
 }

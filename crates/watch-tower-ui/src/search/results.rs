@@ -22,38 +22,46 @@ use crate::commands::actions::{
     SelectPreviousPage, SelectPreviousRow,
 };
 use crate::commands::registry::SEARCH_RESULTS_CONTEXT;
-use crate::controls::focus_outline;
+use crate::controls::{display_path, focus_outline, middle_ellipsis};
+use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::session::clipboard::finish_copy;
 use crate::session::file_buffer::FileBufferModel;
-use crate::session::line_gutter::gutter_width;
+use crate::session::line_gutter::{GutterColors, gutter_width};
 use crate::session::line_render::shown_text;
 use crate::session::log_output_view::{
     FollowChange, SearchMatcher, UserScrollbar, follow_after_user_scroll, search_ranges, shows_end,
 };
 use crate::session::log_row::{
-    HorizontalScroll, RestrictScrollAxis as _, RowContext, RowSpec, is_measure_pass, render_row,
+    HorizontalScroll, ROW_GROUP, RestrictScrollAxis as _, RowContext, RowSpec, is_measure_pass, render_row,
 };
 use crate::session::row_selection::{Movement, RowMove, RowSelection, moved_row};
 use crate::state::AppState;
-use crate::style::{ContentMetrics, whole_rows};
-use gpui_kit::component::ActiveTheme as _;
+use crate::style::{ContentMetrics, NARROW_WINDOW_WIDTH, whole_rows};
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    App, Context, Div, EntityId, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Role, ScrollEvent, ScrollStrategy, Stateful,
-    Styled as _, Task, TestSupportExt as _, UniformList, UniformListScrollHandle, WeakEntity, Window, div, point,
-    prelude::*, px, uniform_list,
+    App, Context, Div, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Role, ScrollEvent, ScrollStrategy,
+    SharedString, Stateful, Styled as _, Task, TestSupportExt as _, UniformList, UniformListScrollHandle, WeakEntity,
+    Window, div, point, prelude::*, px, uniform_list,
 };
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use tracing::{debug, trace};
 use watch_tower_config::error_field;
-use watch_tower_localization::translate;
-use watch_tower_search::SearchMatch;
+use watch_tower_localization::{format_line_number, isolate, translate};
+use watch_tower_search::{SearchMatch, matches_per_file};
 use watch_tower_tail::{LineCopy, LineCopyError, MAX_COPY_BYTES};
+
+/// How much of a file's name its rows have room for.
+const FILE_NAME_CHARS: usize = 20;
+const NARROW_FILE_NAME_CHARS: usize = 12;
+const FILE_NAME_PADDING: f32 = 17.0;
 
 /// A file whose matches are listed.
 #[derive(Debug, Clone)]
@@ -61,6 +69,9 @@ pub struct ResultFile {
     /// Identifies the file while it is open, whatever its path or place among
     /// the tabs.
     pub id: EntityId,
+    pub path: PathBuf,
+    /// Its name as shown beside its matches when several files are listed.
+    pub label: SharedString,
     pub buffer: WeakEntity<FileBufferModel>,
 }
 
@@ -89,6 +100,8 @@ pub struct OpenResult {
 #[derive(Debug)]
 pub struct SearchResultsView {
     files: Vec<FileResults>,
+    /// Whether each row shows its file's name.
+    names_files: bool,
     /// The height of the rows last drawn, to keep them in place when others
     /// are added above.
     row_height: Pixels,
@@ -104,17 +117,26 @@ pub struct SearchResultsView {
 }
 
 impl SearchResultsView {
-    pub fn new(files: Vec<ResultFile>, cx: &Context<Self>) -> Self {
-        trace!(files = files.len(), "Created a search results list");
+    /// A list of one file's matches.
+    pub fn new(file: ResultFile, cx: &Context<Self>) -> Self {
+        let results = FileResults {
+            file,
+            first_row: 0,
+            matches: Vec::new(),
+        };
         Self {
-            files: files
-                .into_iter()
-                .map(|file| FileResults {
-                    file,
-                    first_row: 0,
-                    matches: Vec::new(),
-                })
-                .collect(),
+            files: vec![results],
+            names_files: false,
+            ..Self::across_files(cx)
+        }
+    }
+
+    /// A list of the matches in several files, whose rows name their file.
+    pub fn across_files(cx: &Context<Self>) -> Self {
+        trace!("Created a search results list");
+        Self {
+            files: Vec::new(),
+            names_files: true,
             row_height: px(0.0),
             matcher: None,
             scroll_handle: UniformListScrollHandle::new(),
@@ -140,14 +162,32 @@ impl SearchResultsView {
         self.len() == 0
     }
 
-    /// The match a row shows, and the file it is in.
-    fn row(&self, row_ix: usize) -> Option<(&ResultFile, &SearchMatch)> {
+    /// How many files have matches.
+    #[must_use]
+    pub fn matched_files(&self) -> usize {
+        self.files
+            .iter()
+            .filter(|results| !results.matches.is_empty())
+            .count()
+    }
+
+    /// Each row's file name and line, for tests that drive a whole tab.
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> Vec<(String, usize)> {
+        (0..self.len())
+            .filter_map(|row| self.row(row))
+            .map(|(results, found)| (results.file.label.to_string(), found.line_index))
+            .collect()
+    }
+
+    /// The match a row shows, and the results of the file it is in.
+    fn row(&self, row_ix: usize) -> Option<(&FileResults, &SearchMatch)> {
         let ix = self
             .files
             .partition_point(|results| results.rows().end <= row_ix);
         let results = self.files.get(ix)?;
         let found = results.matches.get(row_ix - results.first_row)?;
-        Some((&results.file, found))
+        Some((results, found))
     }
 
     /// Changes the matches, and keeps the selection and what is in view on the
@@ -250,8 +290,72 @@ impl SearchResultsView {
             self.follow = Follow::On;
         }
         self.h_scroll.reset();
-        self.scroll_to_newest();
+        if self.names_files {
+            // The end of the list is only the newest line of the last file.
+            self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+        } else {
+            self.scroll_to_newest();
+        }
         cx.notify();
+    }
+
+    /// Lists these files' matches, in this order. Files already listed keep
+    /// their matches.
+    pub fn set_files(&mut self, files: Vec<ResultFile>, cx: &mut Context<Self>) {
+        self.rearrange(|listed| {
+            let mut before = std::mem::take(listed);
+            *listed = files
+                .into_iter()
+                .map(|file| {
+                    let matches = before
+                        .iter_mut()
+                        .find(|results| results.file.id == file.id)
+                        .map_or_default(|results| std::mem::take(&mut results.matches));
+                    FileResults {
+                        file,
+                        first_row: 0,
+                        matches,
+                    }
+                })
+                .collect();
+        });
+        cx.notify();
+    }
+
+    /// Replaces one file's matches, as when it was searched again from its
+    /// start.
+    pub fn replace_matches(&mut self, file: EntityId, matches: Vec<SearchMatch>, cx: &mut Context<Self>) {
+        self.rearrange(|files| {
+            if let Some(results) = files.iter_mut().find(|results| results.file.id == file) {
+                results.matches = matches;
+            }
+        });
+        cx.notify();
+    }
+
+    /// Keeps at most `total` matches, shared between the files. Returns the
+    /// files that lost some.
+    pub fn share_limit(&mut self, total: usize, cx: &mut Context<Self>) -> Vec<EntityId> {
+        let counts = self.files.iter().map(|results| results.matches.len());
+        let Some(limit) = matches_per_file(counts, total) else {
+            return Vec::new();
+        };
+        let mut cut = Vec::new();
+        self.rearrange(|files| {
+            for results in files {
+                if results.matches.len() > limit {
+                    results.matches.truncate(limit);
+                    cut.push(results.file.id);
+                }
+            }
+        });
+        debug!(
+            limit,
+            files = cut.len(),
+            "Shortened the results of files with many matches"
+        );
+        cx.notify();
+        cut
     }
 
     /// Keeps the newest match in view while following, so reading older
@@ -317,7 +421,7 @@ impl SearchResultsView {
     fn copy_rows(&mut self, rows: Vec<usize>, window: &Window, cx: &Context<Self>) {
         let lines = rows.len();
         let mut copies: Vec<(&ResultFile, Vec<CopyPiece>)> = Vec::new();
-        for (file, found) in rows.into_iter().filter_map(|ix| self.row(ix)) {
+        for (FileResults { file, .. }, found) in rows.into_iter().filter_map(|ix| self.row(ix)) {
             let piece = CopyPiece {
                 shown: shown_text(&found.text, found.truncated).into_owned(),
                 cut_line: found.truncated.then_some(found.line_index),
@@ -364,11 +468,11 @@ impl SearchResultsView {
     }
 
     fn open_result(&self, row_ix: usize, cx: &mut Context<Self>) {
-        let Some((file, found)) = self.row(row_ix) else {
+        let Some((results, found)) = self.row(row_ix) else {
             return;
         };
         let result = OpenResult {
-            file: file.id,
+            file: results.file.id,
             line_index: found.line_index,
         };
         debug!(
@@ -500,6 +604,7 @@ impl SearchResultsView {
         count: usize,
         metrics: ContentMetrics,
         gutter: Pixels,
+        file_column: Option<FileColumn>,
         focused: bool,
         cx: &Context<Self>,
     ) -> UniformList {
@@ -522,8 +627,8 @@ impl SearchResultsView {
                 let mut widest = px(0.0);
                 let measured_range = visible_range.clone();
                 let rows = visible_range
-                    .filter_map(|ix| view.row(ix).map(|(_, found)| (ix, found)))
-                    .map(|(ix, mat)| {
+                    .filter_map(|ix| view.row(ix).map(|(results, found)| (ix, results, found)))
+                    .map(|(ix, results, mat)| {
                         let row = row_cx.prepare(&shown_text(&mat.text, mat.truncated));
                         widest = widest.max(row_cx.text_width(&row.line));
                         let search = search_ranges(view.matcher.as_ref(), &row.line.text);
@@ -539,20 +644,25 @@ impl SearchResultsView {
                             search,
                             current_search: current.then_some(0),
                         };
-                        render_row(spec, &row_cx)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                    window.focus(&this.focus_handle, cx);
-                                    this.handle_row_click(
-                                        ix,
-                                        ev.modifiers.shift,
-                                        ev.modifiers.platform || ev.modifiers.control,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .test_support()
+                        let selected = spec.selected;
+                        let row = render_row(spec, &row_cx);
+                        let row = match &file_column {
+                            Some(column) => column.render_row(row, results, ix, mat.line_index + 1, selected),
+                            None => row,
+                        };
+                        row.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                window.focus(&this.focus_handle, cx);
+                                this.handle_row_click(
+                                    ix,
+                                    ev.modifiers.shift,
+                                    ev.modifiers.platform || ev.modifiers.control,
+                                    cx,
+                                );
+                            }),
+                        )
+                        .test_support()
                     })
                     .collect::<Vec<_>>();
                 if !is_measure_pass(&measured_range, count) {
@@ -653,6 +763,105 @@ fn results_text(copies: &[FileCopy], limit: usize) -> Result<String, LineCopyErr
     Ok(lines.join("\n"))
 }
 
+/// The column naming the file each match is in.
+#[derive(Debug)]
+struct FileColumn {
+    width: Pixels,
+    max_chars: usize,
+    metrics: ContentMetrics,
+    background: Hsla,
+    border: Hsla,
+    name: Hsla,
+    /// A file's first row stands out, to show where its matches start.
+    first_name: Hsla,
+}
+
+impl FileColumn {
+    fn new(metrics: &ContentMetrics, window: &Window, cx: &App) -> Self {
+        let max_chars = if window.viewport_size().width < NARROW_WINDOW_WIDTH {
+            NARROW_FILE_NAME_CHARS
+        } else {
+            FILE_NAME_CHARS
+        };
+        let theme = cx.theme();
+        let background = GutterColors::from_theme(theme).background;
+        let opaque = theme.background.blend(background);
+        Self {
+            width: max_chars * metrics.digit_advance + px(FILE_NAME_PADDING),
+            max_chars,
+            metrics: metrics.clone(),
+            background,
+            border: theme.border,
+            name: ensure_contrast(theme.muted_foreground, opaque, MIN_TEXT_CONTRAST),
+            first_name: ensure_contrast(theme.foreground, opaque, MIN_TEXT_CONTRAST),
+        }
+    }
+
+    fn render_row(
+        &self,
+        row: Stateful<Div>,
+        results: &FileResults,
+        ix: usize,
+        line_number: usize,
+        selected: bool,
+    ) -> Stateful<Div> {
+        let file = &results.file;
+        let first = ix == results.first_row;
+        let first_name = self.first_name;
+        let path = display_path(&file.path);
+        let name = div()
+            .id(("search-row-file", ix))
+            .flex()
+            .items_center()
+            .h_full()
+            .w(self.width)
+            .flex_shrink_0()
+            .px_2()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .bg(self.background)
+            .border_r_1()
+            .border_color(self.border)
+            .font_family(self.metrics.font_family.clone())
+            .text_size(self.metrics.gutter_font_size)
+            .text_color(if first || selected {
+                first_name
+            } else {
+                self.name
+            })
+            .when(first, |cell| cell.font_weight(FontWeight::MEDIUM))
+            .when(selected, |cell| cell.font_weight(FontWeight::SEMIBOLD))
+            .group_hover(ROW_GROUP, move |cell| cell.text_color(first_name))
+            .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+            .child(middle_ellipsis(&file.label, self.max_chars));
+        h_flex()
+            .id(("search-file-row", ix))
+            .role(Role::ListBoxOption)
+            .aria_label(translate!("search-result-label", {
+                "file" => isolate(&file.label),
+                "line" => format_line_number(line_number),
+            }))
+            .aria_selected(selected)
+            .group(ROW_GROUP)
+            .relative()
+            .w_full()
+            .h(self.metrics.row_height)
+            .child(name)
+            .child(div().flex_1().min_w_0().child(row))
+            .when(first && ix > 0, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.0))
+                        .bg(self.border),
+                )
+            })
+    }
+}
+
 impl EventEmitter<OpenResult> for SearchResultsView {}
 
 impl Focusable for SearchResultsView {
@@ -680,7 +889,12 @@ impl Render for SearchResultsView {
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
         let focused = self.focus_handle.contains_focused(window, cx);
-        let list = self.render_list(count, metrics, gutter, focused, cx);
+        let file_column = self
+            .names_files
+            .then(|| FileColumn::new(&metrics, window, cx));
+        // Where the scrolled text starts.
+        let text_left = gutter + file_column.as_ref().map_or(px(0.0), |column| column.width);
+        let list = self.render_list(count, metrics, gutter, file_column, focused, cx);
         let theme = cx.theme();
 
         let root = div()
@@ -721,7 +935,7 @@ impl Render for SearchResultsView {
                     .top_0()
                     .bottom_0()
                     .right_0()
-                    .left(gutter)
+                    .left(text_left)
                     .child(self.h_scroll.measure()),
             )
             .child(list)
@@ -734,7 +948,7 @@ impl Render for SearchResultsView {
                     .absolute()
                     .bottom_0()
                     .right_0()
-                    .left(gutter)
+                    .left(text_left)
                     .h(px(12.0))
                     .child(Scrollbar::horizontal(&self.h_scroll)),
             )
@@ -758,16 +972,83 @@ mod tests {
     fn file(id: u64) -> ResultFile {
         ResultFile {
             id: EntityId::from(id),
+            path: PathBuf::from(format!("/logs/{id}.log")),
+            label: format!("{id}.log").into(),
             buffer: WeakEntity::new_invalid(),
         }
+    }
+
+    #[gpui_kit::test]
+    fn rows_in_view_stay_in_view_when_others_are_added_above(cx: &mut gpui_kit::TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(tmp.path()));
+        });
+        let files = [file(1), file(2)];
+        let [first, second] = files.each_ref().map(|file| file.id);
+        let (view, cx) = cx.add_window_view(|_, cx| SearchResultsView::across_files(cx));
+        view.update(cx, |view, cx| {
+            view.set_files(files.to_vec(), cx);
+            let matches = [
+                (first, (0..200).map(found).collect()),
+                (second, (0..200).map(found).collect()),
+            ];
+            view.set_matches(matches, None, cx);
+        });
+        cx.run_until_parked();
+        let top_row = |view: &SearchResultsView| {
+            let offset = view.scroll_handle.0.borrow().base_handle.offset();
+            whole_rows(-offset.y, view.row_height)
+        };
+        view.update(cx, |view, cx| {
+            assert_eq!(top_row(view), 0);
+            view.append_matches(first, vec![found(200)], cx);
+            assert_eq!(top_row(view), 0, "a list at its top stays there");
+
+            let offset = point(px(0.0), -(view.row_height * 250.0));
+            view.scroll_handle.0.borrow().base_handle.set_offset(offset);
+            view.append_matches(first, vec![found(201), found(202)], cx);
+            assert_eq!(top_row(view), 252);
+            view.append_matches(second, vec![found(200)], cx);
+            assert_eq!(top_row(view), 252, "added below");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn files_share_the_limit_and_keep_their_matches_when_reordered(cx: &mut gpui_kit::TestAppContext) {
+        let files = [file(1), file(2)];
+        let [first, second] = files.each_ref().map(|file| file.id);
+        let view = cx.new(|cx| SearchResultsView::across_files(cx));
+        view.update(cx, |view, cx| {
+            view.set_files(files.to_vec(), cx);
+            view.set_matches(
+                [(first, (0..9).map(found).collect()), (second, vec![found(3)])],
+                None,
+                cx,
+            );
+            assert_eq!(view.share_limit(10, cx), [], "all fit");
+            assert_eq!(view.share_limit(6, cx), [first]);
+            assert_eq!((view.len(), view.matched_files()), (6, 2));
+
+            view.step(false, cx);
+            assert_eq!(view.current(), Some(5), "the second file's match");
+            let [one, two] = files;
+            view.set_files(vec![two, one], cx);
+            assert_eq!(view.current(), Some(0));
+            view.replace_matches(second, Vec::new(), cx);
+            assert_eq!(view.current(), None);
+            assert_eq!((view.len(), view.matched_files()), (5, 1));
+        });
     }
 
     #[gpui_kit::test]
     fn matches_added_to_a_file_leave_the_selection_on_its_match(cx: &mut gpui_kit::TestAppContext) {
         let files = [file(1), file(2), file(3)];
         let [first, second, third] = files.each_ref().map(|file| file.id);
-        let view = cx.new(|cx| SearchResultsView::new(files.to_vec(), cx));
+        let view = cx.new(|cx| SearchResultsView::across_files(cx));
         view.update(cx, |view, cx| {
+            view.set_files(files.to_vec(), cx);
             view.set_matches(
                 [(third, vec![found(7)]), (first, vec![found(0), found(4)])],
                 None,
@@ -776,7 +1057,7 @@ mod tests {
             let shown = |view: &SearchResultsView| -> Vec<(EntityId, usize)> {
                 (0..view.len())
                     .filter_map(|row| view.row(row))
-                    .map(|(file, found)| (file.id, found.line_index))
+                    .map(|(results, found)| (results.file.id, found.line_index))
                     .collect()
             };
             assert_eq!(shown(view), [(first, 0), (first, 4), (third, 7)]);
@@ -798,7 +1079,7 @@ mod tests {
     fn appended_matches_are_followed_until_stopped(cx: &mut gpui_kit::TestAppContext) {
         let file = file(1);
         let id = file.id;
-        let view = cx.new(|cx| SearchResultsView::new(vec![file], cx));
+        let view = cx.new(|cx| SearchResultsView::new(file, cx));
         view.update(cx, |view, cx| {
             assert!(!view.is_following(), "off until asked for");
             assert!(!view.append_matches(id, vec![found(0)], cx));

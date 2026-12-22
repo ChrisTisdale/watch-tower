@@ -183,7 +183,13 @@ mod tests {
         vec![
             menu(
                 "menu-edit",
-                &["menu-copy", "menu-select-all", "-", "menu-find"],
+                &[
+                    "menu-copy",
+                    "menu-select-all",
+                    "-",
+                    "menu-find",
+                    "menu-search-all-files",
+                ],
             ),
             menu(
                 "menu-view",

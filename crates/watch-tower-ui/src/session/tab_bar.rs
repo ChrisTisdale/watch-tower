@@ -21,6 +21,7 @@ use crate::controls::middle_ellipsis;
 use crate::controls::{display_file_name, display_path};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::press_focus::focus_on_press;
+use crate::search::all_files::AllFilesSearch;
 use crate::session::file_session_panel::FileSessionPanel;
 use crate::style::{TAB_BAR_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_INSET};
 use crate::window_frame::{CornerButtons, window_drag_region};
@@ -169,10 +170,21 @@ struct TabView {
     path: SharedString,
     active: bool,
     unseen: bool,
+    /// Whether it is the search across files, not a file.
+    searches: bool,
 }
 
 fn new_lines_mark(color: Hsla) -> Div {
     div().size(px(6.0)).flex_shrink_0().rounded_full().bg(color)
+}
+
+/// What a tab shows before its name.
+fn tab_mark(tab: &TabView, color: Hsla) -> Option<AnyElement> {
+    if tab.searches {
+        let icon = gpui_kit::component::Icon::new(IconName::Search).xsmall();
+        return Some(icon.into_any_element());
+    }
+    tab.unseen.then(|| new_lines_mark(color).into_any_element())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -343,6 +355,22 @@ impl SessionTabs {
             .enumerate()
             .map(|(ix, (session, tab_label))| {
                 let active = ix == active_ix;
+                let searches = group
+                    .panels()
+                    .get(ix)
+                    .is_some_and(|panel| panel.view().downcast::<AllFilesSearch>().is_ok());
+                if searches {
+                    let title = AllFilesSearch::title();
+                    return TabView {
+                        ix,
+                        path: title.clone().into(),
+                        label: title,
+                        parent: None,
+                        active,
+                        unseen: false,
+                        searches,
+                    };
+                }
                 let (unseen, path) = session.map_or_else(
                     || (false, SharedString::default()),
                     |session| {
@@ -357,6 +385,7 @@ impl SessionTabs {
                     path,
                     active,
                     unseen,
+                    searches,
                 }
             })
             .collect()
@@ -451,9 +480,7 @@ impl SessionTabs {
             .when(!tab.active, |tab_el| {
                 tab_el.hover(|style| style.bg(theme.tab_active.opacity(0.5)))
             })
-            .when(tab.unseen, |tab_el| {
-                tab_el.child(new_lines_mark(theme.primary))
-            })
+            .children(tab_mark(&tab, theme.primary))
             .child(
                 div()
                     .flex_1()
