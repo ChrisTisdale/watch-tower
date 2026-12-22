@@ -44,7 +44,7 @@ use gpui_kit::{
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::debug;
-use watch_tower_config::MatchOptions;
+use watch_tower_config::{MatchOptions, Toggle};
 use watch_tower_localization::{isolate, translate};
 
 /// The search was dismissed, so the focus goes back to a log.
@@ -150,7 +150,7 @@ impl AllFilesSearch {
             query_input,
             options: MatchOptions {
                 is_regex: defaults.regex,
-                case_sensitive: false,
+                case_sensitive: Toggle::Off,
             },
             launched_query: String::new(),
             searches,
@@ -196,7 +196,7 @@ impl AllFilesSearch {
 
     /// Takes back a saved search. It runs once the files are known.
     pub fn restore(&mut self, saved: SavedSearch, window: &mut Window, cx: &mut Context<Self>) {
-        let live = saved.results != SavedResults::Paused;
+        let live = Toggle::from(saved.results != SavedResults::Paused);
         self.searches
             .update(cx, |searches, cx| searches.set_live(live, cx));
         self.search_for(saved.query.into(), saved.options, window, cx);
@@ -288,7 +288,7 @@ impl AllFilesSearch {
 
     fn toggle_live(&self, cx: &mut Context<Self>) {
         self.searches.update(cx, |searches, cx| {
-            searches.set_live(!searches.is_live(), cx);
+            searches.set_live(!searches.live(), cx);
         });
     }
 
@@ -348,7 +348,7 @@ impl AllFilesSearch {
         let results = self.results_view.read(cx);
         let has_error = searches.problem().is_some();
         let searching = searches.is_searching();
-        let live = searches.is_live();
+        let live = searches.live();
         let can_step = !results.is_empty() && !has_error;
         let query_field = QueryField {
             scope,
@@ -388,7 +388,7 @@ impl AllFilesSearch {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_case_sensitive(cx))),
             )
             .child(
-                bar::all_files_toggle(scope, true, window, cx)
+                bar::all_files_toggle(scope, Toggle::On, window, cx)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(AllFilesToggled))),
             )
             .child(bar::previous_button(scope, can_step).on_click(cx.listener(|this, _, _, cx| this.step(false, cx))))

@@ -38,7 +38,7 @@ use gpui_kit::{
 };
 use std::sync::Arc;
 use tracing::debug;
-use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions, next_highlight_rule_number};
+use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions, Toggle, next_highlight_rule_number};
 use watch_tower_localization::translate;
 
 const TINT_OPACITIES: [u8; 6] = [5, 8, 10, 15, 20, 30];
@@ -104,7 +104,7 @@ fn preview_line(rule: &HighlightRuleConfig, compiled: Option<&CompiledHighlightR
     if let Some(line) = compiled.and_then(|compiled| PREVIEW_SAMPLES.iter().find(|line| compiled.matches(line))) {
         return (*line).to_owned();
     }
-    if !rule.match_options.is_regex && !rule.pattern.trim().is_empty() {
+    if !rule.match_options.is_regex.is_on() && !rule.pattern.trim().is_empty() {
         return format!(
             "2026-12-04T09:00:31Z INFO  [app] {} id=42",
             rule.pattern.trim()
@@ -239,8 +239,8 @@ impl HighlightRulesEditor {
             name_key: None,
             pattern: translate!("settings-new-rule-pattern"),
             match_options: MatchOptions {
-                is_regex: false,
-                case_sensitive: false,
+                is_regex: Toggle::Off,
+                case_sensitive: Toggle::Off,
             },
             enabled: true,
             foreground: Some("theme:info".to_string()),
@@ -465,7 +465,7 @@ impl HighlightRulesEditor {
             .child(
                 toggle_button(
                     Button::new(("rule-regex", ix)),
-                    rule.match_options.is_regex,
+                    rule.match_options.is_regex.is_on(),
                     cx,
                 )
                 .label(translate!("toggle-regex-label"))
@@ -485,7 +485,7 @@ impl HighlightRulesEditor {
             .child(
                 toggle_button(
                     Button::new(("rule-case", ix)),
-                    rule.match_options.case_sensitive,
+                    rule.match_options.case_sensitive.is_on(),
                     cx,
                 )
                 .icon(IconName::CaseSensitive)
@@ -917,8 +917,8 @@ mod tests {
             name_key: None,
             pattern: pattern.to_string(),
             match_options: MatchOptions {
-                is_regex,
-                case_sensitive: false,
+                is_regex: is_regex.into(),
+                case_sensitive: Toggle::Off,
             },
             enabled: false,
             foreground: None,

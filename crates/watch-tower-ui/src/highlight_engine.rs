@@ -300,7 +300,7 @@ impl CompiledHighlightRule {
         trace!(
             rule = %config.name,
             pattern = %config.pattern,
-            is_regex = config.match_options.is_regex,
+            is_regex = config.match_options.is_regex.is_on(),
             "Compiling highlight rule"
         );
         let matcher = if config.enabled && !config.pattern.is_empty() {
@@ -384,6 +384,7 @@ pub fn resolve_row_style(line: &str, rules: &[CompiledHighlightRule], palette: &
 mod tests {
     use super::*;
     use rstest::rstest;
+    use watch_tower_config::Toggle;
 
     use crate::rule_color::ThemeColorToken;
     use crate::theme::level_colors::LevelColors;
@@ -430,12 +431,12 @@ mod tests {
     }
 
     const LITERAL: MatchOptions = MatchOptions {
-        is_regex: false,
-        case_sensitive: true,
+        is_regex: Toggle::Off,
+        case_sensitive: Toggle::On,
     };
     const REGEX: MatchOptions = MatchOptions {
-        is_regex: true,
-        case_sensitive: false,
+        is_regex: Toggle::On,
+        case_sensitive: Toggle::Off,
     };
 
     #[test]

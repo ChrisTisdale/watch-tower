@@ -83,10 +83,12 @@ impl SettingsView {
         switch_row(
             "switch-live-search",
             &LIVE_SEARCH,
-            AppState::search(cx).live,
+            AppState::search(cx).live.is_on(),
             |checked, cx| {
                 debug!(live = checked, "Updating default live search setting");
-                AppState::update(cx, Changed::empty(), |config| config.search.live = checked);
+                AppState::update(cx, Changed::empty(), |config| {
+                    config.search.live = checked.into();
+                });
             },
         )
     }
@@ -95,10 +97,12 @@ impl SettingsView {
         switch_row(
             "switch-regex-search",
             &REGEX_DEFAULT,
-            AppState::search(cx).regex,
+            AppState::search(cx).regex.is_on(),
             |checked, cx| {
                 debug!(regex = checked, "Updating default regex search setting");
-                AppState::update(cx, Changed::empty(), |config| config.search.regex = checked);
+                AppState::update(cx, Changed::empty(), |config| {
+                    config.search.regex = checked.into();
+                });
             },
         )
     }
@@ -107,14 +111,14 @@ impl SettingsView {
         switch_row(
             "switch-all-files-search",
             &ALL_FILES_DEFAULT,
-            AppState::search(cx).all_files,
+            AppState::search(cx).all_files.is_on(),
             |checked, cx| {
                 debug!(
                     all_files = checked,
                     "Updating whether all files are searched by default"
                 );
                 AppState::update(cx, Changed::empty(), |config| {
-                    config.search.all_files = checked;
+                    config.search.all_files = checked.into();
                 });
             },
         )
@@ -149,7 +153,7 @@ mod tests {
         for on in [true, false] {
             cx.update(|window, cx| window.click("switch-all-files-search", cx));
             cx.run_until_parked();
-            expected.all_files = on;
+            expected.all_files = on.into();
             assert_eq!(cx.update(|_, cx| AppState::search(cx).clone()), expected);
             let checked = cx.update(|window, cx| {
                 window.render_frame(cx);

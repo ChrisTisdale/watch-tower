@@ -33,6 +33,7 @@ mod recent_files_config;
 mod search_config;
 mod shortcuts_config;
 mod startup_config;
+mod toggle;
 mod visitor;
 mod windows_config;
 
@@ -65,6 +66,7 @@ use snafu::ResultExt;
 pub use startup_config::{SessionRestore, StartupConfig};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
+pub use toggle::Toggle;
 use toml::de::DeTable;
 use tracing::{debug, info, trace, warn};
 pub use visitor::StringOrI64Visitor;
@@ -610,9 +612,9 @@ mod tests {
         cfg.log_view.tab_width = 8;
         cfg.log_view.ansi = AnsiMode::Strip;
         cfg.log_view.show_whitespace = true;
-        cfg.search.live = true;
-        cfg.search.regex = true;
-        cfg.search.all_files = true;
+        cfg.search.live = Toggle::On;
+        cfg.search.regex = Toggle::On;
+        cfg.search.all_files = Toggle::On;
         cfg.locale.group_line_numbers = true;
         cfg.shortcuts.display = ShortcutDisplay::Text;
         cfg.shortcuts

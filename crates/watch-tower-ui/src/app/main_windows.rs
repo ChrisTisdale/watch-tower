@@ -841,7 +841,7 @@ mod tests {
     use crate::state::Changed;
     use gpui_kit::{Entity, TestAppContext, size};
     use std::path::{Path, PathBuf};
-    use watch_tower_config::{ConfirmClose, MatchOptions};
+    use watch_tower_config::{ConfirmClose, MatchOptions, Toggle};
 
     fn start(state_dir: &Path, cx: &TestAppContext) {
         cx.update(|cx| {
@@ -1230,8 +1230,8 @@ mod tests {
             search: SavedSearch {
                 query: "error".to_owned(),
                 options: MatchOptions {
-                    is_regex: true,
-                    case_sensitive: true,
+                    is_regex: Toggle::On,
+                    case_sensitive: Toggle::On,
                 },
                 results: SavedResults::Live,
             },
@@ -1332,8 +1332,8 @@ mod tests {
         SavedSearch {
             query: "o.e".to_owned(),
             options: MatchOptions {
-                is_regex: true,
-                case_sensitive: true,
+                is_regex: Toggle::On,
+                case_sensitive: Toggle::On,
             },
             results: SavedResults::Paused,
         }
@@ -1368,7 +1368,11 @@ mod tests {
     }
 
     fn search_all_by_default(on: bool, cx: &TestAppContext) {
-        cx.update(|cx| AppState::update(cx, Changed::empty(), |config| config.search.all_files = on));
+        cx.update(|cx| {
+            AppState::update(cx, Changed::empty(), |config| {
+                config.search.all_files = on.into();
+            });
+        });
     }
 
     #[gpui_kit::test]
@@ -1424,7 +1428,7 @@ mod tests {
             &state_dir,
             Vec::new(),
             |config| {
-                config.search.all_files = !on;
+                config.search.all_files = (!on).into();
                 config.startup.restore_search = restore_search;
             },
             second,

@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tracing::{debug, trace, warn};
-use watch_tower_config::{MatchOptions, error_field};
+use watch_tower_config::{MatchOptions, Toggle, error_field};
 use watch_tower_localization::{isolate, translate};
 use watch_tower_search::{MAX_SEARCH_RESULTS, SearchError, SearchProgress, SearchStart, search_file_from};
 
@@ -59,12 +59,12 @@ enum QueryError {
 
 #[must_use]
 pub fn mode_text(options: &MatchOptions) -> String {
-    let kind = if options.is_regex {
+    let kind = if options.is_regex.is_on() {
         translate!("search-scope-regex")
     } else {
         translate!("search-scope-literal")
     };
-    let case = if options.case_sensitive {
+    let case = if options.case_sensitive.is_on() {
         translate!("search-scope-case")
     } else {
         translate!("search-scope-ignore-case")
@@ -109,8 +109,8 @@ pub fn pattern_error_text(message: &str, column: Option<usize>) -> String {
 }
 
 #[must_use]
-pub fn placeholder_for(use_regex: bool) -> String {
-    if use_regex {
+pub fn placeholder_for(use_regex: Toggle) -> String {
+    if use_regex.is_on() {
         translate!("search-placeholder-regex")
     } else {
         translate!("search-placeholder-literal")
@@ -270,7 +270,7 @@ pub struct SearchPane {
     freshness: Freshness,
     new_matches: NewMatches,
     /// Whether the search across files is open too.
-    all_files_on: bool,
+    all_files: Toggle,
 }
 
 impl SearchPane {
@@ -338,7 +338,7 @@ impl SearchPane {
             query_input,
             options: MatchOptions {
                 is_regex: defaults.regex,
-                case_sensitive: false,
+                case_sensitive: Toggle::Off,
             },
             error: None,
             launched_query: String::new(),
@@ -349,13 +349,13 @@ impl SearchPane {
             running: None,
             cursor: None,
             refresh_pending: false,
-            freshness: if defaults.live {
+            freshness: if defaults.live.is_on() {
                 Freshness::Live
             } else {
                 Freshness::Paused
             },
             new_matches: NewMatches::default(),
-            all_files_on: false,
+            all_files: Toggle::Off,
         }
     }
 
@@ -399,7 +399,7 @@ impl SearchPane {
             input.set_placeholder(placeholder_for(use_regex), window, cx);
             input.set_value(query, window, cx);
         });
-        let tailing = results == SavedResults::Tailing;
+        let tailing = Toggle::from(results == SavedResults::Tailing);
         self.results_view
             .update(cx, |view, cx| view.set_following(tailing, cx));
         self.start_search(None, cx);
@@ -416,9 +416,9 @@ impl SearchPane {
         self.restore(search, window, cx);
     }
 
-    pub fn set_all_files_on(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.all_files_on != on {
-            self.all_files_on = on;
+    pub fn set_all_files_toggle(&mut self, on: Toggle, cx: &mut Context<Self>) {
+        if self.all_files != on {
+            self.all_files = on;
             cx.notify();
         }
     }
@@ -433,12 +433,12 @@ impl SearchPane {
     }
 
     /// Turning live search on searches whatever arrived in the meantime.
-    pub fn set_live(&mut self, live: bool, cx: &mut Context<Self>) {
-        if self.is_live() == live {
+    pub fn set_live(&mut self, live: Toggle, cx: &mut Context<Self>) {
+        if self.is_live() == live.is_on() {
             return;
         }
-        debug!(path = %self.file_path.display(), live, "Toggled live search");
-        if live {
+        debug!(path = %self.file_path.display(), %live, "Toggled live search");
+        if live.is_on() {
             self.freshness = Freshness::Live;
             self.on_file_changed(cx);
         } else {
@@ -493,7 +493,7 @@ impl SearchPane {
         }
     }
 
-    fn set_regex(&mut self, use_regex: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_regex(&mut self, use_regex: Toggle, window: &mut Window, cx: &mut Context<Self>) {
         self.highlight(cx);
         self.options.is_regex = use_regex;
         self.query_input.update(cx, |input, cx| {
@@ -513,7 +513,7 @@ impl SearchPane {
     }
 
     pub fn toggle_live(&mut self, cx: &mut Context<Self>) {
-        self.set_live(!self.is_live(), cx);
+        self.set_live(Toggle::from(!self.is_live()), cx);
     }
 
     #[must_use]
@@ -523,13 +523,13 @@ impl SearchPane {
 
     /// Tailing turns live search on; stopping leaves it on.
     pub fn toggle_tail_results(&mut self, cx: &mut Context<Self>) {
-        let tail = !self.is_tailing_results(cx);
-        debug!(path = %self.file_path.display(), tail, "Toggled tailing search results");
+        let tail = Toggle::from(!self.is_tailing_results(cx));
+        debug!(path = %self.file_path.display(), %tail, "Toggled tailing search results");
         self.results_view
             .update(cx, |view, cx| view.set_following(tail, cx));
-        if tail {
+        if tail.is_on() {
             self.new_matches.clear();
-            self.set_live(true, cx);
+            self.set_live(Toggle::On, cx);
         }
         cx.notify();
     }
@@ -555,7 +555,7 @@ impl SearchPane {
         }
     }
 
-    fn set_case_sensitive(&mut self, case_sensitive: bool, cx: &mut Context<Self>) {
+    fn set_case_sensitive(&mut self, case_sensitive: Toggle, cx: &mut Context<Self>) {
         self.highlight(cx);
         self.options.case_sensitive = case_sensitive;
         self.start_search(None, cx);
@@ -575,7 +575,7 @@ impl SearchPane {
 
     fn on_file_changed(&mut self, cx: &mut Context<Self>) {
         let action = file_change_action(
-            self.is_live(),
+            self.is_live().into(),
             self.has_query(cx),
             self.running.is_some(),
             self.cursor.as_ref(),
@@ -852,13 +852,13 @@ impl SearchPane {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_case_sensitive(cx))),
             )
             .child(
-                bar::all_files_toggle(scope, self.all_files_on, window, cx)
+                bar::all_files_toggle(scope, self.all_files, window, cx)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(AllFilesToggled))),
             )
             .child(bar::previous_button(scope, can_step).on_click(cx.listener(|this, _, _, cx| this.step(false, cx))))
             .child(bar::next_button(scope, can_step).on_click(cx.listener(|this, _, _, cx| this.step(true, cx))))
             .child(
-                bar::live_toggle(scope, self.is_live(), cx)
+                bar::live_toggle(scope, self.is_live().into(), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))),
             )
             .child(
@@ -986,7 +986,7 @@ mod tests {
             pane.query_input
                 .update(cx, |input, cx| input.set_value("match", window, cx));
             pane.start_search(None, cx);
-            pane.set_live(true, cx);
+            pane.set_live(Toggle::On, cx);
         });
         cx.run_until_parked();
         pane.update(cx, |pane, cx| pane.step(true, cx));
@@ -997,7 +997,7 @@ mod tests {
         });
 
         pane.update(cx, |pane, cx| {
-            pane.set_live(false, cx);
+            pane.set_live(Toggle::Off, cx);
             assert!(!pane.is_tailing_results(cx));
             pane.toggle_tail_results(cx);
             assert_eq!(pane.new_matches.count(), 0);
@@ -1315,7 +1315,7 @@ mod tests {
         assert_eq!(control(cx, "toggle-regex").checked(), Some(true));
         assert_eq!(
             control(cx, "input-state").label(),
-            Some(placeholder_for(true).as_str())
+            Some(placeholder_for(Toggle::On).as_str())
         );
     }
 
@@ -1398,23 +1398,30 @@ mod tests {
     fn live_search_extends_results_when_lines_arrive() {
         let c = cursor(1, 100, false);
         assert_eq!(
-            file_change_action(true, true, false, Some(&c), 1, Some(150)),
+            file_change_action(Toggle::On, true, false, Some(&c), 1, Some(150)),
             FileChangeAction::Extend
         );
         assert_eq!(
-            file_change_action(true, true, true, Some(&c), 1, Some(150)),
+            file_change_action(Toggle::On, true, true, Some(&c), 1, Some(150)),
             FileChangeAction::Defer
         );
         assert_eq!(
-            file_change_action(true, true, false, Some(&c), 2, Some(10)),
+            file_change_action(Toggle::On, true, false, Some(&c), 2, Some(10)),
             FileChangeAction::Rerun
         );
         assert_eq!(
-            file_change_action(true, true, false, Some(&cursor(1, 100, true)), 1, Some(150)),
+            file_change_action(
+                Toggle::On,
+                true,
+                false,
+                Some(&cursor(1, 100, true)),
+                1,
+                Some(150)
+            ),
             FileChangeAction::Nothing
         );
         assert_eq!(
-            file_change_action(true, false, false, Some(&c), 1, Some(150)),
+            file_change_action(Toggle::On, false, false, Some(&c), 1, Some(150)),
             FileChangeAction::Nothing
         );
     }
@@ -1423,19 +1430,19 @@ mod tests {
     fn with_live_search_off_results_stay_and_are_marked_out_of_date() {
         let c = cursor(1, 100, false);
         assert_eq!(
-            file_change_action(false, true, false, Some(&c), 1, Some(100)),
+            file_change_action(Toggle::Off, true, false, Some(&c), 1, Some(100)),
             FileChangeAction::Nothing
         );
         assert_eq!(
-            file_change_action(false, true, false, Some(&c), 1, Some(150)),
+            file_change_action(Toggle::Off, true, false, Some(&c), 1, Some(150)),
             FileChangeAction::MarkOutOfDate
         );
         assert_eq!(
-            file_change_action(false, true, false, Some(&c), 2, Some(10)),
+            file_change_action(Toggle::Off, true, false, Some(&c), 2, Some(10)),
             FileChangeAction::MarkOutOfDate
         );
         assert_eq!(
-            file_change_action(false, true, true, Some(&c), 1, Some(150)),
+            file_change_action(Toggle::Off, true, true, Some(&c), 1, Some(150)),
             FileChangeAction::Nothing
         );
         let read_ahead = SearchCursor {
@@ -1443,7 +1450,7 @@ mod tests {
             ..c
         };
         assert_eq!(
-            file_change_action(false, true, false, Some(&read_ahead), 1, Some(100)),
+            file_change_action(Toggle::Off, true, false, Some(&read_ahead), 1, Some(100)),
             FileChangeAction::Nothing
         );
     }
@@ -1452,9 +1459,9 @@ mod tests {
     fn following_the_tail_and_live_search_are_independent() {
         let c = cursor(1, 100, false);
         for follow in [false, true] {
-            for live in [false, true] {
+            for live in [Toggle::Off, Toggle::On] {
                 assert_eq!(follow_target(follow, 120).is_some(), follow);
-                let expected = if live {
+                let expected = if live.is_on() {
                     FileChangeAction::Extend
                 } else {
                     FileChangeAction::MarkOutOfDate
@@ -1503,8 +1510,8 @@ mod tests {
 
     #[test]
     fn placeholder_follows_the_regex_toggle() {
-        assert_eq!(placeholder_for(false), "Search text");
-        assert_eq!(placeholder_for(true), "Search regular expression");
+        assert_eq!(placeholder_for(Toggle::Off), "Search text");
+        assert_eq!(placeholder_for(Toggle::On), "Search regular expression");
     }
 
     #[test]

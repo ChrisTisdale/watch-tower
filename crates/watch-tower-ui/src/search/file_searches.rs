@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tracing::{debug, trace, warn};
-use watch_tower_config::MatchOptions;
+use watch_tower_config::{MatchOptions, Toggle};
 use watch_tower_search::{
     MAX_SEARCH_RESULTS, SearchError, SearchMatch, SearchProgress, SearchStart, build_matcher, matches_per_file,
     search_file_from,
@@ -100,7 +100,7 @@ pub struct FileSearches {
     parallel: usize,
     query: String,
     options: MatchOptions,
-    live: bool,
+    live: Toggle,
     matcher: Option<SearchMatcher>,
     problem: Option<PatternProblem>,
     /// Whether the results are this query's, not still the last one's.
@@ -111,7 +111,7 @@ pub struct FileSearches {
 }
 
 impl FileSearches {
-    pub fn new(results: Entity<SearchResultsView>, live: bool) -> Self {
+    pub fn new(results: Entity<SearchResultsView>, live: Toggle) -> Self {
         // Reading and indexing the files share the background threads.
         let spare = std::thread::available_parallelism().map_or(1, |cpus| cpus.get().saturating_sub(1));
         Self {
@@ -131,8 +131,13 @@ impl FileSearches {
     }
 
     #[must_use]
-    pub const fn is_live(&self) -> bool {
+    pub const fn live(&self) -> Toggle {
         self.live
+    }
+
+    #[must_use]
+    pub const fn is_live(&self) -> bool {
+        self.live.is_on()
     }
 
     #[must_use]
@@ -307,13 +312,13 @@ impl FileSearches {
     }
 
     /// Turning live search on searches whatever arrived in the meantime.
-    pub fn set_live(&mut self, live: bool, cx: &mut Context<Self>) {
+    pub fn set_live(&mut self, live: Toggle, cx: &mut Context<Self>) {
         if self.live == live {
             return;
         }
-        debug!(live, "Toggled live search across files");
+        debug!(%live, "Toggled live search across files");
         self.live = live;
-        if live {
+        if live.is_on() {
             let ids: Vec<EntityId> = self.files.iter().map(|search| search.file.id).collect();
             for search in &mut self.files {
                 search.out_of_date = false;
@@ -340,7 +345,7 @@ impl FileSearches {
         let now = contents(&search.file, cx);
         let busy = !matches!(search.progress, Progress::Idle);
         let action = if let Some(failed) = search.failed {
-            match (failed == now, live) {
+            match (failed == now, live.is_on()) {
                 (true, _) => FileChangeAction::Nothing,
                 (false, false) => FileChangeAction::MarkOutOfDate,
                 (false, true) if busy => FileChangeAction::Defer,
@@ -481,7 +486,7 @@ impl FileSearches {
                 debug!(error = %err, "A file's search stopped");
             }
         }
-        let refresh = std::mem::take(&mut search.refresh_pending) || !live;
+        let refresh = std::mem::take(&mut search.refresh_pending) || !live.is_on();
         if let Some(matches) = arrival {
             self.arrive(id, whole_file, matches);
         }

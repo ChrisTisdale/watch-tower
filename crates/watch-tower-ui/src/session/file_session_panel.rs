@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tracing::{debug, trace};
-use watch_tower_config::MatchOptions;
+use watch_tower_config::{MatchOptions, Toggle};
 use watch_tower_localization::translate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,10 +300,10 @@ impl FileSessionPanel {
 
     /// Tells the tab whether the search across files is open. Without it, a
     /// search pane it had set aside is shown again.
-    pub fn set_all_files_on(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub fn set_all_files_toggle(&mut self, on: Toggle, cx: &mut Context<Self>) {
         self.search_pane
-            .update(cx, |pane, cx| pane.set_all_files_on(on, cx));
-        if !on && self.search_set_aside {
+            .update(cx, |pane, cx| pane.set_all_files_toggle(on, cx));
+        if !on.is_on() && self.search_set_aside {
             self.search_set_aside = false;
             self.search_visible = true;
             cx.notify();

@@ -60,8 +60,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 use tracing::{debug, error, info, trace};
-use watch_tower_config::OpenFilesIn;
 use watch_tower_config::error_field;
+use watch_tower_config::{OpenFilesIn, Toggle};
 use watch_tower_localization::{isolate, translate};
 
 /// How long the window must stay still after a move or resize before its
@@ -813,7 +813,7 @@ impl WatchTower {
         let height = search_pane_height(saved_height);
         let session = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
         let id = session.entity_id();
-        let search_all = self.open_sessions.is_empty() && AppState::search(cx).all_files;
+        let search_all = self.open_sessions.is_empty() && AppState::search(cx).all_files.is_on();
         self.add_session(session.clone(), key, window, cx);
 
         trace!(path = %logged_path, total_open_tabs = self.open_sessions.len(), "Adding the tab to the window");
@@ -1082,9 +1082,9 @@ impl WatchTower {
         });
     }
 
-    fn set_all_files_on(&self, on: bool, cx: &mut Context<Self>) {
+    fn set_all_files_toggle(&self, on: Toggle, cx: &mut Context<Self>) {
         for session in &self.open_sessions {
-            session.update(cx, |session, cx| session.set_all_files_on(on, cx));
+            session.update(cx, |session, cx| session.set_all_files_toggle(on, cx));
         }
     }
 
@@ -1132,7 +1132,7 @@ impl WatchTower {
             })
             .collect();
         search.update(cx, |search, cx| search.set_files(files, cx));
-        self.set_all_files_on(true, cx);
+        self.set_all_files_toggle(Toggle::On, cx);
         // A file opened since highlights the search too.
         let matcher = search.read(cx).shared_matcher().cloned();
         self.highlight_in_files(matcher.as_ref(), cx);
@@ -1142,7 +1142,7 @@ impl WatchTower {
         info!("Turning off the search across files");
         self.all_files = None;
         self.highlight_in_files(None, cx);
-        self.set_all_files_on(false, cx);
+        self.set_all_files_toggle(Toggle::Off, cx);
         if let Some(active) = self.active_panel {
             self.focus_tab(active, window, cx);
         }

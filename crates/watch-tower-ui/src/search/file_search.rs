@@ -21,6 +21,7 @@
 use gpui_kit::Task;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use watch_tower_config::Toggle;
 use watch_tower_search::SearchStart;
 
 /// How far a search has read its file, to search only new lines later.
@@ -55,7 +56,7 @@ pub enum FileChangeAction {
 /// no part here.
 #[must_use]
 pub fn file_change_action(
-    live: bool,
+    live: Toggle,
     has_query: bool,
     running: bool,
     cursor: Option<&SearchCursor>,
@@ -65,7 +66,7 @@ pub fn file_change_action(
     if !has_query {
         return FileChangeAction::Nothing;
     }
-    if !live {
+    if !live.is_on() {
         // The search may have read lines the file's reported length didn't
         // count yet, so reaching the length it searched to is no change.
         let changed = cursor.is_some_and(|c| {

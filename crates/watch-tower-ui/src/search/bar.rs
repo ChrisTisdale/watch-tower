@@ -35,6 +35,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Styled as _, Task, Window, div, prelude::*, px,
 };
 use std::time::Duration;
+use watch_tower_config::Toggle;
 use watch_tower_localization::translate;
 
 /// How long the "+N new" tag stays after live search finds matches out of view.
@@ -207,8 +208,8 @@ impl QueryField<'_> {
 }
 
 #[must_use]
-pub fn regex_toggle(scope: SearchScope, on: bool, cx: &App) -> Button {
-    toggle_button(Button::new(scope.id("toggle-regex")), on, cx)
+pub fn regex_toggle(scope: SearchScope, on: Toggle, cx: &App) -> Button {
+    toggle_button(Button::new(scope.id("toggle-regex")), on.is_on(), cx)
         .label(translate!("toggle-regex-label"))
         // `.*` in the mono font matches the weight of the `Aa` icon beside it.
         .font_family(cx.theme().mono_font_family.clone())
@@ -218,8 +219,8 @@ pub fn regex_toggle(scope: SearchScope, on: bool, cx: &App) -> Button {
 }
 
 #[must_use]
-pub fn case_toggle(scope: SearchScope, on: bool, cx: &App) -> Button {
-    toggle_button(Button::new(scope.id("toggle-case")), on, cx)
+pub fn case_toggle(scope: SearchScope, on: Toggle, cx: &App) -> Button {
+    toggle_button(Button::new(scope.id("toggle-case")), on.is_on(), cx)
         .icon(IconName::CaseSensitive)
         .accessibility_label(translate!("search-case-tooltip"))
         .tooltip(translate!("search-case-tooltip"))
@@ -228,15 +229,15 @@ pub fn case_toggle(scope: SearchScope, on: bool, cx: &App) -> Button {
 /// Turns the search across files on and off. Both bars have it in the same
 /// place, so it can be turned off where it was turned on.
 #[must_use]
-pub fn all_files_toggle(scope: SearchScope, on: bool, window: &Window, cx: &App) -> Button {
-    let button = toggle_button(Button::new(scope.id("search-all-files")), on, cx)
+pub fn all_files_toggle(scope: SearchScope, on: Toggle, window: &Window, cx: &App) -> Button {
+    let button = toggle_button(Button::new(scope.id("search-all-files")), on.is_on(), cx)
         .label(if window.viewport_size().width < NARROW_WINDOW_WIDTH {
             translate!("search-all-files-narrow")
         } else {
             translate!("search-all-files")
         })
         .accessibility_label(translate!("search-all-files-label"));
-    if on {
+    if on.is_on() {
         button.tooltip(translate!("search-all-files-off-tooltip"))
     } else {
         button.tooltip_with_action(
@@ -266,8 +267,8 @@ pub fn next_button(scope: SearchScope, can_step: bool) -> Button {
 }
 
 #[must_use]
-pub fn live_toggle(scope: SearchScope, on: bool, cx: &App) -> Button {
-    toggle_button(Button::new(scope.id("toggle-live-search")), on, cx)
+pub fn live_toggle(scope: SearchScope, on: Toggle, cx: &App) -> Button {
+    toggle_button(Button::new(scope.id("toggle-live-search")), on.is_on(), cx)
         .icon(IconName::RefreshCw)
         .accessibility_label(translate!("search-live-label"))
         .tooltip(match scope {

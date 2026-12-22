@@ -52,7 +52,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use tracing::{debug, trace};
-use watch_tower_config::error_field;
+use watch_tower_config::{Toggle, error_field};
 use watch_tower_localization::{format_line_number, isolate, translate};
 use watch_tower_search::{SearchMatch, matches_per_file};
 use watch_tower_tail::{LineCopy, LineCopyError, MAX_COPY_BYTES};
@@ -385,9 +385,9 @@ impl SearchResultsView {
         matches!(self.follow, Follow::On)
     }
 
-    pub fn set_following(&mut self, following: bool, cx: &mut Context<Self>) {
-        debug!(following, "Setting whether search results are followed");
-        if following {
+    pub fn set_following(&mut self, following: Toggle, cx: &mut Context<Self>) {
+        debug!(%following, "Setting whether search results are followed");
+        if following.is_on() {
             self.follow = Follow::On;
             self.selection.clear();
             self.scroll_to_newest();
@@ -1116,19 +1116,19 @@ mod tests {
         view.update(cx, |view, cx| {
             assert!(!view.is_following(), "off until asked for");
             assert!(!view.append_matches(id, vec![found(0)], cx));
-            view.set_following(true, cx);
+            view.set_following(Toggle::On, cx);
             assert!(view.append_matches(id, vec![found(0)], cx));
             view.step(true, cx);
             assert!(!view.append_matches(id, vec![found(1)], cx));
             assert_eq!(view.len(), 3);
-            view.set_following(true, cx);
+            view.set_following(Toggle::On, cx);
             assert_eq!(view.current(), None);
             assert!(view.append_matches(id, vec![found(2)], cx));
 
             view.step(true, cx);
             view.set_matches([(id, vec![found(0)])], None, cx);
             assert!(view.is_following(), "new results are followed");
-            view.set_following(false, cx);
+            view.set_following(Toggle::Off, cx);
             view.step(true, cx);
             view.set_matches([(id, vec![found(0)])], None, cx);
             assert!(!view.is_following(), "turned off by hand");

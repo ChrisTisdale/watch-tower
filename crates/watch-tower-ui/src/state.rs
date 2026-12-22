@@ -356,8 +356,8 @@ mod tests {
             name_key: None,
             pattern: "ERR".to_owned(),
             match_options: watch_tower_config::MatchOptions {
-                is_regex: false,
-                case_sensitive: false,
+                is_regex: watch_tower_config::Toggle::Off,
+                case_sensitive: watch_tower_config::Toggle::Off,
             },
             enabled: true,
             foreground: Some("#FF0000".to_owned()),
