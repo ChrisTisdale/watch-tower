@@ -22,7 +22,7 @@ use crate::commands::actions::{
 };
 use crate::controls::{display_file_name, display_path, short_path, toggle_button, toolbar_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
-use crate::search::pane::{SavedSearch, SearchPane};
+use crate::search::pane::{SavedSearch, SearchAllRequested, SearchPane};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::LogOutputView;
 use crate::session_state::SessionStore;
@@ -136,6 +136,10 @@ impl FileSessionPanel {
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let log_view = cx.new(|cx| LogOutputView::new(buffer.clone(), cx));
         let search_pane = cx.new(|cx| SearchPane::new(&buffer, log_view.downgrade(), window, cx));
+        cx.subscribe(&search_pane, |_, _, event: &SearchAllRequested, cx| {
+            cx.emit(*event);
+        })
+        .detach();
         cx.observe(&log_view, |_, _, cx| cx.notify()).detach();
         cx.observe(&buffer, |_, _, cx| cx.notify()).detach();
         // Showing a tab focuses the panel, but the keys that move through the
@@ -209,6 +213,19 @@ impl FileSessionPanel {
     pub fn search_mode<'a>(&self, cx: &'a App) -> Option<&'a MatchOptions> {
         let pane = self.search_pane.read(cx);
         pane.has_query(cx).then(|| pane.options())
+    }
+
+    /// What the tab searches its file for, if anything.
+    #[must_use]
+    pub fn search_query(&self, cx: &App) -> Option<(SharedString, MatchOptions)> {
+        let pane = self.search_pane.read(cx);
+        pane.has_query(cx)
+            .then(|| (pane.query(cx), pane.options().clone()))
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn search_pane(&self) -> &Entity<SearchPane> {
+        &self.search_pane
     }
 
     /// What the tab saves besides its file.
@@ -389,6 +406,8 @@ impl FileSessionPanel {
 impl EventEmitter<PanelEvent> for FileSessionPanel {}
 
 impl EventEmitter<SearchPaneResized> for FileSessionPanel {}
+
+impl EventEmitter<SearchAllRequested> for FileSessionPanel {}
 
 impl Focusable for FileSessionPanel {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {

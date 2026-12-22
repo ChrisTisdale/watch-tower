@@ -36,7 +36,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Window, div,
+    ParentElement as _, Render, SharedString, Styled as _, Window, div,
 };
 use std::time::Duration;
 use tracing::debug;
@@ -154,6 +154,25 @@ impl AllFilesSearch {
     #[cfg(test)]
     pub(crate) const fn results_view(&self) -> &Entity<SearchResultsView> {
         &self.results_view
+    }
+
+    /// Searches for this in place of what was searched for.
+    pub fn search_for(
+        &mut self,
+        query: SharedString,
+        options: MatchOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Never log the query: it can hold secrets such as tokens.
+        debug!(query_len = query.len(), %options, "Taking over a search");
+        let placeholder = placeholder_for(options.is_regex);
+        self.options = options;
+        self.query_input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+            input.set_value(query, window, cx);
+        });
+        self.start_search(None, cx);
     }
 
     fn has_query(&self, cx: &App) -> bool {

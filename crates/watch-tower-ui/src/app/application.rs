@@ -27,6 +27,7 @@ use crate::commands::actions::{
 };
 use crate::controls::{display_file_name, display_path};
 use crate::search::all_files::{AllFilesSearch, Dismissed};
+use crate::search::pane::SearchAllRequested;
 use crate::search::results::{OpenResult, ResultFile};
 use crate::session::file_session_panel::{FileSessionPanel, SearchPaneResized, search_pane_height};
 use crate::session::tab_bar::{WatchTowerSkin, tab_labels};
@@ -673,7 +674,7 @@ impl WatchTower {
             for session in sessions {
                 let path = session.read(cx).path().to_path_buf();
                 Self::resolve_key(&session, path.clone(), cx);
-                this.add_session(session, path, cx);
+                this.add_session(session, path, window, cx);
             }
             if let Some(search) = all_files {
                 this.add_all_files(search, window, cx);
@@ -708,7 +709,21 @@ impl WatchTower {
         .detach();
     }
 
-    fn add_session(&mut self, session: Entity<FileSessionPanel>, key: PathBuf, cx: &mut Context<Self>) {
+    fn add_session(
+        &mut self,
+        session: Entity<FileSessionPanel>,
+        key: PathBuf,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe_in(
+            &session,
+            window,
+            |this, session, _: &SearchAllRequested, window, cx| {
+                this.show_all_files(Some(session), window, cx);
+            },
+        )
+        .detach();
         cx.subscribe(&session, |this, _, event: &SearchPaneResized, cx| {
             this.session
                 .update(cx, |session, _| session.set_search_pane_height(event.0));
@@ -780,7 +795,7 @@ impl WatchTower {
         let height = search_pane_height(saved_height);
         let session = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
         let id = session.entity_id();
-        self.add_session(session.clone(), key, cx);
+        self.add_session(session.clone(), key, window, cx);
 
         trace!(path = %logged_path, total_open_tabs = self.open_sessions.len(), "Adding the tab to the window");
         let panel_id = PanelId::from(session.entity_id());
@@ -956,8 +971,14 @@ impl WatchTower {
 /// The tab that searches all files.
 impl WatchTower {
     /// Shows the tab, opening it below the files if it isn't open, and puts
-    /// the focus in its query field.
-    fn show_all_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// the focus in its query field. It takes over the search of `source`,
+    /// unless that has none.
+    fn show_all_files(
+        &mut self,
+        source: Option<&Entity<FileSessionPanel>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.open_sessions.is_empty() {
             debug!("No files are open to search");
             return;
@@ -974,7 +995,13 @@ impl WatchTower {
             }
             None => self.open_all_files(window, cx),
         };
-        search.update(cx, |search, cx| search.focus_input(window, cx));
+        let taken_over = source.and_then(|session| session.read(cx).search_query(cx));
+        search.update(cx, |search, cx| {
+            if let Some((query, options)) = taken_over {
+                search.search_for(query, options, window, cx);
+            }
+            search.focus_input(window, cx);
+        });
         cx.notify();
     }
 
@@ -1279,7 +1306,12 @@ impl Render for WatchTower {
                 this.session.update(cx, SessionStore::clear_recent_files);
             }));
         let root = root.on_action(cx.listener(|this, _: &SearchAllFiles, window, cx| {
-            this.show_all_files(window, cx);
+            // From the tab itself, the command only goes to the query field.
+            let source = match this.focused_all_files(window, cx) {
+                Some(_) => None,
+                None => this.active_session().cloned(),
+            };
+            this.show_all_files(source.as_ref(), window, cx);
         }));
         Self::on_tab_actions(Self::on_log_actions(root, cx), cx)
             .children(self.menu_bar.clone())
@@ -1357,6 +1389,7 @@ mod tests {
     use crate::commands::actions::{CloseActiveTab, SearchAllFiles};
     use crate::controls::display_file_name;
     use crate::search::all_files::AllFilesSearch;
+    use crate::search::pane::SearchPane;
     use crate::session::file_session_panel::FileSessionPanel;
     use crate::session_state::{SavedWindow, SessionStore};
     use crate::style::SEARCH_PANE_HEIGHT;
@@ -1442,7 +1475,7 @@ mod tests {
             app.update_in(cx, |app, window, cx| {
                 let session = cx.new(|cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
                 let panel = PanelId::from(session.entity_id());
-                app.add_session(session.clone(), dir.join(name), cx);
+                app.add_session(session.clone(), dir.join(name), window, cx);
                 app.dock_area.update(cx, |area, cx| {
                     area.add_panel_view(
                         panel_handle(session),
@@ -1867,6 +1900,55 @@ mod tests {
         assert_eq!(panels(&app, cx).len(), 1);
         let active = app.read_with(cx, |app, _| app.active_session().cloned());
         assert!(focused(&active.expect("a file is active"), cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_files_search_can_be_taken_to_all_files(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log"]);
+        let pane = app.read_with(cx, |app, cx| {
+            let session = app.active_session().expect("a file is active");
+            session.read(cx).search_pane().clone()
+        });
+        pane.update_in(cx, |pane, window, cx| {
+            pane.toggle_regex(window, cx);
+            pane.focus_input(window, cx);
+        });
+        cx.update(|window, cx| window.input("o.e", cx));
+        settle(cx);
+        click(cx, "search-all-files");
+        settle(cx);
+
+        let search = app
+            .read_with(cx, |app, _| app.all_files.clone())
+            .expect("the search is open");
+        assert!(focused(&search, cx));
+        let found = |cx: &mut gpui_kit::VisualTestContext| {
+            search.read_with(cx, |search, cx| search.results_view().read(cx).len())
+        };
+        assert_eq!(found(cx), 2, "both files match the regular expression");
+        assert_eq!(pane.read_with(cx, SearchPane::query), "o.e");
+
+        // The command from the tab itself leaves its query alone.
+        cx.update(|window, cx| window.input("x", cx));
+        settle(cx);
+        assert_eq!(found(cx), 0);
+        cx.dispatch_action(SearchAllFiles);
+        settle(cx);
+        assert_eq!(found(cx), 0);
+
+        // From a file it takes over that file's, unless there is none.
+        focus_active(&app, cx);
+        cx.dispatch_action(SearchAllFiles);
+        settle(cx);
+        assert_eq!(found(cx), 2);
+        pane.update_in(cx, SearchPane::dismiss);
+        focus_active(&app, cx);
+        cx.dispatch_action(SearchAllFiles);
+        settle(cx);
+        assert_eq!(found(cx), 2);
+        assert!(focused(&search, cx));
     }
 
     #[gpui_kit::test]

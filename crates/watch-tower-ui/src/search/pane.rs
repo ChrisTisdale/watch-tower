@@ -16,9 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use crate::commands::actions::{DismissSearch, NextMatch, PreviousMatch};
+use crate::commands::actions::{DismissSearch, NextMatch, PreviousMatch, SearchAllFiles};
 use crate::commands::registry::SEARCH_PANE_CONTEXT;
-use crate::controls::{display_file_name, toggle_button};
+use crate::controls::{display_file_name, toggle_button, toolbar_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::search::bar::{self, NewMatches, QueryField, SearchScope};
 use crate::search::file_search::{FileChangeAction, RunningSearch, SearchCursor, SearchResume, file_change_action};
@@ -26,14 +26,14 @@ use crate::search::results::{OpenResult, ResultFile, SearchResultsView};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::{LogOutputView, SearchMatcher};
 use crate::state::AppState;
-use crate::style::TOOLBAR_HEIGHT;
+use crate::style::{NARROW_WINDOW_WIDTH, TOOLBAR_HEIGHT};
 use crate::theme::desktop::bar_background;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, WeakEntity, Window, div,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window, div,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -246,6 +246,10 @@ impl StatusLine {
     }
 }
 
+/// Asks to search all files for what this pane searches its file for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchAllRequested;
+
 #[derive(Debug)]
 pub struct SearchPane {
     file_path: PathBuf,
@@ -426,6 +430,11 @@ impl SearchPane {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.start_search(None, cx);
         self.focus_input(window, cx);
+    }
+
+    #[must_use]
+    pub fn query(&self, cx: &App) -> SharedString {
+        self.query_input.read(cx).value()
     }
 
     #[must_use]
@@ -809,6 +818,21 @@ impl SearchPane {
                 bar::case_toggle(scope, self.options.case_sensitive, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_case_sensitive(cx))),
             )
+            .child(
+                toolbar_button(Button::new("search-all-files"))
+                    .label(if window.viewport_size().width < NARROW_WINDOW_WIDTH {
+                        translate!("search-all-files-narrow")
+                    } else {
+                        translate!("search-all-files")
+                    })
+                    .accessibility_label(translate!("search-all-files-label"))
+                    .tooltip_with_action(
+                        translate!("search-all-files-tooltip"),
+                        &SearchAllFiles,
+                        None,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchAllRequested))),
+            )
             .child(bar::previous_button(scope, can_step).on_click(cx.listener(|this, _, _, cx| this.step(false, cx))))
             .child(bar::next_button(scope, can_step).on_click(cx.listener(|this, _, _, cx| this.step(true, cx))))
             .child(
@@ -861,6 +885,8 @@ impl SearchPane {
         )
     }
 }
+
+impl EventEmitter<SearchAllRequested> for SearchPane {}
 
 impl Render for SearchPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
