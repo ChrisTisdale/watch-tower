@@ -100,8 +100,6 @@ impl AppState {
         cx.global::<Self>().config.config()
     }
 
-    /// The folder the log files are written to, if the application's
-    /// folders are known.
     #[must_use]
     pub fn log_folder(cx: &App) -> Option<std::path::PathBuf> {
         let state = cx.global::<Self>();

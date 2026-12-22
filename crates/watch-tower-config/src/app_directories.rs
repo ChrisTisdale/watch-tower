@@ -84,8 +84,6 @@ pub struct AppDirectories {
     pub state_dir: PathBuf,
 }
 
-/// Resolved on first use, which is before logging starts, so the executable
-/// logs a failure once the logger is up.
 static APP_DIRS: LazyLock<Option<AppDirectories>> = LazyLock::new(|| AppDirectories::load().ok());
 
 /// The application's directories.

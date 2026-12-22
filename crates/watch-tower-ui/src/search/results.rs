@@ -232,7 +232,6 @@ impl SearchResultsView {
         if let Err(err) = self.log_view.update(cx, |view, cx| {
             view.jump_to_line(line_index, cx);
         }) {
-            // The tab closed while the result was clicked.
             debug!(
                 line_number = line_index + 1,
                 error = error_field(&*err),

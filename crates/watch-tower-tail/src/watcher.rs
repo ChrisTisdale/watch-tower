@@ -109,7 +109,6 @@ pub fn start_watcher(
     for dir in &watch_dirs {
         if let Err(err) = watcher.watch(dir, RecursiveMode::NonRecursive) {
             if is_not_found(&err) {
-                // A file whose folder isn't created yet, or was removed.
                 if !retry {
                     debug!(path = %dir.display(), "Folder doesn't exist yet; will retry");
                 }

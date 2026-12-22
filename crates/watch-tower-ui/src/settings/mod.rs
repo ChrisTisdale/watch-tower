@@ -155,7 +155,6 @@ fn close_if_over_another_window(cx: &mut App) {
     if cx.windows().contains(&window)
         && let Err(err) = window.update(cx, |_, window, _| window.remove_window())
     {
-        // It closed before this ran.
         debug!(
             error = error_field(&*err),
             "Couldn't close the Settings window"

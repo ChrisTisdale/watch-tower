@@ -25,9 +25,6 @@ use watch_tower_config::error_field;
 use watch_tower_localization::translate;
 use watch_tower_tail::LineCopyError;
 
-/// Puts the copied text on the clipboard, or tells the user why it can't.
-/// This is the one place a failed copy is logged; `path` is the file the
-/// rows were read from, if any were.
 pub fn finish_copy(
     result: Result<String, LineCopyError>,
     lines: usize,
@@ -42,7 +39,6 @@ pub fn finish_copy(
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
         Err(LineCopyError::TooLarge { limit }) => {
-            // Refused, and explained to the user.
             info!(lines, limit, "Selection too large to copy");
             window.push_notification(
                 Notification::warning(translate!("copy-too-large", {

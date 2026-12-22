@@ -414,8 +414,6 @@ pub fn translate(id: &str, args: Option<&FluentArgs<'_>>) -> String {
         .translate(id, args)
 }
 
-/// An error as a log field, so its causes are written too: as
-/// `error = error_field(&err)`, the log shows `error=… error.sources=[…]`.
 #[must_use]
 fn error_field<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a (dyn std::error::Error + 'static) {
     error

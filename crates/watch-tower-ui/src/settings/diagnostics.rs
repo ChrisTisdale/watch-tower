@@ -129,8 +129,6 @@ impl SettingsView {
             )
     }
 
-    /// Where the log files are, with a button that opens the folder, so they
-    /// can be attached to a bug report.
     fn render_log_folder_item(cx: &App) -> AnyElement {
         let folder = AppState::log_folder(cx);
         let muted = cx.theme().muted_foreground;

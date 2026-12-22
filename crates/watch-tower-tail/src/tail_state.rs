@@ -147,7 +147,6 @@ pub struct TailState {
     index: PagedFileIndex,
     last_error: Option<String>,
     last_problem: Option<ReadProblem>,
-    /// The last error reading display pages, so it is logged once.
     last_page_error: Option<String>,
     file_len: Option<u64>,
     modified: Option<SystemTime>,
@@ -155,7 +154,6 @@ pub struct TailState {
     scan: ScanState,
     scan_id: u64,
     indexing: bool,
-    /// When the state was made, to log how long the first index took.
     created: Instant,
     loading_pages: HashMap<usize, Instant>,
 }
@@ -333,9 +331,6 @@ impl TailState {
                 let message = err.to_string();
                 let changed = self.last_error.as_ref() != Some(&message);
                 let problem = ReadProblem::of(&err);
-                // A missing file is scanned every second, so each problem is
-                // logged once. A file that is gone is rotation, or a file not
-                // created yet: expected while tailing.
                 if !changed {
                     trace!(path = %self.path().display(), error = error_field(&err), "Still unable to scan the file");
                 } else if problem == ReadProblem::NotFound {
@@ -451,8 +446,6 @@ impl TailState {
                 true
             }
             Err(err) => {
-                // The rows ask again each time they are drawn, so each error
-                // is logged once; a file that is gone is logged by the scan.
                 let message = err.to_string();
                 if err.kind() == io::ErrorKind::NotFound || self.last_page_error.as_ref() == Some(&message) {
                     trace!(path = %self.path().display(), error = error_field(&err), "Couldn't read display pages");
@@ -652,12 +645,8 @@ mod tests {
         assert_eq!(lines(&mut state, 0..1), ["now here"]);
     }
 
-    /// The level and message of each event this thread logs while `f` runs,
-    /// at every level.
-    ///
-    /// The capture is the global subscriber, installed once, rather than a
-    /// scoped one: tests on other threads that reach the same log lines while
-    /// no scoped subscriber exists can otherwise leave them disabled.
+    // Global, not scoped: a scoped subscriber lets other test threads leave
+    // these callsites disabled.
     fn logged(f: impl FnOnce()) -> Vec<(tracing::Level, String)> {
         use std::cell::RefCell;
         use tracing_subscriber::layer::{Context, SubscriberExt as _};

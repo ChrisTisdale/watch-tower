@@ -51,8 +51,7 @@ pub enum ResolveError {
 }
 
 impl ResolveError {
-    /// Whether the path doesn't exist, as opposed to existing but being
-    /// unusable.
+    /// Whether the path doesn't exist.
     #[must_use]
     pub fn is_not_found(&self) -> bool {
         matches!(self, Self::Canonicalize { source, .. } if source.kind() == std::io::ErrorKind::NotFound)

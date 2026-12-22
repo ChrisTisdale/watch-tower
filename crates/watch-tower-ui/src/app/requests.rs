@@ -76,7 +76,6 @@ fn receive(request: PendingRequest, cx: &mut App) {
             .with_timeout(STARTUP_RESOLVE_TIMEOUT, &executor)
             .await
             .unwrap_or_else(|_| {
-                // Expected on a slow or network drive.
                 info!(
                     files = paths.len(),
                     timeout = ?STARTUP_RESOLVE_TIMEOUT,

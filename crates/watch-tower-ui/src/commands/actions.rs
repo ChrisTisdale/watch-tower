@@ -131,7 +131,6 @@ fn close_window_action(_: &CloseWindow, cx: &mut App) {
         if let Some(window) = cx.active_window() {
             main_windows::close(window, cx);
         } else {
-            // macOS keeps running with no window open.
             debug!("No window is active to close");
         }
     });
@@ -148,7 +147,6 @@ fn in_active_window(command: &'static str, cx: &mut App, update: impl FnOnce(&mu
         };
         debug!(command, "Changing the active window");
         if let Err(err) = window_handle.update(cx, |_, window, _| update(window)) {
-            // It closed before the deferred command ran.
             debug!(
                 command,
                 error = error_field(&*err),
@@ -162,7 +160,6 @@ fn activate_window_action(action: &ActivateWindow, cx: &mut App) {
     let window = action.window;
     cx.defer(move |cx| {
         if !single_window::bring_to_front(Some(window), cx) {
-            // A Window menu click racing the window's close.
             debug!("The chosen window has closed");
         }
     });
@@ -183,7 +180,6 @@ fn bring_all_to_front_action(_: &BringAllToFront, cx: &mut App) {
 /// Settings window, or while no window is active.
 fn in_main_window(command: &str, cx: &mut App, update: impl FnOnce(&mut Window, &mut App)) {
     let Some(window_handle) = main_windows::most_recent(cx) else {
-        // For example Open or About from the menu bar with only Settings open.
         debug!(command, "No main window is open for the command");
         return;
     };

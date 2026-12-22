@@ -44,7 +44,6 @@ fn source_custom_themes_dir() -> Option<PathBuf> {
             }
         }
         Err(err) => {
-            // Logged once at startup.
             debug!(
                 error = error_field(&err),
                 "No configuration folder to find custom themes in"

@@ -357,7 +357,6 @@ pub fn recompile_highlight_rules(
             }
             compiled_count += 1;
             CompiledHighlightRule::compile(rule.clone())
-                // Settings shows the error beside the rule.
                 .inspect_err(|err| debug!(rule = %rule.name, error = error_field(err), "Highlight rule pattern is invalid; rule skipped"))
                 .ok()
         })

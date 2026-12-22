@@ -362,8 +362,6 @@ pub fn look() -> Option<PlasmaLook> {
     let directories = Directories::current()?;
     let look = directories.look();
     if look.is_none() {
-        // A fresh install has no scheme in kdeglobals; the bundled theme is
-        // used instead.
         let files: Vec<PathBuf> = directories
             .config
             .iter()

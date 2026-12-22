@@ -30,9 +30,6 @@ use tracing::trace;
 
 /// Expands a leading `~` to the home directory and canonicalizes the result.
 ///
-/// Callers often probe paths that may not exist, so nothing is logged above
-/// `trace`; the caller decides what a failure means.
-///
 /// # Errors
 /// Fails when the home directory is unknown or the path can't be canonicalized.
 pub fn resolve_path(path: &Path) -> Result<PathBuf, ResolveError> {

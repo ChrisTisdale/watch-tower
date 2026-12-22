@@ -176,7 +176,6 @@ pub fn close(window: AnyWindowHandle, cx: &mut App) {
         }
     });
     if let Err(err) = closed {
-        // It closed before this ran.
         debug!(error = error_field(&*err), "Couldn't close the window");
     }
 }

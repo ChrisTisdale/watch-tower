@@ -136,7 +136,6 @@ impl SessionState {
         let path = Self::file_in(dir);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            // The first run has none.
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 debug!(path = %path.display(), "No saved session state");
                 return Self::default();
@@ -237,8 +236,12 @@ impl Global for GlobalSessionStore {}
 impl SessionStore {
     pub fn init(cx: &mut App) {
         let dir = watch_tower_config::app_dirs()
-            // Logged once at startup.
-            .inspect_err(|err| debug!(error = error_field(err), "The session state can't be loaded or saved"))
+            .inspect_err(|err| {
+                debug!(
+                    error = error_field(err),
+                    "The session state can't be loaded or saved"
+                );
+            })
             .ok()
             .map(|dirs| dirs.state_dir.clone());
         Self::set_global(dir, cx);

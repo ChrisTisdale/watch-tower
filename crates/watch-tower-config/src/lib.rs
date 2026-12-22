@@ -279,10 +279,7 @@ impl AppConfig {
         self.config.logging.setup_logger(app_dirs().ok())
     }
 
-    /// The `[logging]` section of the configuration file, read before
-    /// anything else so logging can start first. Nothing is logged, moved or
-    /// reported: any problem gives the defaults, and loading the whole file
-    /// later reports it.
+    /// The `[logging]` section of the configuration file, or its defaults.
     #[must_use]
     pub fn load_logging_config() -> LoggingConfig {
         app_dirs()
@@ -404,7 +401,6 @@ impl Config {
         Ok(config)
     }
 
-    /// Reads only the `[logging]` section of `file_path`.
     fn read_logging_config(file_path: &Path) -> Result<LoggingConfig, ConfigError> {
         let content = fs::read_to_string(file_path).with_context(|_| ReadSnafu { path: file_path })?;
         let table = DeTable::parse(&content).context(ParseSnafu { path: file_path })?;
@@ -417,10 +413,6 @@ impl Config {
         Ok(logging)
     }
 
-    /// Makes the log folder of a configuration read from `file_path`
-    /// absolute: `~` is the home folder, and a relative folder is beside the
-    /// file. A missing log folder stays missing, so the default is worked out
-    /// when logging starts and never written into the file.
     fn resolve_logging_path(logging: &mut LoggingConfig, file_path: &Path) -> Result<(), ConfigError> {
         if let Some(path) = logging.logging_path.take() {
             let path = watch_tower_paths::resolve_home_path(&path).with_context(|_| ResolveSnafu { path: &path })?;
@@ -461,8 +453,6 @@ impl Config {
             file.sync_all()?;
             fs::rename(&tmp_path, file_path)
         })();
-        // A save that failed creating the temporary file left nothing to
-        // remove.
         if result.is_err()
             && let Err(err) = fs::remove_file(&tmp_path)
             && err.kind() != std::io::ErrorKind::NotFound

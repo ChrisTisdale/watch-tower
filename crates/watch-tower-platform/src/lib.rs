@@ -139,8 +139,7 @@ mod macos {
     }
 }
 
-/// An error as a log field, so its causes are written too: as
-/// `error = error_field(&err)`, the log shows `error=… error.sources=[…]`.
+/// An error as a log field, with its sources.
 #[must_use]
 pub fn error_field<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a (dyn std::error::Error + 'static) {
     error

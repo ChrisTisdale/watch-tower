@@ -101,7 +101,6 @@ impl StartupFiles {
         cx.foreground_executor()
             .block_with_timeout(STARTUP_RESOLVE_TIMEOUT, resolving)
             .unwrap_or_else(|_| {
-                // Expected on a slow or network drive.
                 info!(
                     files = paths.len(),
                     timeout = ?STARTUP_RESOLVE_TIMEOUT,
@@ -1063,7 +1062,6 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
             if let Err(err) = watch_tower.update(cx, |_, cx| {
                 WatchTower::open_files(paths, false, window, cx);
             }) {
-                // The window closed while its file dialog was open.
                 debug!(error = error_field(&*err), "Couldn't open the chosen files");
             }
         }) {

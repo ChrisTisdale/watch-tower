@@ -46,25 +46,19 @@ use tracing_subscriber::{Layer, Registry, reload};
 
 const SPANS: &str = "none or new or enter or exit or close or all";
 
-/// The environment variable that overrides the configured level before
-/// anything is loaded: a level such as `debug`, or comma-separated
-/// `target=level` directives such as `watch_tower_ipc=trace,debug`.
+/// The environment variable that overrides the configured level.
 pub const LOG_ENV_VAR: &str = "WATCH_TOWER_LOG";
 
-/// What this process does, written on every line so the processes sharing a
-/// log file can be told apart. Empty until the command line is parsed.
 static PROCESS_ROLE: RwLock<&'static str> = RwLock::new("");
 
-/// Names what this process does, such as `client` or `server`, in every
-/// following log line.
+/// Sets the process role written on every log line.
 pub fn set_process_role(role: &'static str) {
     if let Ok(mut current) = PROCESS_ROLE.write() {
         *current = role;
     }
 }
 
-/// An error as a log field, so its causes are written too: as
-/// `error = error_field(&err)`, the log shows `error=… error.sources=[…]`.
+/// An error as a log field, with its sources.
 #[must_use]
 pub fn error_field<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a (dyn std::error::Error + 'static) {
     error
@@ -74,7 +68,6 @@ fn process_role() -> &'static str {
     PROCESS_ROLE.read().map_or("", |role| *role)
 }
 
-/// The value of [`LOG_ENV_VAR`], read once.
 #[derive(Debug)]
 enum EnvOverride {
     Unset,
@@ -103,9 +96,6 @@ const fn valid_override(value: &EnvOverride) -> Option<&Targets> {
     }
 }
 
-/// Which messages are written: Watch Tower's and its libraries' alike, at
-/// `level`. A level in `overrides` replaces `level`, and its `target=level`
-/// directives apply on top.
 fn log_filter(level: LoggingLevel, overrides: Option<&Targets>) -> Targets {
     let level = overrides
         .and_then(Targets::default_level)
@@ -117,7 +107,6 @@ fn log_filter(level: LoggingLevel, overrides: Option<&Targets>) -> Targets {
     }
 }
 
-/// The most detailed level `filter` lets through for any target.
 fn most_detailed(filter: &Targets) -> LevelFilter {
     filter
         .iter()
@@ -127,8 +116,6 @@ fn most_detailed(filter: &Targets) -> LevelFilter {
         .unwrap_or(LevelFilter::OFF)
 }
 
-/// The timestamp, then the process's role and id, as in
-/// `2026-01-31T18:05:09.123456-05:00 server[4242]`.
 #[derive(Debug, Clone)]
 struct ProcessTimer(TimestampFormat);
 
@@ -139,8 +126,6 @@ impl FormatTime for ProcessTimer {
     }
 }
 
-/// The JSON format, with the process's `pid` and `role` as the first fields
-/// of each object.
 struct JsonWithProcess(Format<Json, TimestampFormat>);
 
 impl<S, N> FormatEvent<S, N> for JsonWithProcess
@@ -269,8 +254,6 @@ impl TracingSpan {
 }
 
 impl Default for TracingSpan {
-    /// No span events: spans still give their fields to the messages inside
-    /// them.
     fn default() -> Self {
         Self::NONE
     }
@@ -524,12 +507,12 @@ pub struct LoggingConfig {
 
 impl LoggingConfig {
     /// Installs the global logger, writing to the log file in
-    /// `app_directories`. [`LOG_ENV_VAR`], if it is set, overrides the level.
+    /// `app_directories`.
     ///
     /// If the log file can't be opened (or `app_directories` is `None`), the
-    /// logger is still installed, writing to stderr, so a run from a terminal
-    /// still shows its messages and [`Self::reconfigure`] can apply later
-    /// settings; the error is returned.
+    /// logger is still installed, writing to stderr, so
+    /// [`Self::reconfigure`] can apply later settings, and the error is
+    /// returned.
     ///
     /// # Errors
     /// Returns [`LoggingError`] if the global logger can't be installed, or the
@@ -610,8 +593,6 @@ impl LoggingConfig {
         valid_override(env_override()).is_some()
     }
 
-    /// Which messages are written: the configured level, or the override from
-    /// [`LOG_ENV_VAR`].
     fn filter(&self) -> Targets {
         log_filter(self.level, valid_override(env_override()))
     }
@@ -680,8 +661,6 @@ impl LoggingConfig {
             .logging_path
             .as_ref()
             .unwrap_or(&app_directories.log_dir);
-        // Fails here, rather than in `log_directory`, if the folder is relative
-        // and the working directory is gone.
         Self::absolute(log_dir)?;
         let dir = self.log_directory(app_directories);
         Self::create_directory_if_necessary(&dir).context(CreateLogDirectorySnafu { path: &dir })?;
@@ -861,7 +840,6 @@ mod tests {
             format,
             ..LoggingConfig::default()
         });
-        // JSON puts the process id first.
         let from = output
             .find("\"timestamp\":\"")
             .map_or(0, |at| at + "\"timestamp\":\"".len());

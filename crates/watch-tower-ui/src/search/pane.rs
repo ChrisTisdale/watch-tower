@@ -425,8 +425,7 @@ impl SearchPane {
 
     /// Takes back a saved search and runs it again.
     pub fn restore(&mut self, saved: SavedSearch, window: &mut Window, cx: &mut Context<Self>) {
-        // The query itself stays out of the log: it can hold what the user
-        // was hunting for, such as an id or a token.
+        // Never log the query: it can hold secrets such as tokens.
         debug!(
             path = %self.file_path.display(),
             query_len = saved.query.len(),
@@ -797,13 +796,11 @@ impl SearchPane {
             }
             Err(SearchError::Cancelled) => {}
             Err(SearchError::InvalidPattern { message, column }) => {
-                // Shown at the column; usually a pattern still being typed.
                 debug!(path = %self.file_path.display(), column, error = %message, "Search pattern isn't a valid regex");
                 self.set_error(QueryError::Pattern { message, column }, cx);
             }
             Err(SearchError::Failed { message, kind }) => {
                 if kind == Some(std::io::ErrorKind::NotFound) {
-                    // A rotated or deleted file, until it comes back.
                     debug!(path = %self.file_path.display(), error = %message, "Can't search: the file is gone");
                 } else {
                     warn!(path = %self.file_path.display(), ?kind, error = %message, "Search failed");
