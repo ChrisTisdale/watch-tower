@@ -22,9 +22,10 @@ use crate::commands::actions::{
 };
 use crate::controls::{display_file_name, display_path, short_path, toggle_button, toolbar_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
+use crate::search::bar::SearchScope;
 use crate::search::pane::{SavedSearch, SearchAllRequested, SearchPane};
 use crate::session::file_buffer::FileBufferModel;
-use crate::session::log_output_view::LogOutputView;
+use crate::session::log_output_view::{LogOutputView, SearchMatcher};
 use crate::session_state::SessionStore;
 use crate::state::AppState;
 use crate::style::{
@@ -221,6 +222,24 @@ impl FileSessionPanel {
         let pane = self.search_pane.read(cx);
         pane.has_query(cx)
             .then(|| (pane.query(cx), pane.options().clone()))
+    }
+
+    /// Sets what the search across files highlights in the log.
+    pub fn set_all_files_matcher(&self, matcher: Option<SearchMatcher>, cx: &mut Context<Self>) {
+        self.log_view
+            .update(cx, |view, cx| view.set_all_files_matcher(matcher, cx));
+    }
+
+    /// Has the log highlight the search across files, as it is being used.
+    pub fn highlight_all_files_search(&self, cx: &mut Context<Self>) {
+        self.log_view.update(cx, |view, cx| {
+            view.highlight_search(SearchScope::AllFiles, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn log_view(&self) -> &Entity<LogOutputView> {
+        &self.log_view
     }
 
     #[cfg(test)]

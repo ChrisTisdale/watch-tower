@@ -300,6 +300,7 @@ impl SearchPane {
                 // still reports a change, which must not reset the results.
                 InputEvent::Change if this.query_input.read(cx).value() != this.launched_query => {
                     this.unconfirmed = true;
+                    this.highlight(cx);
                     this.start_search(Some(SEARCH_DEBOUNCE), cx);
                 }
                 InputEvent::PressEnter { shift: true, .. } => this.step(false, cx),
@@ -313,6 +314,7 @@ impl SearchPane {
         cx.observe(&results_view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&results_view, |this, _, result: &OpenResult, cx| {
             let line_index = result.line_index;
+            this.highlight(cx);
             if let Err(err) = this
                 .log_view
                 .update(cx, |view, cx| view.jump_to_line(line_index, cx))
@@ -472,6 +474,7 @@ impl SearchPane {
     }
 
     fn set_regex(&mut self, use_regex: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.highlight(cx);
         self.options.is_regex = use_regex;
         self.query_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder_for(use_regex), window, cx);
@@ -517,6 +520,7 @@ impl SearchPane {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
+        self.highlight(cx);
         // Typing already searched, so the first Enter only confirms the
         // query; stepping to a match would stop the tail.
         let confirms = std::mem::take(&mut self.unconfirmed) && self.is_tailing_results(cx);
@@ -532,6 +536,7 @@ impl SearchPane {
     }
 
     fn set_case_sensitive(&mut self, case_sensitive: bool, cx: &mut Context<Self>) {
+        self.highlight(cx);
         self.options.case_sensitive = case_sensitive;
         self.start_search(None, cx);
     }
@@ -588,6 +593,14 @@ impl SearchPane {
             self.freshness = Freshness::Paused;
         }
         self.launch(None, delay, cx);
+    }
+
+    /// Has the log highlight this search, not the one across files, as it is
+    /// being used.
+    fn highlight(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.log_view.upgrade() {
+            view.update(cx, |view, cx| view.highlight_search(SearchScope::File, cx));
+        }
     }
 
     fn share_matcher(&self, matcher: Option<&SearchMatcher>, cx: &mut Context<Self>) {

@@ -24,6 +24,7 @@ use crate::commands::actions::{
 use crate::commands::registry::LOG_VIEW_CONTEXT;
 use crate::controls::{display_file_name, focus_outline};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast, match_ranges};
+use crate::search::bar::SearchScope;
 use crate::session::clipboard::finish_copy;
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::line_gutter::gutter_width;
@@ -192,6 +193,35 @@ fn friendly_error(problem: Option<ReadProblem>, raw: &str) -> String {
 
 pub type SearchMatcher = Arc<RegexMatcher>;
 
+/// The searches whose matches a log can highlight. It shows those of the one
+/// used last, or of the other if that one has no query.
+#[derive(Debug)]
+struct SearchHighlights {
+    file: Option<SearchMatcher>,
+    all_files: Option<SearchMatcher>,
+    last_used: SearchScope,
+}
+
+impl Default for SearchHighlights {
+    fn default() -> Self {
+        Self {
+            file: None,
+            all_files: None,
+            last_used: SearchScope::File,
+        }
+    }
+}
+
+impl SearchHighlights {
+    fn shown(&self) -> Option<&SearchMatcher> {
+        let (file, all_files) = (self.file.as_ref(), self.all_files.as_ref());
+        match self.last_used {
+            SearchScope::File => file.or(all_files),
+            SearchScope::AllFiles => all_files.or(file),
+        }
+    }
+}
+
 #[must_use]
 pub fn search_ranges(matcher: Option<&SearchMatcher>, text: &str) -> Vec<Range<usize>> {
     matcher.map_or_else(Vec::new, |matcher| match_ranges(matcher, text))
@@ -212,7 +242,7 @@ pub struct LogOutputView {
     pending_jump: Option<PendingJump>,
     stopped_by_scroll: bool,
     scrollbar_moved: Rc<Cell<bool>>,
-    search_matcher: Option<SearchMatcher>,
+    highlights: SearchHighlights,
     copy_task: Option<Task<()>>,
 }
 
@@ -279,7 +309,7 @@ impl LogOutputView {
             pending_jump: None,
             stopped_by_scroll: false,
             scrollbar_moved: Rc::default(),
-            search_matcher: None,
+            highlights: SearchHighlights::default(),
             copy_task: None,
         }
     }
@@ -289,9 +319,34 @@ impl LogOutputView {
         self.follow_tail
     }
 
+    /// Sets what the file's own search highlights.
     pub fn set_search_matcher(&mut self, matcher: Option<SearchMatcher>, cx: &mut Context<Self>) {
-        self.search_matcher = matcher;
+        self.highlights.file = matcher;
         cx.notify();
+    }
+
+    /// Sets what the search across files highlights here.
+    pub fn set_all_files_matcher(&mut self, matcher: Option<SearchMatcher>, cx: &mut Context<Self>) {
+        self.highlights.all_files = matcher;
+        cx.notify();
+    }
+
+    /// Highlights this search's matches from now on, as it was just used.
+    pub fn highlight_search(&mut self, scope: SearchScope, cx: &mut Context<Self>) {
+        if self.highlights.last_used != scope {
+            debug!(?scope, "Highlighting another search's matches");
+            self.highlights.last_used = scope;
+            cx.notify();
+        }
+    }
+
+    /// The highlighted text, for tests that drive a whole window.
+    #[cfg(test)]
+    pub(crate) fn highlighted<'a>(&self, text: &'a str) -> Vec<&'a str> {
+        search_ranges(self.highlights.shown(), text)
+            .into_iter()
+            .filter_map(|range| text.get(range))
+            .collect()
     }
 
     pub fn set_follow_tail(&mut self, follow: bool, cx: &mut Context<Self>) {
@@ -755,7 +810,7 @@ impl LogOutputView {
                         let shown = raw.as_ref().map(|raw| shown_text(&raw.text, raw.truncated));
                         let row = row_cx.prepare(shown.as_deref().unwrap_or_default());
                         widest = widest.max(row_cx.text_width(&row.line));
-                        let search = search_ranges(view.search_matcher.as_ref(), &row.line.text);
+                        let search = search_ranges(view.highlights.shown(), &row.line.text);
                         let spec = RowSpec {
                             id: ("log-row", ix).into(),
                             line_number: ix + 1,

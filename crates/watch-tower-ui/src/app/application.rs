@@ -26,10 +26,11 @@ use crate::commands::actions::{
     OpenRecentFile, PreviousTab, RemoveRecentFile, SearchAllFiles, ToggleTailFollow,
 };
 use crate::controls::{display_file_name, display_path};
-use crate::search::all_files::{AllFilesSearch, Dismissed};
+use crate::search::all_files::{AllFilesSearch, Dismissed, HighlightEvent};
 use crate::search::pane::SearchAllRequested;
 use crate::search::results::{OpenResult, ResultFile};
 use crate::session::file_session_panel::{FileSessionPanel, SearchPaneResized, search_pane_height};
+use crate::session::log_output_view::SearchMatcher;
 use crate::session::tab_bar::{WatchTowerSkin, tab_labels};
 use crate::session_state::{RecentFile, SessionStore, WindowGeometry, WindowKey};
 use crate::state::AppState;
@@ -1051,7 +1052,31 @@ impl WatchTower {
             }
         })
         .detach();
+        cx.subscribe(
+            &search,
+            |this, search, event: &HighlightEvent, cx| match event {
+                HighlightEvent::Changed => {
+                    let matcher = search.read(cx).shared_matcher().cloned();
+                    this.highlight_in_files(matcher.as_ref(), cx);
+                }
+                HighlightEvent::Used => {
+                    for session in &this.open_sessions {
+                        session.update(cx, |session, cx| session.highlight_all_files_search(cx));
+                    }
+                }
+            },
+        )
+        .detach();
         self.all_files = Some(search);
+    }
+
+    /// Sets what the search across files highlights in every log.
+    fn highlight_in_files(&self, matcher: Option<&SearchMatcher>, cx: &mut Context<Self>) {
+        for session in &self.open_sessions {
+            session.update(cx, |session, cx| {
+                session.set_all_files_matcher(matcher.cloned(), cx);
+            });
+        }
     }
 
     /// Tells the search which files are open, in the order of their tabs.
@@ -1064,6 +1089,7 @@ impl WatchTower {
         if self.dock_area.read(cx).panel(panel).is_none() {
             debug!("The search across files was closed");
             self.all_files = None;
+            self.highlight_in_files(None, cx);
             return;
         }
         if self.open_sessions.is_empty() {
@@ -1095,11 +1121,15 @@ impl WatchTower {
             })
             .collect();
         search.update(cx, |search, cx| search.set_files(files, cx));
+        // A file opened since highlights the search too.
+        let matcher = search.read(cx).shared_matcher().cloned();
+        self.highlight_in_files(matcher.as_ref(), cx);
     }
 
     fn close_all_files(&mut self, search: &Entity<AllFilesSearch>, window: &mut Window, cx: &mut Context<Self>) {
         info!("Closing the search across files");
         self.all_files = None;
+        self.highlight_in_files(None, cx);
         self.dock_area.update(cx, |area, cx| {
             area.remove_panel(search.clone(), window, cx);
         });
@@ -1949,6 +1979,63 @@ mod tests {
         settle(cx);
         assert_eq!(found(cx), 2);
         assert!(focused(&search, cx));
+    }
+
+    #[gpui_kit::test]
+    fn logs_highlight_the_search_used_last(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log"]);
+        let highlighted = |cx: &gpui_kit::VisualTestContext| {
+            app.read_with(cx, |app, cx| {
+                app.open_sessions
+                    .iter()
+                    .map(|session| {
+                        session
+                            .read(cx)
+                            .log_view()
+                            .read(cx)
+                            .highlighted("one two")
+                            .concat()
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let pane = app.read_with(cx, |app, cx| {
+            let session = app.active_session().expect("a file is active");
+            session.read(cx).search_pane().clone()
+        });
+        pane.update_in(cx, |pane, window, cx| pane.focus_input(window, cx));
+        cx.update(|window, cx| window.input("two", cx));
+        settle(cx);
+        assert_eq!(highlighted(cx), ["", "two"]);
+
+        let search = search_all(&app, "", cx);
+        search.update_in(cx, |search, window, cx| {
+            search.search_for(
+                "one".into(),
+                watch_tower_config::MatchOptions::default(),
+                window,
+                cx,
+            );
+        });
+        settle(cx);
+        assert_eq!(highlighted(cx), ["one", "one"]);
+
+        pane.update(cx, SearchPane::toggle_case_sensitive);
+        settle(cx);
+        assert_eq!(
+            highlighted(cx),
+            ["one", "two"],
+            "only the file whose search was used"
+        );
+        search.update_in(cx, |search, window, cx| search.focus_input(window, cx));
+        press(cx, "enter");
+        assert_eq!(highlighted(cx), ["one", "one"]);
+
+        cx.dispatch_action(CloseActiveTab);
+        settle(cx);
+        assert_eq!(highlighted(cx), ["", "two"], "each file's own search");
     }
 
     #[gpui_kit::test]

@@ -162,6 +162,12 @@ impl SearchResultsView {
         self.len() == 0
     }
 
+    /// What the results are matches of.
+    #[must_use]
+    pub const fn matcher(&self) -> Option<&SearchMatcher> {
+        self.matcher.as_ref()
+    }
+
     /// How many files have matches.
     #[must_use]
     pub fn matched_files(&self) -> usize {

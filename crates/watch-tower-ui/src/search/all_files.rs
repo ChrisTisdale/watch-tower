@@ -28,6 +28,7 @@ use crate::search::bar::{self, NewMatches, QueryField, SearchScope};
 use crate::search::file_searches::{FileSearches, MatchesAdded};
 use crate::search::pane::{CountLabel, SEARCH_DEBOUNCE, mode_text, pattern_error_text, placeholder_for};
 use crate::search::results::{OpenResult, ResultFile, SearchResultsView};
+use crate::session::log_output_view::SearchMatcher;
 use crate::state::AppState;
 use crate::style::TOOLBAR_HEIGHT;
 use crate::theme::desktop::bar_background;
@@ -38,6 +39,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Window, div,
 };
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::debug;
 use watch_tower_config::MatchOptions;
@@ -55,6 +57,15 @@ pub fn register_panel(cx: &mut App) {
 /// The search was dismissed, so the focus goes back to a log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dismissed;
+
+/// What the logs are to highlight changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HighlightEvent {
+    /// The results are another query's.
+    Changed,
+    /// The search was used, so it is the one to highlight.
+    Used,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Status {
@@ -79,6 +90,8 @@ pub struct AllFilesSearch {
     searches: Entity<FileSearches>,
     results_view: Entity<SearchResultsView>,
     new_matches: NewMatches,
+    /// What the logs highlight of these results.
+    shared_matcher: Option<SearchMatcher>,
 }
 
 impl AllFilesSearch {
@@ -95,6 +108,7 @@ impl AllFilesSearch {
                 // Enter can arrive as typed text too; the field drops it but
                 // still reports a change, which must not reset the results.
                 InputEvent::Change if this.query_input.read(cx).value() != this.launched_query => {
+                    cx.emit(HighlightEvent::Used);
                     this.start_search(Some(SEARCH_DEBOUNCE), cx);
                 }
                 InputEvent::PressEnter { shift: true, .. } => this.step(false, cx),
@@ -103,7 +117,20 @@ impl AllFilesSearch {
             },
         )
         .detach();
-        cx.observe(&results_view, |_, _, cx| cx.notify()).detach();
+        cx.observe(&results_view, |this, results, cx| {
+            let matcher = results.read(cx).matcher();
+            let same = match (matcher, &this.shared_matcher) {
+                (Some(now), Some(shared)) => Arc::ptr_eq(now, shared),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                this.shared_matcher = matcher.cloned();
+                cx.emit(HighlightEvent::Changed);
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe(&searches, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&searches, |this, _, added: &MatchesAdded, cx| {
             this.new_matches
@@ -111,6 +138,7 @@ impl AllFilesSearch {
         })
         .detach();
         cx.subscribe(&results_view, |_, _, result: &OpenResult, cx| {
+            cx.emit(HighlightEvent::Used);
             cx.emit(*result);
         })
         .detach();
@@ -132,6 +160,7 @@ impl AllFilesSearch {
             searches,
             results_view,
             new_matches: NewMatches::default(),
+            shared_matcher: None,
         }
     }
 
@@ -156,6 +185,11 @@ impl AllFilesSearch {
         &self.results_view
     }
 
+    #[must_use]
+    pub const fn shared_matcher(&self) -> Option<&SearchMatcher> {
+        self.shared_matcher.as_ref()
+    }
+
     /// Searches for this in place of what was searched for.
     pub fn search_for(
         &mut self,
@@ -166,6 +200,7 @@ impl AllFilesSearch {
     ) {
         // Never log the query: it can hold secrets such as tokens.
         debug!(query_len = query.len(), %options, "Taking over a search");
+        cx.emit(HighlightEvent::Used);
         let placeholder = placeholder_for(options.is_regex);
         self.options = options;
         self.query_input.update(cx, |input, cx| {
@@ -198,6 +233,7 @@ impl AllFilesSearch {
     /// Typing already searched, so Enter only steps, unless the results are
     /// out of date or there are none because no file could be read.
     fn submit(&mut self, cx: &mut Context<Self>) {
+        cx.emit(HighlightEvent::Used);
         let searches = self.searches.read(cx);
         let failed = searches.failed_files().len();
         if searches.out_of_date_count() > 0 || (failed > 0 && failed == searches.file_count()) {
@@ -223,6 +259,7 @@ impl AllFilesSearch {
     }
 
     fn toggle_regex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(HighlightEvent::Used);
         self.options.is_regex = !self.options.is_regex;
         let placeholder = placeholder_for(self.options.is_regex);
         self.query_input.update(cx, |input, cx| {
@@ -232,6 +269,7 @@ impl AllFilesSearch {
     }
 
     fn toggle_case_sensitive(&mut self, cx: &mut Context<Self>) {
+        cx.emit(HighlightEvent::Used);
         self.options.case_sensitive = !self.options.case_sensitive;
         self.start_search(None, cx);
     }
@@ -396,6 +434,8 @@ impl EventEmitter<PanelEvent> for AllFilesSearch {}
 impl EventEmitter<OpenResult> for AllFilesSearch {}
 
 impl EventEmitter<Dismissed> for AllFilesSearch {}
+
+impl EventEmitter<HighlightEvent> for AllFilesSearch {}
 
 impl Focusable for AllFilesSearch {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
