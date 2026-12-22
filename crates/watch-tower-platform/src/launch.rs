@@ -68,7 +68,9 @@ pub fn spawn_detached(args: impl IntoIterator<Item = OsString>) -> io::Result<()
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     separate(&mut command);
-    command.spawn().map(drop)
+    let child = command.spawn()?;
+    tracing::debug!(pid = child.id(), "Started a detached process");
+    Ok(())
 }
 
 /// Puts the child in a process group of its own, which the terminal's Ctrl+C

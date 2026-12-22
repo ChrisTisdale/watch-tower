@@ -27,6 +27,7 @@ use crate::PROTOCOL;
 use crate::wire_path::to_wire;
 use prost::Message as _;
 use std::path::{Path, PathBuf};
+use tracing::debug;
 use watch_tower_platform::ipc::{self, EndpointName, ScopeFacts};
 
 /// Who may share a process.
@@ -65,7 +66,18 @@ pub struct Scope {
 /// The scope of this process, with the configuration directory it uses.
 #[must_use]
 pub fn current(config_dir: &Path) -> Scope {
-    from_facts(config_dir, ipc::scope_facts())
+    let scope = from_facts(config_dir, ipc::scope_facts());
+    debug!(
+        endpoint = %endpoint(&scope).scope,
+        config_dir = %config_dir.display(),
+        display = %String::from_utf8_lossy(&scope.display),
+        mount_namespace = %String::from_utf8_lossy(&scope.mount_namespace),
+        groups = ?scope.groups,
+        windows_session = scope.windows_session,
+        elevated = scope.elevated,
+        "Found this process's scope"
+    );
+    scope
 }
 
 fn from_facts(config_dir: &Path, facts: ScopeFacts) -> Scope {

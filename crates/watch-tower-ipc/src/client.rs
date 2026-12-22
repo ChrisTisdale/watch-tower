@@ -169,6 +169,7 @@ pub fn open_in_server(
     let started = Instant::now();
     let deadline = started + limits::FIND_SERVER;
     debug!(
+        endpoint = %endpoint.scope,
         files = files.paths.len(),
         new_window = files.new_window,
         wait = files.wait_until_closed,
