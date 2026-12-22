@@ -19,7 +19,7 @@
 //! The parts the search bars have in common: a tab's own, and that of the
 //! search across all files.
 
-use crate::commands::actions::{NextMatch, PreviousMatch};
+use crate::commands::actions::{NextMatch, PreviousMatch, SearchAllFiles};
 use crate::controls::{toggle_button, toolbar_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::search::pane::{CountLabel, CountTone};
@@ -223,6 +223,28 @@ pub fn case_toggle(scope: SearchScope, on: bool, cx: &App) -> Button {
         .icon(IconName::CaseSensitive)
         .accessibility_label(translate!("search-case-tooltip"))
         .tooltip(translate!("search-case-tooltip"))
+}
+
+/// Turns the search across files on and off. Both bars have it in the same
+/// place, so it can be turned off where it was turned on.
+#[must_use]
+pub fn all_files_toggle(scope: SearchScope, on: bool, window: &Window, cx: &App) -> Button {
+    let button = toggle_button(Button::new(scope.id("search-all-files")), on, cx)
+        .label(if window.viewport_size().width < NARROW_WINDOW_WIDTH {
+            translate!("search-all-files-narrow")
+        } else {
+            translate!("search-all-files")
+        })
+        .accessibility_label(translate!("search-all-files-label"));
+    if on {
+        button.tooltip(translate!("search-all-files-off-tooltip"))
+    } else {
+        button.tooltip_with_action(
+            translate!("search-all-files-tooltip"),
+            &SearchAllFiles,
+            None,
+        )
+    }
 }
 
 #[must_use]

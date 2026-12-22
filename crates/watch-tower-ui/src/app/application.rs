@@ -27,7 +27,7 @@ use crate::commands::actions::{
 };
 use crate::controls::{display_file_name, display_path};
 use crate::search::all_files::{AllFilesSearch, Dismissed, HighlightEvent};
-use crate::search::pane::SearchAllRequested;
+use crate::search::pane::{AllFilesToggled, SavedSearch};
 use crate::search::results::{OpenResult, ResultFile};
 use crate::session::file_session_panel::{FileSessionPanel, SearchPaneResized, search_pane_height};
 use crate::session::log_output_view::SearchMatcher;
@@ -725,8 +725,8 @@ impl WatchTower {
         cx.subscribe_in(
             &session,
             window,
-            |this, session, _: &SearchAllRequested, window, cx| {
-                this.show_all_files(Some(session), window, cx);
+            |this, session, _: &AllFilesToggled, window, cx| {
+                this.toggle_all_files(session, window, cx);
             },
         )
         .detach();
@@ -1012,7 +1012,7 @@ impl WatchTower {
         if let Some(source) = source {
             for session in &self.open_sessions {
                 if session == source || session.read(cx).search_query(cx).is_none() {
-                    session.update(cx, FileSessionPanel::hide_search);
+                    session.update(cx, FileSessionPanel::set_search_aside);
                 }
             }
         }
@@ -1080,7 +1080,39 @@ impl WatchTower {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &search,
+            window,
+            |this, _, _: &AllFilesToggled, window, cx| {
+                if let Some(active) = this.active_session().cloned() {
+                    this.toggle_all_files(&active, window, cx);
+                }
+            },
+        )
+        .detach();
         self.all_files = Some(search);
+    }
+
+    /// Goes from the search of `session` to that across files, or back.
+    fn toggle_all_files(&mut self, session: &Entity<FileSessionPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = self.all_files.clone() else {
+            self.show_all_files(Some(session), window, cx);
+            return;
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let SavedSearch { query, options, .. } = search.read(cx).saved(cx);
+        self.close_all_files(&search, window, cx);
+        session.update(cx, |session, cx| {
+            session.return_to_search(query, options, window, cx);
+        });
+    }
+
+    fn set_all_files_on(&self, on: bool, cx: &mut Context<Self>) {
+        for session in &self.open_sessions {
+            session.update(cx, |session, cx| session.set_all_files_on(on, cx));
+        }
     }
 
     /// Sets what the search across files highlights in every log.
@@ -1103,6 +1135,7 @@ impl WatchTower {
             debug!("The search across files was closed");
             self.all_files = None;
             self.highlight_in_files(None, cx);
+            self.set_all_files_on(false, cx);
             return;
         }
         if self.open_sessions.is_empty() {
@@ -1134,6 +1167,7 @@ impl WatchTower {
             })
             .collect();
         search.update(cx, |search, cx| search.set_files(files, cx));
+        self.set_all_files_on(true, cx);
         // A file opened since highlights the search too.
         let matcher = search.read(cx).shared_matcher().cloned();
         self.highlight_in_files(matcher.as_ref(), cx);
@@ -1143,6 +1177,7 @@ impl WatchTower {
         info!("Closing the search across files");
         self.all_files = None;
         self.highlight_in_files(None, cx);
+        self.set_all_files_on(false, cx);
         self.dock_area.update(cx, |area, cx| {
             area.remove_panel(search.clone(), window, cx);
         });
@@ -2009,6 +2044,83 @@ mod tests {
         settle(cx);
         assert_eq!(found(cx), 2);
         assert!(focused(&search, cx));
+    }
+
+    #[gpui_kit::test]
+    fn all_files_is_turned_on_and_off_with_its_toggle(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        let shown = |cx: &gpui_kit::VisualTestContext| -> Vec<bool> {
+            app.read_with(cx, |app, cx| {
+                app.open_sessions
+                    .iter()
+                    .map(|session| session.read(cx).shows_search())
+                    .collect()
+            })
+        };
+        let queries = |cx: &gpui_kit::VisualTestContext| -> Vec<Option<String>> {
+            app.read_with(cx, |app, cx| {
+                app.open_sessions
+                    .iter()
+                    .map(|session| {
+                        let (query, _) = session.read(cx).search_query(cx)?;
+                        Some(query.to_string())
+                    })
+                    .collect()
+            })
+        };
+        let is_on = |cx: &gpui_kit::VisualTestContext| app.read_with(cx, |app, _| app.all_files.is_some());
+
+        // A pane that was hidden before stays hidden after.
+        click(cx, ("session-tab", 1_usize));
+        focus_active(&app, cx);
+        cx.dispatch_action(crate::commands::actions::ToggleSearchPane);
+        click(cx, ("session-tab", 0_usize));
+        settle(cx);
+        assert_eq!(shown(cx), [true, false, true]);
+
+        click(cx, "search-all-files");
+        settle(cx);
+        assert!(is_on(cx));
+        assert_eq!(shown(cx), [false, false, false]);
+        cx.update(|window, cx| window.input("one", cx));
+        settle(cx);
+
+        click(cx, "all-files-search-all-files");
+        settle(cx);
+        assert!(!is_on(cx));
+        assert_eq!(shown(cx), [true, false, true]);
+        assert_eq!(
+            queries(cx),
+            [Some("one".to_owned()), None, None],
+            "the query comes back with it"
+        );
+        // The focus is in the file's own query field.
+        cx.update(|window, cx| window.input("x", cx));
+        settle(cx);
+        let own = queries(cx)[0].clone();
+        assert_eq!(own.as_deref().map(str::len), Some(4));
+
+        // A file's own toggle turns it off too, and its query is kept.
+        click(cx, "search-all-files");
+        settle(cx);
+        focus_active(&app, cx);
+        cx.dispatch_action(crate::commands::actions::ToggleSearchPane);
+        settle(cx);
+        cx.update(crate::test_support::assert_controls_are_named);
+        click(cx, "search-all-files");
+        settle(cx);
+        assert!(!is_on(cx));
+        assert_eq!(shown(cx), [true, false, true]);
+        assert_eq!(queries(cx)[0], own);
+
+        // Closing the tab is the same as turning it off.
+        click(cx, "search-all-files");
+        settle(cx);
+        cx.dispatch_action(CloseActiveTab);
+        settle(cx);
+        assert_eq!(shown(cx), [true, false, true]);
     }
 
     #[gpui_kit::test]

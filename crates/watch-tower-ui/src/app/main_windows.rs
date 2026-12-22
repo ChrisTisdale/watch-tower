@@ -1227,6 +1227,7 @@ mod tests {
     fn searched_tab() -> SavedTab {
         SavedTab {
             search_visible: false,
+            search_set_aside: true,
             follow_tail: false,
             search: SavedSearch {
                 query: "error".to_owned(),

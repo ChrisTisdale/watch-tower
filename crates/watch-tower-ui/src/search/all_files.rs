@@ -27,7 +27,8 @@ use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::search::bar::{self, NewMatches, QueryField, SearchScope};
 use crate::search::file_searches::{FileSearches, MatchesAdded};
 use crate::search::pane::{
-    CountLabel, SEARCH_DEBOUNCE, SavedResults, SavedSearch, mode_text, pattern_error_text, placeholder_for,
+    AllFilesToggled, CountLabel, SEARCH_DEBOUNCE, SavedResults, SavedSearch, mode_text, pattern_error_text,
+    placeholder_for,
 };
 use crate::search::results::{OpenResult, ResultFile, SearchResultsView};
 use crate::session::log_output_view::SearchMatcher;
@@ -411,6 +412,10 @@ impl AllFilesSearch {
                 bar::case_toggle(scope, self.options.case_sensitive, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_case_sensitive(cx))),
             )
+            .child(
+                bar::all_files_toggle(scope, true, window, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AllFilesToggled))),
+            )
             .child(bar::previous_button(scope, can_step).on_click(cx.listener(|this, _, _, cx| this.step(false, cx))))
             .child(bar::next_button(scope, can_step).on_click(cx.listener(|this, _, _, cx| this.step(true, cx))))
             .child(bar::live_toggle(scope, live, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))))
@@ -481,6 +486,8 @@ impl EventEmitter<PanelEvent> for AllFilesSearch {}
 impl EventEmitter<OpenResult> for AllFilesSearch {}
 
 impl EventEmitter<Dismissed> for AllFilesSearch {}
+
+impl EventEmitter<AllFilesToggled> for AllFilesSearch {}
 
 impl EventEmitter<HighlightEvent> for AllFilesSearch {}
 

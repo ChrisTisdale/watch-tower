@@ -16,9 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use crate::commands::actions::{DismissSearch, NextMatch, PreviousMatch, SearchAllFiles};
+use crate::commands::actions::{DismissSearch, NextMatch, PreviousMatch};
 use crate::commands::registry::SEARCH_PANE_CONTEXT;
-use crate::controls::{display_file_name, toggle_button, toolbar_button};
+use crate::controls::{display_file_name, toggle_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::search::bar::{self, NewMatches, QueryField, SearchScope};
 use crate::search::file_search::{FileChangeAction, RunningSearch, SearchCursor, SearchResume, file_change_action};
@@ -26,7 +26,7 @@ use crate::search::results::{OpenResult, ResultFile, SearchResultsView};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::{LogOutputView, SearchMatcher};
 use crate::state::AppState;
-use crate::style::{NARROW_WINDOW_WIDTH, TOOLBAR_HEIGHT};
+use crate::style::TOOLBAR_HEIGHT;
 use crate::theme::desktop::bar_background;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -246,9 +246,9 @@ impl StatusLine {
     }
 }
 
-/// Asks to search all files for what this pane searches its file for.
+/// Asks to turn the search across files on, or off if it is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SearchAllRequested;
+pub struct AllFilesToggled;
 
 #[derive(Debug)]
 pub struct SearchPane {
@@ -269,6 +269,8 @@ pub struct SearchPane {
     refresh_pending: bool,
     freshness: Freshness,
     new_matches: NewMatches,
+    /// Whether the search across files is open too.
+    all_files_on: bool,
 }
 
 impl SearchPane {
@@ -353,6 +355,7 @@ impl SearchPane {
                 Freshness::Paused
             },
             new_matches: NewMatches::default(),
+            all_files_on: false,
         }
     }
 
@@ -401,6 +404,23 @@ impl SearchPane {
             .update(cx, |view, cx| view.set_following(tailing, cx));
         self.start_search(None, cx);
         cx.notify();
+    }
+
+    /// Searches for this in place of what was searched for.
+    pub fn search_for(&mut self, query: String, options: MatchOptions, window: &mut Window, cx: &mut Context<Self>) {
+        let search = SavedSearch {
+            query,
+            options,
+            ..self.saved(cx)
+        };
+        self.restore(search, window, cx);
+    }
+
+    pub fn set_all_files_on(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.all_files_on != on {
+            self.all_files_on = on;
+            cx.notify();
+        }
     }
 
     pub fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -832,19 +852,8 @@ impl SearchPane {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_case_sensitive(cx))),
             )
             .child(
-                toolbar_button(Button::new("search-all-files"))
-                    .label(if window.viewport_size().width < NARROW_WINDOW_WIDTH {
-                        translate!("search-all-files-narrow")
-                    } else {
-                        translate!("search-all-files")
-                    })
-                    .accessibility_label(translate!("search-all-files-label"))
-                    .tooltip_with_action(
-                        translate!("search-all-files-tooltip"),
-                        &SearchAllFiles,
-                        None,
-                    )
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchAllRequested))),
+                bar::all_files_toggle(scope, self.all_files_on, window, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AllFilesToggled))),
             )
             .child(bar::previous_button(scope, can_step).on_click(cx.listener(|this, _, _, cx| this.step(false, cx))))
             .child(bar::next_button(scope, can_step).on_click(cx.listener(|this, _, _, cx| this.step(true, cx))))
@@ -899,7 +908,7 @@ impl SearchPane {
     }
 }
 
-impl EventEmitter<SearchAllRequested> for SearchPane {}
+impl EventEmitter<AllFilesToggled> for SearchPane {}
 
 impl Render for SearchPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
