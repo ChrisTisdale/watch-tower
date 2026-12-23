@@ -130,6 +130,49 @@ fn has_unseen_lines(seen: &mut Option<usize>, lines: usize, displayed: bool) -> 
 impl FileSessionPanel {
     pub fn new(path: PathBuf, search_pane_height: Pixels, window: &mut Window, cx: &mut Context<Self>) -> Self {
         debug!(path = %path.display(), "Creating a tab");
+        let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
+        let log_view = cx.new(|cx| LogOutputView::new(buffer.clone(), cx));
+        Self::with_log(path, buffer, log_view, search_pane_height, window, cx)
+    }
+
+    pub fn moved_from(
+        old: &Entity<Self>,
+        search_pane_height: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (path, buffer, log_view, seen_lines, saved) = {
+            let old = old.read(cx);
+            debug!(path = %old.path.display(), "Moving a tab");
+            (
+                old.path.clone(),
+                old.buffer.clone(),
+                old.log_view.clone(),
+                old.seen_lines,
+                old.saved(cx),
+            )
+        };
+        let mut this = Self::with_log(path, buffer, log_view, search_pane_height, window, cx);
+        this.seen_lines = seen_lines;
+        this.search_visible = saved.search_visible;
+        this.search_set_aside = saved.search_set_aside;
+        this.search_pane
+            .update(cx, |pane, cx| pane.restore(saved.search, window, cx));
+        this.set_all_files_matcher(None, cx);
+        this.set_all_files_toggle(Toggle::Off, cx);
+        this.log_view
+            .update(cx, |view, cx| view.moved_to_window(cx));
+        this
+    }
+
+    fn with_log(
+        path: PathBuf,
+        buffer: Entity<FileBufferModel>,
+        log_view: Entity<LogOutputView>,
+        search_pane_height: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let title: SharedString = display_file_name(&path).into();
         let split_state = cx.new(|_| ResizableState::default());
         cx.subscribe(&split_state, |_, state, _: &ResizablePanelEvent, cx| {
@@ -138,8 +181,6 @@ impl FileSessionPanel {
             }
         })
         .detach();
-        let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
-        let log_view = cx.new(|cx| LogOutputView::new(buffer.clone(), cx));
         let search_pane = cx.new(|cx| SearchPane::new(&buffer, log_view.downgrade(), window, cx));
         cx.subscribe(&search_pane, |_, _, event: &AllFilesToggled, cx| {
             cx.emit(*event);
@@ -593,7 +634,7 @@ impl Render for FileSessionPanel {
 mod tests {
     use super::{FileSessionPanel, SearchPaneResized, has_unseen_lines, search_pane_height};
     use crate::style::{SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT};
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         Entity, Focusable as _, Modifiers, Pixels, ScrollDelta, TestAppContext, VisualTestContext, point, px, size,
     };
@@ -692,6 +733,31 @@ mod tests {
         click(cx, "session-jump-bottom");
         assert!(following(cx), "jumping to the bottom follows the tail");
         assert_eq!(pressed(cx, "session-follow-tail"), Some(true));
+    }
+
+    #[gpui_kit::test]
+    fn a_log_that_follows_shows_its_end_in_a_smaller_window(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "line\n".repeat(500)).expect("write the log");
+        let (old, tall) = open_panel(cx, &path);
+        tall.simulate_resize(size(px(1000.0), px(3000.0)));
+        let scrolled = |panel: &Entity<FileSessionPanel>, cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                cx.update(TestWindowExt::render_frame);
+            }
+            panel.read_with(cx, |panel, cx| panel.log_view.read(cx).position().0)
+        };
+        old.update(tall, |panel, cx| panel.jump_to_bottom(cx));
+        let before = scrolled(&old, tall);
+        tall.update(|window, _| window.remove_window());
+
+        let (new, small) =
+            cx.add_window_view(|window, cx| FileSessionPanel::moved_from(&old, SEARCH_PANE_HEIGHT, window, cx));
+        let shown = scrolled(&new, small);
+        assert!(shown > before, "{shown:?} {before:?}");
+        new.update(small, |panel, cx| panel.jump_to_bottom(cx));
+        assert_eq!(shown, scrolled(&new, small));
     }
 
     #[gpui_kit::test]

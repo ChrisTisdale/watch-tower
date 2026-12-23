@@ -16,12 +16,15 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use super::widgets::{SettingDef, choice_row, switch_row};
+use super::widgets::{SettingDef, choice_row, setting_row, switch_row};
 use super::{SettingsView, page_header_style};
 use crate::session_state::SessionStore;
 use crate::state::{AppState, Changed};
+use crate::style::CONTROL_WIDTH;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
-use gpui_kit::{AnyElement, App, Window};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Entity, Window, div};
 use tracing::debug;
 use watch_tower_config::{Config, ConfirmClose, MissingRecentFiles, OpenFilesIn, SessionRestore};
 use watch_tower_localization::translate;
@@ -57,6 +60,21 @@ const OPEN_FILES_IN: SettingDef = SettingDef::new(
     "settings-open-files-in-description",
 );
 const KEEP_RUNNING: SettingDef = SettingDef::new("settings-keep-running", "settings-keep-running-description");
+const TEXT_EDITOR: SettingDef = SettingDef::new(
+    "settings-text-editor",
+    if cfg!(target_os = "macos") {
+        "settings-text-editor-description-macos"
+    } else if cfg!(windows) {
+        "settings-text-editor-description-windows"
+    } else {
+        "settings-text-editor-description-linux"
+    },
+);
+
+struct TextEditorInputHolder {
+    input: Entity<InputState>,
+    _subscription: gpui_kit::Subscription,
+}
 
 /// The numbers of recent files offered; the one set is added if it isn't one.
 const RECENT_LIMITS: [usize; 4] = [5, 10, 20, 50];
@@ -124,6 +142,15 @@ impl SettingsView {
                     )),
             )
             .group(windows)
+            .group(
+                SettingGroup::new()
+                    .title(translate!("settings-files"))
+                    .item(
+                        SettingItem::render(|_, window, cx| Self::render_text_editor(window, cx)).keywords(keywords(
+                            TEXT_EDITOR.terms(&[translate!("settings-general"), translate!("settings-files")]),
+                        )),
+                    ),
+            )
     }
 
     fn render_session_restore(cx: &App) -> AnyElement {
@@ -228,6 +255,36 @@ impl SettingsView {
         )
     }
 
+    fn render_text_editor(window: &mut Window, cx: &mut App) -> AnyElement {
+        let configured = AppState::config(cx).editor.program.clone();
+        let holder = window.use_keyed_state("text-editor", cx, move |window, cx| {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(configured)
+                    .placeholder(translate!("settings-text-editor-default"))
+            });
+            let subscription = cx.subscribe(&input, |_, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let program = input.read(cx).value().trim().to_owned();
+                    if AppState::config(cx).editor.program != program {
+                        debug!(program, "Updating the text editor");
+                        update(cx, |config| config.editor.program = program);
+                    }
+                }
+            });
+            TextEditorInputHolder {
+                input,
+                _subscription: subscription,
+            }
+        });
+        let input = holder.read(cx).input.clone();
+        setting_row(
+            TEXT_EDITOR.title(),
+            TEXT_EDITOR.description(),
+            div().w(CONTROL_WIDTH).child(Input::new(&input)),
+        )
+    }
+
     fn render_keep_running(cx: &App) -> AnyElement {
         switch_row(
             "switch-keep-running",
@@ -252,7 +309,6 @@ fn update(cx: &mut App, change: impl FnOnce(&mut Config)) {
 mod tests {
     use super::super::choice::Choice;
     use super::*;
-    use gpui_kit::prelude::*;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, div};
     use std::path::Path;
@@ -262,7 +318,7 @@ mod tests {
     struct Rows;
 
     impl Render for Rows {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
                 .child(SettingsView::render_session_restore(cx))
@@ -273,6 +329,7 @@ mod tests {
                 .child(SettingsView::render_confirm_close(cx))
                 .child(SettingsView::render_open_files_in(cx))
                 .child(SettingsView::render_keep_running(cx))
+                .child(SettingsView::render_text_editor(window, cx))
         }
     }
 
@@ -386,6 +443,25 @@ mod tests {
         }
         let untouched = AppConfig::default();
         assert!(config(cx, |c| c == untouched.config()));
+    }
+
+    #[gpui_kit::test]
+    fn the_text_editor_typed_is_stored_without_spaces_around_it(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_rows(cx, tmp.path());
+        let input = cx.update(|window, cx| {
+            window.render_frame(cx);
+            let inputs = window.find_all_by_role(gpui_kit::Role::TextInput);
+            assert_eq!(inputs.len(), 1);
+            inputs[0].bounds().center()
+        });
+        cx.simulate_click(input, Modifiers::default());
+        cx.update(|window, cx| window.input(" Visual Studio Code ", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            config(cx, |c| c.editor.program.clone()),
+            "Visual Studio Code"
+        );
     }
 
     #[gpui_kit::test]

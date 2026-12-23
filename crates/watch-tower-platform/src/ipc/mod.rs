@@ -305,6 +305,7 @@ fn timed_out() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::no_other_processes;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::thread;
 
@@ -421,6 +422,7 @@ mod tests {
 
     #[test]
     fn the_endpoint_is_free_again_after_its_server_ends() {
+        let _guard = no_other_processes();
         let name = unique_name();
         let listener = listen(&name);
         drop(listener);

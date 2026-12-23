@@ -249,6 +249,7 @@ pub fn connect(name: &EndpointName, deadline: Instant) -> Result<Connection, Con
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::no_other_processes;
 
     #[test]
     fn the_directory_is_private_and_not_in_tmpdir() {
@@ -291,6 +292,7 @@ mod tests {
 
     #[test]
     fn a_leftover_socket_is_replaced() {
+        let _guard = no_other_processes();
         let name = EndpointName {
             protocol: "watch-tower-test".to_owned(),
             scope: "leftover".to_owned(),

@@ -45,6 +45,19 @@
       "problemMatcher": "$rustc"
     },
     {
+      "label": "Clear debug config and state",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "xtask",
+        "clear-dev-profile"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": "$rustc"
+    },
+    {
       "label": "Build app",
       "type": "process",
       "command": "cargo",
@@ -124,6 +137,46 @@
         "--",
         "-D",
         "warnings"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "Render icons",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "xtask",
+        "icons"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "Collect licenses",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "xtask",
+        "licenses"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "Check licenses",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "xtask",
+        "licenses",
+        "--check"
       ],
       "options": {
         "cwd": "${workspaceFolder}"

@@ -43,6 +43,9 @@ confirm_close = "close-window"
 keep_running = false
 open_files_in = "new-tab"
 
+[editor]
+program = ""
+
 [log_view]
 follow_tail = true
 font_size = 13
@@ -151,6 +154,14 @@ Settings lists the available themes under Appearance.
 - `keep_running`: Keep running after the last window closes, macOS only (default: `false`)
 - `open_files_in`: Where files from the command line, or dropped on a window, open (default: `"new-tab"`)
   - Possible values: `"new-tab"`, `"new-window"`
+
+### Text editor (`[editor]`)
+
+- `program`: The program that Open in Text Editor uses, by name or path, without arguments (default: `""`, the system's choice)
+  - On macOS, an application such as `"Visual Studio Code"`. Empty uses the default text editor.
+  - On Windows, a program such as `'C:\path\to\Code.exe'`, but not a `.cmd` or `.bat` file. Empty uses Notepad.
+  - On Linux, a program such as `"gedit"`. Empty uses the default application for the file.
+  - On Windows and Linux, the program needs a window of its own, so terminal editors don't work.
 
 ### Log view (`[log_view]`)
 

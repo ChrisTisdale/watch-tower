@@ -338,6 +338,17 @@ impl LogOutputView {
     }
 
     #[cfg(test)]
+    pub(crate) fn select_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.handle_row_click(row, false, false, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn position(&self) -> (Pixels, Vec<usize>) {
+        let scrolled = -self.scroll_handle.0.borrow().base_handle.offset().y;
+        (scrolled, self.selection.rows().iter().collect())
+    }
+
+    #[cfg(test)]
     pub(crate) fn highlighted<'a>(&self, text: &'a str) -> Vec<&'a str> {
         search_ranges(self.highlights.shown(), text)
             .into_iter()
@@ -405,6 +416,12 @@ impl LogOutputView {
 
     pub fn jump_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.set_follow_tail(follows_after_jump(Jump::Bottom), cx);
+    }
+
+    pub fn moved_to_window(&self, cx: &mut Context<Self>) {
+        if self.follow_tail {
+            self.scroll_to_end(cx);
+        }
     }
 
     fn scroll_to_end(&self, cx: &mut Context<Self>) {

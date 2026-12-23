@@ -32,6 +32,7 @@ use crate::commands::actions::{CloseActiveTab, CloseSettings};
 use crate::commands::recorder::ShortcutRecorder;
 use crate::commands::registry::SETTINGS_WINDOW_CONTEXT;
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
+use crate::pointer_exit;
 use crate::window_frame::draws_window_buttons;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -349,6 +350,7 @@ impl Render for SettingsView {
         div()
             .relative()
             .size_full()
+            .child(pointer_exit::hide_tooltips_on_exit())
             .child(
                 Settings::new("watch-tower-settings")
                     .state(&self.settings)

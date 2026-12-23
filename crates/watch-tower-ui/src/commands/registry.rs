@@ -21,11 +21,11 @@ use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, BringAllToFront, CloseActiveTab, CloseSettings, CloseWindow, CopyAllResults,
     CopySelection, DismissSearch, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
-    ExtendSelectionUp, FocusSearch, JumpToBottom, JumpToTop, MinimizeWindow, NewWindow, NextMatch, NextTab, OpenFile,
-    OpenSelectedResult, OpenSettings, PreviousMatch, PreviousTab, Quit, ResetZoom, SearchAllFiles, SelectAllRows,
-    SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow,
-    ToggleCaseSensitive, ToggleFullScreen, ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow, ZoomIn,
-    ZoomOut, ZoomWindow,
+    ExtendSelectionUp, FocusSearch, JumpToBottom, JumpToTop, MinimizeWindow, MoveTabToNewWindow, NewWindow, NextMatch,
+    NextTab, OpenFile, OpenInTextEditor, OpenSelectedResult, OpenSettings, PreviousMatch, PreviousTab, Quit, ResetZoom,
+    SearchAllFiles, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage,
+    SelectPreviousRow, ToggleCaseSensitive, ToggleFullScreen, ToggleLiveSearch, ToggleRegex, ToggleSearchPane,
+    ToggleTailFollow, ZoomIn, ZoomOut, ZoomWindow,
 };
 use crate::commands::conflicts::{self, Verdict};
 use crate::commands::placement::{EmptySlot, MenuName, MenuSlot};
@@ -302,7 +302,29 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         )
     },
     ShortcutDef {
-        menu: &[MenuSlot::new(MenuName::File, 30, "menu-close-tab").after_separator()],
+        menu: &[MenuSlot::new(MenuName::File, 26, "menu-move-tab-to-new-window").after_separator()],
+        ..shortcut!(
+            "tabs.move_to_new_window",
+            MoveTabToNewWindow,
+            Global,
+            Tabs,
+            All(&["Mod+Shift+N"])
+        )
+    },
+    ShortcutDef {
+        // On macOS, Cmd+E is for using the selection to find. On Linux, input
+        // methods have used Ctrl+Shift+E.
+        menu: &[MenuSlot::new(MenuName::File, 28, "menu-open-in-text-editor")],
+        ..shortcut!(
+            "file.open_in_editor",
+            OpenInTextEditor,
+            Global,
+            App,
+            MacOther(&["Mod+Shift+E"], &["Ctrl+E"])
+        )
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::File, 30, "menu-close-tab")],
         ..shortcut!(
             "tabs.close",
             CloseActiveTab,
