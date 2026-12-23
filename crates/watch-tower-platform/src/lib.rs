@@ -19,7 +19,8 @@
 //! Platform integration: the application ID, the application icon at
 //! runtime, [detaching](launch) from the terminal, the [endpoint](ipc) through
 //! which later launches reach the running process, bringing a window to the
-//! front for a later launch on Wayland, and the look of the
+//! front for a later launch on Wayland, finding the window at the pointer on
+//! macOS, opening a file in a text [editor], and the look of the
 //! [KDE Plasma](plasma) desktop.
 //!
 //! Each platform takes the icon differently:
@@ -36,9 +37,12 @@
 //!   feature also run under X11, where the ID becomes the window class and
 //!   the icon is set on each window as well.
 
+pub mod editor;
 pub mod ipc;
 pub mod launch;
 pub mod plasma;
+#[cfg(test)]
+mod test_support;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod wayland;
 
@@ -74,6 +78,9 @@ pub const APP_ID: &str = "io.github.christisdale.WatchTower";
 #[cfg(target_os = "macos")]
 pub use macos::set_dock_icon as install;
 
+#[cfg(target_os = "macos")]
+pub use macos::{WindowFrame, own_window_at_pointer};
+
 /// Sets the application icon for platforms that take it from the running process.
 #[cfg(not(target_os = "macos"))]
 pub fn install() {
@@ -108,10 +115,42 @@ pub const fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
 mod macos {
     use objc2::AllocAnyThread as _;
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_app_kit::{NSApplication, NSEvent, NSImage, NSWindow};
     use objc2_foundation::NSData;
 
     const ICNS: &[u8] = include_bytes!("../../../resources/icons/watch-tower.icns");
+
+    /// Where a window is, from the top-left corner of its display.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct WindowFrame {
+        /// The distance from the display's left edge.
+        pub x: f64,
+        /// The distance from the display's top edge.
+        pub y: f64,
+        /// The window's width.
+        pub width: f64,
+        /// The window's height, with its title bar.
+        pub height: f64,
+    }
+
+    /// Finds this application's window at the pointer. `None` if another
+    /// application's window is in front there, or no window at all.
+    #[must_use]
+    pub fn own_window_at_pointer() -> Option<WindowFrame> {
+        let mtm = MainThreadMarker::new()?;
+        let pointer = NSEvent::mouseLocation();
+        let number = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(pointer, 0, mtm);
+        let window = NSApplication::sharedApplication(mtm).windowWithWindowNumber(number)?;
+        let frame = window.frame();
+        let screen = window.screen()?.frame();
+        let top = (screen.origin.y + screen.size.height) - (frame.origin.y + frame.size.height);
+        Some(WindowFrame {
+            x: frame.origin.x - screen.origin.x,
+            y: top,
+            width: frame.size.width,
+            height: frame.size.height,
+        })
+    }
 
     /// Sets the Dock icon of the running application.
     pub fn set_dock_icon() {

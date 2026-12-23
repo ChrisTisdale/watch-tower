@@ -25,3 +25,4 @@ pub mod log_output_view;
 pub mod log_row;
 pub mod row_selection;
 pub mod tab_bar;
+pub mod text_editor;

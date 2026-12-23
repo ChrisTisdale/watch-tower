@@ -30,6 +30,8 @@ If you share one config between platforms, use `Mod`, which is Cmd on macOS and 
 | `app.settings` | Open Settings | `Cmd+,` | No |
 | `app.about` | About Watch Tower | None | Yes |
 | `app.quit` | Quit | `Cmd+Q` | No |
+| `tabs.move_to_new_window` | Move Tab to New Window | `Cmd+Shift+N` | Yes |
+| `file.open_in_editor` | Open in Text Editor | `Cmd+Shift+E` | Yes |
 | `tabs.close` | Close Tab | `Cmd+W` | No |
 | `window.close` | Close Window | `Cmd+Shift+W` | Yes |
 | `window.minimize` | Minimize Window | `Cmd+M` | No |
@@ -80,6 +82,8 @@ If you share one config between platforms, use `Mod`, which is Cmd on macOS and 
 | `app.settings` | Open Settings | `Ctrl+,` | Yes |
 | `app.about` | About Watch Tower | None | Yes |
 | `app.quit` | Quit | None | Yes |
+| `tabs.move_to_new_window` | Move Tab to New Window | `Ctrl+Shift+N` | Yes |
+| `file.open_in_editor` | Open in Text Editor | `Ctrl+E` | Yes |
 | `tabs.close` | Close Tab | `Ctrl+W` | No |
 | `window.close` | Close Window | `Ctrl+Shift+W` | Yes |
 | `window.minimize` | Minimize Window | None | Yes |
@@ -130,6 +134,8 @@ If you share one config between platforms, use `Mod`, which is Cmd on macOS and 
 | `app.settings` | Open Settings | `Ctrl+,` | Yes |
 | `app.about` | About Watch Tower | None | Yes |
 | `app.quit` | Quit | `Ctrl+Q` | No |
+| `tabs.move_to_new_window` | Move Tab to New Window | `Ctrl+Shift+N` | Yes |
+| `file.open_in_editor` | Open in Text Editor | `Ctrl+E` | Yes |
 | `tabs.close` | Close Tab | `Ctrl+W` | No |
 | `window.close` | Close Window | `Ctrl+Shift+W` | Yes |
 | `window.minimize` | Minimize Window | None | Yes |

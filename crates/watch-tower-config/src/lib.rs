@@ -22,6 +22,7 @@
 mod appearance_config;
 mod config_enum;
 mod config_file_version;
+mod editor_config;
 mod error;
 mod highlight_rule_config;
 mod locale_config;
@@ -38,6 +39,7 @@ mod windows_config;
 
 use crate::error::{ParseSnafu, ReadSnafu, ResolveSnafu, SerializeSnafu, WriteSnafu};
 pub use appearance_config::{AppearanceConfig, ThemeConfig, ThemeSource};
+pub use editor_config::EditorConfig;
 pub use error::{ConfigError, InvalidValue};
 
 pub use config_file_version::ConfigFileVersion;
@@ -102,6 +104,9 @@ pub struct Config {
     /// How the main windows behave.
     #[serde(default)]
     pub windows: WindowsConfig,
+    /// The text editor files open in.
+    #[serde(default)]
+    pub editor: EditorConfig,
     /// How file content is shown and followed.
     #[serde(default)]
     pub log_view: LogViewConfig,
@@ -313,6 +318,7 @@ impl Default for Config {
             startup: StartupConfig::default(),
             recent_files: RecentFilesConfig::default(),
             windows: WindowsConfig::default(),
+            editor: EditorConfig::default(),
             log_view: LogViewConfig::default(),
             search: SearchConfig::default(),
             shortcuts: ShortcutsConfig::default(),

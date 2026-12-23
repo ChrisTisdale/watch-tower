@@ -8830,6 +8830,7 @@ dependencies = [
 name = "watch-tower-platform"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "image",
  "libc",
  "objc2 0.6.5",

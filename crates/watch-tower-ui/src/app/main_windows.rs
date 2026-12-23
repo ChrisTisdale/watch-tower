@@ -24,7 +24,8 @@
 //! turn of the main thread, so a request may join a window that is still being
 //! opened; its tabs are added, and its client told, once that window exists.
 
-use crate::app::application::{ResolvedFile, StartupFiles, WatchTower};
+use crate::app::application::{MoveSource, MovedTab, ResolvedFile, StartupFiles, WatchTower};
+use crate::app::drop_target::{self, Target};
 use crate::app::single_window;
 use crate::commands::menus;
 use crate::session::file_session_panel;
@@ -32,13 +33,14 @@ use crate::session_state::{SavedWindow, SessionStore, WindowGeometry, WindowKey}
 use crate::settings;
 use crate::state::AppState;
 use crate::style::{
-    TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_POSITION, WINDOW_HAS_MENU_BAR, WINDOW_MIN_SIZE, default_window_bounds,
+    MENU_BAR_HEIGHT, TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_INSET, TRAFFIC_LIGHT_POSITION, WINDOW_HAS_MENU_BAR,
+    WINDOW_MIN_SIZE, default_window_bounds,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, DisplayId, EntityId, Global, Pixels, PlatformDisplay, TitlebarOptions, WeakEntity,
-    WindowBounds, WindowId, WindowOptions, point, px,
+    AnyWindowHandle, App, Bounds, DisplayId, Entity, EntityId, Global, Pixels, PlatformDisplay, Point, Task,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowId, WindowOptions, point, px,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -54,6 +56,19 @@ use watch_tower_platform as app_icon;
 /// How far a new window is moved from the last one, so it doesn't hide it.
 const CASCADE_OFFSET: Pixels = px(28.0);
 
+const FIRST_TAB: Point<Pixels> = point(
+    if TAB_STRIP_IS_TITLE_BAR {
+        TRAFFIC_LIGHT_INSET
+    } else {
+        px(0.0)
+    },
+    if WINDOW_HAS_MENU_BAR {
+        MENU_BAR_HEIGHT
+    } else {
+        px(0.0)
+    },
+);
+
 /// How long after raising a window it is checked, and asks for attention if
 /// the system kept it in the background.
 const ATTENTION_DELAY: Duration = Duration::from_millis(500);
@@ -61,12 +76,44 @@ const ATTENTION_DELAY: Duration = Duration::from_millis(500);
 /// Files a client sent, waiting for a window being opened.
 type Pending = (Vec<ResolvedFile>, ActiveRequest);
 
-/// A client that waits until the tabs of its files are closed.
+pub type WindowTab = (WindowId, EntityId);
+
+#[derive(Debug, PartialEq, Eq)]
+enum WaitsFor {
+    Tabs(HashSet<WindowTab>),
+    Window(WindowId),
+}
+
+impl WaitsFor {
+    fn tabs_changed(&mut self, window: WindowId, open: &HashSet<EntityId>) -> bool {
+        match self {
+            Self::Tabs(tabs) => {
+                tabs.retain(|(tab_window, tab)| *tab_window != window || open.contains(tab));
+                !tabs.is_empty()
+            }
+            Self::Window(_) => true,
+        }
+    }
+
+    fn window_closed(&mut self, window: WindowId) -> bool {
+        match self {
+            Self::Tabs(_) => self.tabs_changed(window, &HashSet::new()),
+            Self::Window(waited_for) => *waited_for != window,
+        }
+    }
+
+    fn tab_moved(&mut self, from: WindowTab, to: WindowTab) {
+        if let Self::Tabs(tabs) = self
+            && tabs.remove(&from)
+        {
+            tabs.insert(to);
+        }
+    }
+}
+
 #[derive(Debug)]
-struct FileWaiter {
-    /// The tabs not closed yet. Empty for a client without files, which
-    /// waits for the whole window.
-    tabs: HashSet<EntityId>,
+struct Waiter {
+    waits_for: WaitsFor,
     /// Kept only to be dropped, which tells the client.
     _guard: WaitGuard,
 }
@@ -85,7 +132,6 @@ type Joins = Rc<RefCell<Option<Vec<Pending>>>>;
 struct MainWindows {
     /// The open windows, in the order they were opened.
     open: Vec<OpenWindow>,
-    /// The open windows, the most recently active first.
     by_activity: Vec<AnyWindowHandle>,
     /// What each window is saved as.
     keys: HashMap<WindowId, WindowKey>,
@@ -98,14 +144,14 @@ struct MainWindows {
     last_opening: u64,
     /// Whether a window is asking before the application quits.
     confirming_quit: bool,
-    /// For each window, the clients that wait for some of its tabs, or for
-    /// the window itself, to close.
-    waiters: HashMap<WindowId, Vec<FileWaiter>>,
+    waiters: Vec<Waiter>,
     /// Whether the windows the application starts with were opened.
     started: bool,
     /// Requests received and not yet carried out.
     in_flight: usize,
     server: Option<Server>,
+    #[cfg(test)]
+    fails_to_open: bool,
 }
 
 impl Global for MainWindows {}
@@ -114,6 +160,29 @@ impl Global for MainWindows {}
 struct Placement {
     bounds: WindowBounds,
     display: Option<DisplayId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Released {
+    pub pointer: Point<Pixels>,
+    pub offset: Point<Pixels>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Screen {
+    id: DisplayId,
+    bounds: Bounds<Pixels>,
+    visible: Bounds<Pixels>,
+}
+
+impl Screen {
+    fn of(display: &dyn PlatformDisplay) -> Self {
+        Self {
+            id: display.id(),
+            bounds: display.bounds(),
+            visible: display.visible_bounds(),
+        }
+    }
 }
 
 /// Starts keeping track of the windows. The application must run with
@@ -127,7 +196,9 @@ pub fn init(cx: &mut App) {
             .by_activity
             .retain(|window| window.window_id() != id);
         // Tells the clients that waited for this window or its tabs.
-        drop(windows.waiters.remove(&id));
+        windows
+            .waiters
+            .retain_mut(|waiter| waiter.waits_for.window_closed(id));
         // Quitting doesn't come here, so the windows open then stay saved.
         let key = windows.keys.remove(&id);
         windows.views.remove(&id);
@@ -138,6 +209,7 @@ pub fn init(cx: &mut App) {
         let open = windows.open.len();
         if open != before {
             update_menu(cx);
+            drop_target::windows_changed(cx);
         }
         if let Some(key) = key {
             info!(window = %key, open, "Closed a window");
@@ -160,6 +232,7 @@ pub fn add(window: AnyWindowHandle, key: WindowKey, view: WeakEntity<WatchTower>
     });
     mark_active(window, cx);
     update_menu(cx);
+    drop_target::windows_changed(cx);
 }
 
 /// Closes `window`. A main window with several tabs may ask first; the
@@ -222,6 +295,38 @@ fn update_menu(cx: &mut App) {
 #[must_use]
 pub fn most_recent(cx: &App) -> Option<AnyWindowHandle> {
     cx.try_global::<MainWindows>()?.by_activity.first().copied()
+}
+
+pub fn by_activity(cx: &App) -> Vec<AnyWindowHandle> {
+    cx.global::<MainWindows>().by_activity.clone()
+}
+
+#[must_use]
+pub fn is_drop_target(window: AnyWindowHandle, cx: &App) -> bool {
+    cx.try_global::<MainWindows>().is_some_and(|windows| {
+        windows
+            .views
+            .values()
+            .filter_map(WeakEntity::upgrade)
+            .any(|view| view.read(cx).drag_target() == Some(window))
+    })
+}
+
+pub fn drop_on(target: Target, source: &MoveSource, cx: &mut App) {
+    let view = cx
+        .try_global::<MainWindows>()
+        .and_then(|windows| windows.views.get(&target.window.window_id()))
+        .and_then(WeakEntity::upgrade);
+    let dropped = target.window.update(cx, |_, window, cx| {
+        if let Some(view) = view {
+            view.update(cx, |view, cx| {
+                view.accept_tab(source, target.position, window, cx);
+            });
+        }
+    });
+    if dropped.is_err() {
+        debug!("The window a tab was dropped on has closed");
+    }
 }
 
 fn is_unused(cx: &App) -> bool {
@@ -392,6 +497,7 @@ enum Content {
     /// A window with the tabs and the search it had, and files to open in it
     /// after them.
     Saved(Box<SavedWindow>, Option<StartupFiles>),
+    Moved(MovedTab),
 }
 
 /// Opens `files` in one new window, without the windows of the last run,
@@ -561,16 +667,16 @@ fn add_waiter(window: WindowId, tabs: Vec<EntityId>, guard: WaitGuard, cx: &mut 
     if !guard.is_waited_on() {
         return;
     }
-    let tabs: HashSet<EntityId> = tabs.into_iter().collect();
     debug!(tabs = tabs.len(), "A client waits for its tabs to close");
-    cx.global_mut::<MainWindows>()
-        .waiters
-        .entry(window)
-        .or_default()
-        .push(FileWaiter {
-            tabs,
-            _guard: guard,
-        });
+    let waits_for = if tabs.is_empty() {
+        WaitsFor::Window(window)
+    } else {
+        WaitsFor::Tabs(tabs.into_iter().map(|tab| (window, tab)).collect())
+    };
+    cx.global_mut::<MainWindows>().waiters.push(Waiter {
+        waits_for,
+        _guard: guard,
+    });
 }
 
 /// Notes which tabs `window` still has. A client whose tabs are all closed is
@@ -579,20 +685,21 @@ pub fn tabs_changed(window: WindowId, open: &HashSet<EntityId>, cx: &mut App) {
     if !cx.has_global::<MainWindows>() {
         return;
     }
-    let Some(waiters) = cx.global_mut::<MainWindows>().waiters.get_mut(&window) else {
-        return;
-    };
-    waiters.retain_mut(|waiter| {
-        if waiter.tabs.is_empty() {
-            return true;
-        }
-        waiter.tabs.retain(|tab| open.contains(tab));
-        let done = waiter.tabs.is_empty();
-        if done {
+    cx.global_mut::<MainWindows>().waiters.retain_mut(|waiter| {
+        let waits = waiter.waits_for.tabs_changed(window, open);
+        if !waits {
             debug!("The tabs a client waited for are closed");
         }
-        !done
+        waits
     });
+}
+
+/// Has the clients that wait for the tab `from` wait for `to`, which took its
+/// place. This must come before `from`'s window reports it closed.
+pub fn tab_moved(from: WindowTab, to: WindowTab, cx: &mut App) {
+    for waiter in &mut cx.default_global::<MainWindows>().waiters {
+        waiter.waits_for.tab_moved(from, to);
+    }
 }
 
 /// Brings a window to the front for files a client sent. The system may
@@ -634,7 +741,7 @@ fn raise(handle: AnyWindowHandle, token: Option<String>, cx: &mut App) {
 
 /// Adds the tabs of the requests that waited for a window being opened, and
 /// tells their clients. Runs before the window first appears.
-fn finish_requests(pending: Vec<Pending>, window: &gpui_kit::Window, cx: &mut Context<WatchTower>) {
+fn finish_requests(pending: Vec<Pending>, window: &Window, cx: &mut Context<WatchTower>) {
     if pending.is_empty() {
         return;
     }
@@ -662,6 +769,30 @@ pub fn open(files: StartupFiles, cx: &mut App) {
     open_at(placement, Content::Files(files), Vec::new(), cx);
 }
 
+pub fn open_moved(tab: MovedTab, released: Option<Released>, cx: &mut App) {
+    mark_active(tab.source().window(), cx);
+    let placement = released
+        .and_then(|released| released_placement(released, cx))
+        .unwrap_or_else(|| placement(cx));
+    open_at(placement, Content::Moved(tab), Vec::new(), cx);
+}
+
+type OpenedWindow = gpui_kit::Result<(AnyWindowHandle, Entity<WatchTower>)>;
+
+fn open_window(
+    options: WindowOptions,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<WatchTower> + 'static,
+) -> Task<OpenedWindow> {
+    #[cfg(test)]
+    if cx.global::<MainWindows>().fails_to_open {
+        return Task::ready(Err(
+            std::io::Error::other("no window, as the test asked").into()
+        ));
+    }
+    gpui_kit::open_window(options, cx, build)
+}
+
 fn open_at(Placement { bounds, display }: Placement, content: Content, pending: Vec<Pending>, cx: &mut App) {
     let windows = cx.global_mut::<MainWindows>();
     windows.last_opening += 1;
@@ -679,7 +810,7 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
             ..WindowGeometry::from(bounds.get_bounds())
         }),
         ..match &content {
-            Content::Files(_) => SavedWindow::default(),
+            Content::Files(_) | Content::Moved(_) => SavedWindow::default(),
             Content::Saved(window, _) => SavedWindow::clone(window),
         }
     };
@@ -702,7 +833,11 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
         icon: app_icon::window_icon(),
         ..Default::default()
     };
-    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+    let moved_from = match &content {
+        Content::Moved(tab) => Some(tab.source().clone()),
+        Content::Files(_) | Content::Saved(..) => None,
+    };
+    let opening = open_window(options, cx, move |window, cx| {
         if show_after_maximizing {
             // GPUI has already queued the maximizing, and this is queued behind it.
             window.activate_window();
@@ -713,6 +848,7 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
             let watch_tower = WatchTower::new(key, window, cx);
             match content {
                 Content::Files(files) => WatchTower::open_startup_files(files, window, cx),
+                Content::Moved(tab) => WatchTower::take_tab(tab, window, cx),
                 Content::Saved(saved, files) => {
                     // Both are deferred, so the files open after the tabs.
                     if let Some(layout) = saved.layout {
@@ -742,6 +878,9 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
                     request.window_failed("the window couldn't be opened");
                 }
                 SessionStore::global(cx).update(cx, |session, _| session.remove_window(key));
+                if let Some(source) = moved_from {
+                    source.move_failed(cx);
+                }
                 if is_unused(cx) && cx.global::<MainWindows>().server.is_none() {
                     // Without a window there is nothing to show the error in, and on
                     // macOS quitting doesn't return to `main`, so report it and exit.
@@ -755,30 +894,40 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
     .detach();
 }
 
+struct RecentWindow {
+    bounds: Bounds<Pixels>,
+    display: Option<Rc<dyn PlatformDisplay>>,
+}
+
+fn recent_window(cx: &mut App) -> Option<RecentWindow> {
+    let saved = SessionStore::global(cx).read(cx).state().window.clone();
+    most_recent(cx)?
+        .update(cx, |_, window, cx| {
+            // A maximized window's own bounds fill the screen. The saved
+            // ones are those it had before.
+            let bounds = match saved {
+                Some(saved) if window.is_maximized() => saved.bounds(),
+                _ => window.window_bounds().get_bounds(),
+            };
+            RecentWindow {
+                bounds,
+                display: window.display(cx),
+            }
+        })
+        .ok()
+}
+
 /// The first window goes where the last one was when the application was used
 /// before, and any other goes next to the most recently active one.
 fn placement(cx: &mut App) -> Placement {
-    let saved = SessionStore::global(cx).read(cx).state().window.clone();
-    let beside = most_recent(cx).and_then(|handle| {
-        handle
-            .update(cx, |_, window, cx| {
-                // A maximized window's own bounds fill the screen. The saved
-                // ones are those it had before.
-                let bounds = match &saved {
-                    Some(saved) if window.is_maximized() => saved.clone().bounds(),
-                    _ => window.window_bounds().get_bounds(),
-                };
-                (bounds, window.display(cx))
-            })
-            .ok()
-    });
-    if let Some((bounds, display)) = beside {
+    if let Some(RecentWindow { bounds, display }) = recent_window(cx) {
         let visible = display.as_ref().map(|display| display.visible_bounds());
         return Placement {
             bounds: WindowBounds::Windowed(cascaded(bounds, visible)),
             display: display.map(|display| display.id()),
         };
     }
+    let saved = SessionStore::global(cx).read(cx).state().window.clone();
     let bounds = match saved {
         Some(saved) if saved.maximized => WindowBounds::Maximized(saved.bounds()),
         Some(saved) => WindowBounds::Windowed(WindowGeometry::bounds(saved)),
@@ -788,6 +937,54 @@ fn placement(cx: &mut App) -> Placement {
         bounds,
         display: None,
     }
+}
+
+fn released_placement(released: Released, cx: &mut App) -> Option<Placement> {
+    let RecentWindow { bounds, display } = recent_window(cx)?;
+    let origin = released.pointer - released.offset - FIRST_TAB;
+    let bounds = Bounds::new(origin, bounds.size);
+    if cfg!(target_os = "macos") {
+        let own = Screen::of(&*display?);
+        Some(placed_from_display(bounds, released.pointer, own))
+    } else {
+        let screens: Vec<Screen> = cx
+            .displays()
+            .iter()
+            .map(|display| Screen::of(&**display))
+            .collect();
+        placed_among_displays(bounds, released.pointer, &screens)
+    }
+}
+
+/// On macOS, positions are relative to the window's display, and GPUI doesn't
+/// tell where the others are. The same offset leads to the right place on
+/// them, but their edges aren't known.
+fn placed_from_display(bounds: Bounds<Pixels>, pointer: Point<Pixels>, own: Screen) -> Placement {
+    let bounds = if own.bounds.contains(&pointer) {
+        kept_inside(bounds, own.visible)
+    } else {
+        bounds
+    };
+    Placement {
+        bounds: WindowBounds::Windowed(bounds),
+        display: Some(own.id),
+    }
+}
+
+fn placed_among_displays(bounds: Bounds<Pixels>, pointer: Point<Pixels>, screens: &[Screen]) -> Option<Placement> {
+    let screen = screens
+        .iter()
+        .find(|screen| screen.bounds.contains(&pointer))?;
+    Some(Placement {
+        bounds: WindowBounds::Windowed(kept_inside(bounds, screen.visible)),
+        display: Some(screen.id),
+    })
+}
+
+fn kept_inside(bounds: Bounds<Pixels>, visible: Bounds<Pixels>) -> Bounds<Pixels> {
+    let size = bounds.size.min(&visible.size);
+    let last = visible.bottom_right() - point(size.width, size.height);
+    Bounds::new(bounds.origin.clamp(&visible.origin, &last), size)
 }
 
 #[must_use]
@@ -840,7 +1037,7 @@ mod tests {
     use crate::search::pane::{SavedResults, SavedSearch};
     use crate::session::file_session_panel::{FileSessionPanel, SavedTab};
     use crate::state::Changed;
-    use gpui_kit::{Entity, TestAppContext, size};
+    use gpui_kit::{TestAppContext, size};
     use std::path::{Path, PathBuf};
     use watch_tower_config::{ConfirmClose, MatchOptions, Toggle};
 
@@ -1276,6 +1473,46 @@ mod tests {
         let restored = search_and_restart(false, first, second);
         assert_eq!(restored.search, SavedSearch::default());
         assert!(restored.search_visible);
+    }
+
+    #[gpui_kit::test]
+    fn a_window_saved_with_a_split_opens_with_one_strip(first: &mut TestAppContext, second: &TestAppContext) {
+        use gpui_kit::component::Placement as Side;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let files = logs(tmp.path(), ["a.log", "b.log", "c.log", "d.log", "e.log"]);
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        let window = open_with(files.to_vec(), first);
+        let app = view(window, first);
+        first.dispatch_action(window, crate::commands::actions::ActivateTab2);
+        first.run_until_parked();
+        for (ix, side) in [(4, Side::Right), (3, Side::Bottom)] {
+            window
+                .update(first, |_, window, cx| {
+                    app.update(cx, |app, cx| app.split_off(ix, side, window, cx));
+                })
+                .expect("the window is open");
+            first.run_until_parked();
+        }
+        let saved = app.read_with(first, WatchTower::file_names_by_group);
+        assert_eq!(saved.len(), 3, "{saved:?}");
+        first.update(App::shutdown);
+
+        restart(&state_dir, Vec::new(), second);
+        let window = second.update(|cx| most_recent(cx)).expect("restored");
+        let restored = view(window, second).read_with(second, WatchTower::file_names_by_group);
+        assert_eq!(restored, [saved.concat()]);
+        let titles = titles(second);
+        assert!(titles[0].contains("b.log"), "{titles:?}");
+        let (width, strip) = gpui_kit::VisualTestContext::from_window(window, second).update(|window, cx| {
+            window.render_frame(cx);
+            let strip = window.find("active-panel").bounds();
+            (window.viewport_size().width, strip.size.width)
+        });
+        assert_eq!(strip, width, "nothing is left of the split");
     }
 
     /// Searches two files at once, restarts, and checks the search is still
@@ -1740,7 +1977,7 @@ mod tests {
             serve_scope().1
         }
 
-        fn serve_scope() -> (Scope, (Server, Requests)) {
+        pub(super) fn serve_scope() -> (Scope, (Server, Requests)) {
             static NEXT: AtomicU32 = AtomicU32::new(0);
             // Repeats from run to run, so that endpoint files don't pile up on macOS.
             let dir = format!(
@@ -1895,22 +2132,16 @@ mod tests {
             );
         }
 
-        fn a_waiting_client_returns_when_its_tab_closes(
-            close: impl FnOnce(AnyWindowHandle, WeakEntity<WatchTower>, &mut TestAppContext),
-            cx: &mut TestAppContext,
-        ) {
-            let tmp = tempfile::tempdir().expect("create temporary folder");
-            let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
-            cx.executor().allow_parking();
-            start(&tmp.path().join("state"), cx);
-            let (scope, (server, requests)) = serve_scope();
-            server.mark_ready();
-            let window = open_with(vec![b], cx);
-
+        pub(super) fn wait_in_client(
+            paths: Vec<PathBuf>,
+            new_window: bool,
+            (scope, requests): (Scope, &Requests),
+            cx: &TestAppContext,
+        ) -> mpsc::Receiver<Result<(), client::ServerEnded>> {
             let (done, finished) = mpsc::channel();
             let files = client::OpenFiles {
-                paths: vec![a.clone()],
-                new_window: false,
+                paths: paths.clone(),
+                new_window,
                 wait_until_closed: true,
                 activation_token: None,
             };
@@ -1927,8 +2158,24 @@ mod tests {
             let Start::Started(active) = request.start() else {
                 panic!("not started");
             };
-            cx.update(|cx| open_for_client(ResolvedFile::unresolved(vec![a]), active, cx));
+            cx.update(|cx| open_for_client(ResolvedFile::unresolved(paths), active, cx));
             cx.run_until_parked();
+            finished
+        }
+
+        fn a_waiting_client_returns_when_its_tab_closes(
+            close: impl FnOnce(AnyWindowHandle, WeakEntity<WatchTower>, &mut TestAppContext),
+            cx: &mut TestAppContext,
+        ) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let [a, b] = logs(tmp.path(), ["a.log", "b.log"]);
+            cx.executor().allow_parking();
+            start(&tmp.path().join("state"), cx);
+            let (scope, (server, requests)) = serve_scope();
+            server.mark_ready();
+            let window = open_with(vec![b], cx);
+
+            let finished = wait_in_client(vec![a], false, (scope, &requests), cx);
             assert_eq!(titles(cx).len(), 1, "the file went to the open window");
             assert!(
                 finished.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -1959,6 +2206,1908 @@ mod tests {
         }
     }
 
+    mod moving {
+        use super::*;
+        use crate::commands::actions::{CloseActiveTab, MoveTabToNewWindow, SearchAllFiles};
+        use gpui_kit::component::dock::PanelId;
+        use gpui_kit::test::TestWindowExt;
+        use gpui_kit::{Focusable as _, VisualTestContext};
+        use std::io::Write as _;
+
+        pub(super) fn open_tabs<const N: usize>(
+            dir: &Path,
+            names: [&str; N],
+            cx: &mut TestAppContext,
+        ) -> AnyWindowHandle {
+            let files = logs(dir, names);
+            cx.executor().allow_parking();
+            start(&dir.join("state"), cx);
+            let window = open_with(files.to_vec(), cx);
+            activate(window, cx);
+            window
+        }
+
+        pub(super) fn names(window: AnyWindowHandle, cx: &TestAppContext) -> Vec<String> {
+            view(window, cx).read_with(cx, |view, cx| {
+                view.sessions()
+                    .iter()
+                    .map(|tab| file_name(tab.read(cx).path()))
+                    .collect()
+            })
+        }
+
+        fn file_name(path: &Path) -> String {
+            crate::controls::display_file_name(path)
+        }
+
+        pub(super) fn tab(window: AnyWindowHandle, name: &str, cx: &TestAppContext) -> Entity<FileSessionPanel> {
+            view(window, cx).read_with(cx, |view, cx| {
+                view.sessions()
+                    .iter()
+                    .find(|tab| file_name(tab.read(cx).path()) == name)
+                    .expect("the file is open")
+                    .clone()
+            })
+        }
+
+        pub(super) fn request_move(window: AnyWindowHandle, name: &str, cx: &mut TestAppContext) {
+            let panel = PanelId::from(tab(window, name, cx).entity_id());
+            let view = view(window, cx);
+            window
+                .update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.move_tab_to_new_window(panel, window, cx);
+                    });
+                })
+                .expect("the window is open");
+        }
+
+        fn move_tab(window: AnyWindowHandle, name: &str, cx: &mut TestAppContext) -> AnyWindowHandle {
+            let before = cx.windows();
+            request_move(window, name, cx);
+            cx.run_until_parked();
+            let opened: Vec<_> = cx
+                .windows()
+                .into_iter()
+                .filter(|window| !before.contains(window))
+                .collect();
+            assert_eq!(opened.len(), 1, "one window opened");
+            assert_eq!(names(opened[0], cx), [name]);
+            opened[0]
+        }
+
+        pub(super) fn settle(cx: &TestAppContext) {
+            for _ in 0..3 {
+                cx.executor().advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+            }
+        }
+
+        pub(super) fn draw(window: AnyWindowHandle, cx: &TestAppContext) {
+            VisualTestContext::from_window(window, cx).update(TestWindowExt::render_frame);
+        }
+
+        fn append(path: &Path, text: &str) {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .expect("open the log");
+            file.write_all(text.as_bytes()).expect("append to the log");
+        }
+
+        fn line_count(tab: &Entity<FileSessionPanel>, cx: &TestAppContext) -> usize {
+            tab.read_with(cx, FileSessionPanel::line_count)
+        }
+
+        #[gpui_kit::test]
+        fn a_moved_tab_looks_the_same(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let path = tmp.path().join("b.log");
+            append(&path, &"error or not\n".repeat(500));
+            settle(cx);
+            let old = tab(window, "b.log", cx);
+            window
+                .update(cx, |_, window, cx| {
+                    old.update(cx, |tab, cx| {
+                        tab.restore(searched_tab(), window, cx);
+                        tab.jump_to_line(200, cx);
+                    });
+                    let (buffer, log) = {
+                        let tab = old.read(cx);
+                        (tab.buffer().clone(), tab.log_view().clone())
+                    };
+                    buffer.update(cx, |buffer, cx| buffer.set_tailing(false, cx));
+                    log.update(cx, |log, cx| log.select_row(205, cx));
+                })
+                .expect("the window is open");
+            settle(cx);
+            draw(window, cx);
+            let state = |tab: &Entity<FileSessionPanel>, cx: &TestAppContext| {
+                tab.read_with(cx, |tab, cx| {
+                    let log = tab.log_view();
+                    (
+                        tab.buffer().entity_id(),
+                        log.entity_id(),
+                        log.read(cx).position(),
+                        log.read(cx).is_following(),
+                        tab.buffer().read(cx).is_tailing(),
+                        tab.search_query(cx),
+                    )
+                })
+            };
+            let before = state(&old, cx);
+            let (scrolled, selected) = before.2.clone();
+            assert!(scrolled > px(0.0));
+            assert_eq!(selected, [205]);
+            assert!(!before.3 && !before.4);
+
+            let moved_to = move_tab(window, "b.log", cx);
+            settle(cx);
+            draw(moved_to, cx);
+            let new = tab(moved_to, "b.log", cx);
+            assert_ne!(new.entity_id(), old.entity_id());
+            assert_eq!(state(&new, cx), before);
+            let results = new.read_with(cx, |tab, cx| {
+                tab.search_pane().read(cx).results_view().read(cx).len()
+            });
+            assert_eq!(results, 500, "the search ran again");
+            assert_eq!(names(window, cx), ["a.log"]);
+
+            append(&path, "while paused\n");
+            settle(cx);
+            assert_eq!(line_count(&new, cx), 501);
+            new.update(cx, |tab, cx| {
+                tab.buffer()
+                    .update(cx, |buffer, cx| buffer.set_tailing(true, cx));
+            });
+            settle(cx);
+            assert_eq!(line_count(&new, cx), 502, "it still reads the file");
+        }
+
+        #[gpui_kit::test]
+        fn hiding_the_search_pane_moves_with_the_tab(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let shown =
+                |tab: &Entity<FileSessionPanel>, cx: &TestAppContext| tab.read_with(cx, |tab, _| tab.shows_search());
+            cx.dispatch_action(window, crate::commands::actions::ToggleSearchPane);
+            cx.run_until_parked();
+            assert!(!shown(&tab(window, "b.log", cx), cx));
+            let moved_to = move_tab(window, "b.log", cx);
+            assert!(!shown(&tab(moved_to, "b.log", cx), cx));
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_that_follows_shows_lines_written_while_it_moves(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            append(&tmp.path().join("b.log"), &"line\n".repeat(500));
+            settle(cx);
+            let old = tab(window, "b.log", cx);
+            old.update(cx, |tab, cx| tab.jump_to_bottom(cx));
+            request_move(window, "b.log", cx);
+            append(&tmp.path().join("b.log"), "written meanwhile\n");
+            settle(cx);
+            let moved_to = cx.update(|cx| most_recent(cx)).expect("a window");
+            assert_ne!(moved_to, window);
+            let new = tab(moved_to, "b.log", cx);
+            assert_eq!(line_count(&new, cx), 502);
+            draw(moved_to, cx);
+            draw(moved_to, cx);
+            let at_end = new.read_with(cx, |tab, cx| tab.log_view().read(cx).position().0);
+            new.update(cx, |tab, cx| tab.jump_to_bottom(cx));
+            draw(moved_to, cx);
+            draw(moved_to, cx);
+            let end = new.read_with(cx, |tab, cx| tab.log_view().read(cx).position().0);
+            assert!(end > px(0.0));
+            assert_eq!(at_end, end);
+        }
+
+        #[gpui_kit::test]
+        fn a_missing_file_can_be_moved(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            std::fs::remove_file(tmp.path().join("b.log")).expect("delete the log");
+            settle(cx);
+            let moved_to = move_tab(window, "b.log", cx);
+            logs(tmp.path(), ["b.log"]);
+            append(&tmp.path().join("b.log"), "two\nthree\n");
+            settle(cx);
+            assert_eq!(line_count(&tab(moved_to, "b.log", cx), cx), 3);
+        }
+
+        #[gpui_kit::test]
+        fn the_source_window_shows_the_right_tab_and_keeps_the_keyboard(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log", "c.log"], cx);
+            let shown = |cx: &TestAppContext| {
+                titles(cx)
+                    .first()
+                    .cloned()
+                    .expect("the first window is listed first")
+            };
+            assert!(shown(cx).contains("c.log"));
+            let moved_to = move_tab(window, "a.log", cx);
+            assert!(shown(cx).contains("c.log"), "an inactive tab was moved");
+            assert_eq!(
+                cx.update(|cx| most_recent(cx)),
+                Some(moved_to),
+                "the new window is in front"
+            );
+            let focused = |window: AnyWindowHandle, name: &str, cx: &mut TestAppContext| {
+                let tab = tab(window, name, cx);
+                window
+                    .update(cx, |_, window, cx| {
+                        tab.focus_handle(cx).contains_focused(window, cx)
+                    })
+                    .expect("the window is open")
+            };
+            assert!(focused(moved_to, "a.log", cx));
+
+            activate(window, cx);
+            cx.dispatch_action(window, MoveTabToNewWindow);
+            cx.run_until_parked();
+            assert_eq!(names(window, cx), ["b.log"], "the active tab was moved");
+            assert!(shown(cx).contains("b.log"));
+            draw(window, cx);
+            assert!(focused(window, "b.log", cx));
+
+            activate(window, cx);
+            cx.dispatch_action(window, MoveTabToNewWindow);
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), 3, "the only tab stays");
+            cx.dispatch_action(window, CloseActiveTab);
+            cx.run_until_parked();
+            assert_eq!(tab_count(window, cx), 0);
+        }
+
+        #[gpui_kit::test]
+        fn the_command_needs_two_tabs(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let available = |cx: &mut TestAppContext| {
+                draw(window, cx);
+                window
+                    .update(cx, |_, window, cx| {
+                        window.is_action_available(&MoveTabToNewWindow, cx)
+                    })
+                    .expect("the window is open")
+            };
+            assert!(available(cx));
+            move_tab(window, "b.log", cx);
+            assert!(!available(cx));
+        }
+
+        #[gpui_kit::test]
+        fn moving_every_tab_at_once_leaves_one(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            for name in ["a.log", "a.log", "b.log"] {
+                request_move(window, name, cx);
+            }
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), 2);
+            assert_eq!(names(window, cx), ["b.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_moved_file_works_without_the_window_it_came_from(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let moved_to = move_tab(window, "b.log", cx);
+            close(window, cx);
+            activate(moved_to, cx);
+            let tab = tab(moved_to, "b.log", cx);
+            moved_to
+                .update(cx, |_, window, cx| {
+                    tab.read(cx)
+                        .search_pane()
+                        .clone()
+                        .update(cx, |pane, cx| pane.focus_input(window, cx));
+                    window.input("one", cx);
+                })
+                .expect("the window is open");
+            settle(cx);
+            let found = tab.read_with(cx, |tab, cx| {
+                tab.search_pane().read(cx).results_view().read(cx).len()
+            });
+            assert_eq!(found, 1);
+
+            moved_to
+                .update(cx, |_, window, cx| {
+                    let log = tab.read(cx).log_view().clone();
+                    log.update(cx, |log, cx| {
+                        log.select_row(0, cx);
+                        log.copy_selection(window, cx);
+                    });
+                })
+                .expect("the window is open");
+            settle(cx);
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_deref(), Some("one"));
+        }
+
+        #[gpui_kit::test]
+        fn a_copy_goes_on_in_the_new_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let log = tab(window, "b.log", cx).read_with(cx, |tab, _| tab.log_view().clone());
+            window
+                .update(cx, |_, window, cx| {
+                    log.update(cx, |log, cx| {
+                        log.select_row(0, cx);
+                        log.copy_selection(window, cx);
+                    });
+                })
+                .expect("the window is open");
+            move_tab(window, "b.log", cx);
+            settle(cx);
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_deref(), Some("one"));
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_stays_if_its_window_cannot_open(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let old = tab(window, "b.log", cx);
+            cx.update(|cx| cx.global_mut::<MainWindows>().fails_to_open = true);
+            request_move(window, "b.log", cx);
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), 1);
+            assert_eq!(names(window, cx), ["a.log", "b.log"]);
+            assert_eq!(tab(window, "b.log", cx), old);
+            let notified = window
+                .update(cx, |_, window, cx| window.notifications(cx).len())
+                .expect("the window is open");
+            assert_eq!(notified, 1);
+            let saved = cx.update(|cx| SessionStore::global(cx).read(cx).state().windows.len());
+            assert_eq!(saved, 1);
+
+            cx.update(|cx| cx.global_mut::<MainWindows>().fails_to_open = false);
+            move_tab(window, "b.log", cx);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_closed_while_it_moves_opens_in_the_new_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            request_move(window, "b.log", cx);
+            let app = view(window, cx);
+            window
+                .update(cx, |_, window, cx| {
+                    app.update(cx, |app, cx| app.close_active_tab(window, cx));
+                })
+                .expect("the window is open");
+            cx.run_until_parked();
+            assert_eq!(names(window, cx), ["a.log"]);
+            let moved_to = cx.update(|cx| most_recent(cx)).expect("a window");
+            assert_eq!(names(moved_to, cx), ["b.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_moved_tab_leaves_the_search_across_files(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            search_all_by_default(true, cx);
+            cx.dispatch_action(window, SearchAllFiles);
+            settle(cx);
+            window
+                .update(cx, |_, window, cx| window.input("one", cx))
+                .expect("the window is open");
+            settle(cx);
+            let found = |cx: &TestAppContext| {
+                let search = view(window, cx)
+                    .read_with(cx, |view, _| view.all_files().cloned())
+                    .expect("the search is on");
+                search.read_with(cx, |search, cx| {
+                    search
+                        .results_view()
+                        .read(cx)
+                        .shown()
+                        .into_iter()
+                        .map(|(name, _)| name)
+                        .collect::<Vec<_>>()
+                })
+            };
+            assert_eq!(found(cx), ["a.log", "b.log"]);
+            let highlighted = |tab: &Entity<FileSessionPanel>, cx: &TestAppContext| {
+                tab.read_with(cx, |tab, cx| {
+                    tab.log_view().read(cx).highlighted("one two").concat()
+                })
+            };
+            assert_eq!(highlighted(&tab(window, "b.log", cx), cx), "one");
+            assert_eq!(own_searches_shown(window, cx), [false, false]);
+
+            let moved_to = move_tab(window, "b.log", cx);
+            settle(cx);
+            assert_eq!(found(cx), ["a.log"]);
+            assert_eq!(own_searches_shown(window, cx), [false]);
+            assert!(
+                !all_files_on(moved_to, cx),
+                "even if the settings turn it on"
+            );
+            assert_eq!(own_searches_shown(moved_to, cx), [true]);
+            assert_eq!(highlighted(&tab(moved_to, "b.log", cx), cx), "");
+        }
+
+        #[gpui_kit::test]
+        fn a_moved_tab_is_restored_in_its_new_window_only(first: &mut TestAppContext, second: &TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], first);
+            let recent = |cx: &TestAppContext| {
+                cx.update(|cx| {
+                    SessionStore::global(cx)
+                        .read(cx)
+                        .state()
+                        .recent_files
+                        .clone()
+                })
+            };
+            let before = recent(first);
+            move_tab(window, "a.log", first);
+            assert_eq!(recent(first), before, "moving a file isn't using it");
+            first.update(App::shutdown);
+
+            restart(&tmp.path().join("state"), Vec::new(), second);
+            let mut tabs: Vec<_> = second
+                .windows()
+                .into_iter()
+                .map(|window| names(window, second))
+                .collect();
+            tabs.sort();
+            assert_eq!(tabs, [["a.log"], ["b.log"]]);
+        }
+
+        #[gpui_kit::test]
+        fn a_file_opened_again_shows_the_moved_tab(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let moved_to = move_tab(window, "b.log", cx);
+            let path = tmp.path().join("b.log");
+            cx.dispatch_action(moved_to, crate::commands::actions::OpenRecentFile { path });
+            cx.run_until_parked();
+            assert_eq!(names(moved_to, cx), ["b.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_no_longer_has_the_pointer_when_that_leaves_the_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let mut cx = VisualTestContext::from_window(window, cx);
+            let tab = dragging::tab_center(&mut cx, 0);
+            cx.simulate_mouse_move(tab, None, gpui_kit::Modifiers::none());
+            assert_eq!(cx.update(|window, _| window.mouse_position()), tab);
+
+            cx.simulate_event(gpui_kit::MouseExitEvent::default());
+            let position = cx.update(|window, _| window.mouse_position());
+            assert!(position.x < px(0.0) && position.y < px(0.0), "{position:?}");
+        }
+
+        #[gpui_kit::test]
+        fn a_new_window_opens_beside_the_one_the_tab_came_from(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let other = open_with(Vec::new(), cx);
+            assert_eq!(cx.update(|cx| most_recent(cx)), Some(other));
+            let bounds = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+                window
+                    .update(cx, |_, window, _| window.bounds())
+                    .expect("the window is open")
+            };
+            let from = bounds(window, cx);
+            let moved_to = move_tab(window, "b.log", cx);
+            let expected = cx.update(|cx| {
+                let visible = cx.primary_display().map(|display| display.visible_bounds());
+                cascaded(from, visible)
+            });
+            assert_eq!(bounds(moved_to, cx), expected);
+        }
+
+        pub(super) fn close_tab(window: AnyWindowHandle, name: &str, cx: &mut TestAppContext) {
+            let panel = PanelId::from(tab(window, name, cx).entity_id());
+            let view = view(window, cx);
+            window
+                .update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| view.close_tab(panel, window, cx));
+                })
+                .expect("the window is open");
+            cx.run_until_parked();
+        }
+
+        const STILL_WAITING: Duration = Duration::from_millis(100);
+        const RETURNS_WITHIN: Duration = Duration::from_secs(5);
+
+        #[gpui_kit::test]
+        fn a_waiting_client_follows_its_file_to_the_new_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log"], cx);
+            let (scope, (server, requests)) = handed_on::serve_scope();
+            server.mark_ready();
+            let [b] = logs(tmp.path(), ["b.log"]);
+            let finished = handed_on::wait_in_client(vec![b], false, (scope, &requests), cx);
+            let moved_to = move_tab(window, "b.log", cx);
+            assert!(
+                finished.recv_timeout(STILL_WAITING).is_err(),
+                "it was moved"
+            );
+            close(window, cx);
+            assert!(
+                finished.recv_timeout(STILL_WAITING).is_err(),
+                "its old window closed"
+            );
+            close_tab(moved_to, "b.log", cx);
+            assert_eq!(finished.recv_timeout(RETURNS_WITHIN), Ok(Ok(())));
+        }
+
+        fn waits_for_both_files(moved_first: bool, cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log"], cx);
+            let (scope, (server, requests)) = handed_on::serve_scope();
+            server.mark_ready();
+            let files = logs(tmp.path(), ["b.log", "c.log"]).to_vec();
+            let finished = handed_on::wait_in_client(files, false, (scope, &requests), cx);
+            let moved_to = move_tab(window, "b.log", cx);
+            let mut order = [(moved_to, "b.log"), (window, "c.log")];
+            if !moved_first {
+                order.reverse();
+            }
+            let [(first, first_name), (last, last_name)] = order;
+            close_tab(first, first_name, cx);
+            assert!(
+                finished.recv_timeout(STILL_WAITING).is_err(),
+                "the other file is still open"
+            );
+            close_tab(last, last_name, cx);
+            assert_eq!(finished.recv_timeout(RETURNS_WITHIN), Ok(Ok(())));
+        }
+
+        #[gpui_kit::test]
+        fn a_client_waits_for_the_file_left_behind(cx: &mut TestAppContext) {
+            waits_for_both_files(true, cx);
+        }
+
+        #[gpui_kit::test]
+        fn a_client_waits_for_the_file_moved_away(cx: &mut TestAppContext) {
+            waits_for_both_files(false, cx);
+        }
+
+        #[gpui_kit::test]
+        fn a_client_that_waits_for_a_window_ignores_moved_tabs(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            open_tabs(tmp.path(), ["a.log"], cx);
+            let (scope, (server, requests)) = handed_on::serve_scope();
+            server.mark_ready();
+            let finished = handed_on::wait_in_client(Vec::new(), true, (scope, &requests), cx);
+            let window = cx.update(|cx| most_recent(cx)).expect("a window");
+            let files = logs(tmp.path(), ["b.log", "c.log"]);
+            let app = view(window, cx);
+            window
+                .update(cx, |_, window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.open_resolved_files(ResolvedFile::unresolved(files.to_vec()), window, cx)
+                    });
+                })
+                .expect("the window is open");
+            cx.run_until_parked();
+            move_tab(window, "b.log", cx);
+            assert!(finished.recv_timeout(STILL_WAITING).is_err());
+            close(window, cx);
+            assert_eq!(
+                finished.recv_timeout(RETURNS_WITHIN),
+                Ok(Ok(())),
+                "though the moved file is still open"
+            );
+        }
+    }
+
+    mod dragging {
+        use super::moving::{names, open_tabs, settle, tab};
+        use super::*;
+        use crate::commands::actions::About;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext};
+
+        pub(super) const LEFT: Option<MouseButton> = Some(MouseButton::Left);
+
+        pub(super) fn move_to(cx: &mut VisualTestContext, position: Point<Pixels>, button: Option<MouseButton>) {
+            cx.simulate_mouse_move(position, button, Modifiers::none());
+        }
+
+        pub(super) fn release(cx: &mut VisualTestContext, position: Point<Pixels>) {
+            cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        }
+
+        pub(super) fn tab_center(cx: &mut VisualTestContext, ix: usize) -> Point<Pixels> {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.find(("session-tab", ix)).bounds().center()
+            })
+        }
+
+        pub(super) fn pick_up(cx: &mut VisualTestContext, ix: usize) {
+            let center = tab_center(cx, ix);
+            cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+            move_to(cx, center + point(px(10.0), px(0.0)), LEFT);
+            move_to(cx, center + point(px(12.0), px(0.0)), LEFT);
+            assert!(cx.update(|_, cx| cx.has_active_drag()), "a tab is dragged");
+        }
+
+        pub(super) fn below(cx: &mut VisualTestContext, distance: f32) -> Point<Pixels> {
+            cx.update(|window, _| point(px(300.0), window.viewport_size().height + px(distance)))
+        }
+
+        pub(super) fn drag_active(cx: &mut VisualTestContext) -> bool {
+            cx.update(|_, cx| cx.has_active_drag())
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_released_far_outside_moves_to_a_new_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log", "c.log"], cx);
+            let drag_out = |ix: usize, cx: &TestAppContext| {
+                let mut cx = VisualTestContext::from_window(window, cx);
+                pick_up(&mut cx, ix);
+                let outside = below(&mut cx, 100.0);
+                move_to(&mut cx, outside, LEFT);
+                release(&mut cx, outside);
+                assert!(!drag_active(&mut cx));
+            };
+            drag_out(0, cx);
+            assert_eq!(cx.windows().len(), 2);
+            assert_eq!(names(window, cx), ["b.log", "c.log"], "an inactive tab");
+            assert!(titles(cx)[0].contains("c.log"), "the shown tab stays shown");
+            let moved_to = cx.update(|cx| most_recent(cx)).expect("a window");
+            assert_eq!(names(moved_to, cx), ["a.log"]);
+
+            activate(window, cx);
+            drag_out(1, cx);
+            assert_eq!(cx.windows().len(), 3);
+            assert_eq!(names(window, cx), ["b.log"], "the active tab");
+            assert!(titles(cx)[0].contains("b.log"));
+        }
+
+        #[gpui_kit::test]
+        fn the_new_window_has_its_tab_under_the_pointer(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let mut visual = VisualTestContext::from_window(window, cx);
+            visual.simulate_resize(size(px(700.0), px(500.0)));
+            pick_up(&mut visual, 0);
+            let origin = visual.update(|window, _| window.bounds().origin);
+            let released = point(px(720.0), px(140.0)) + point(px(100.0), px(0.0));
+            move_to(&mut visual, released, LEFT);
+            release(&mut visual, released);
+            let moved_to = cx.update(|cx| most_recent(cx)).expect("a window");
+            assert_ne!(moved_to, window);
+            let mut visual = VisualTestContext::from_window(moved_to, cx);
+            let (bounds, tab) = visual.update(|window, cx| {
+                window.render_frame(cx);
+                (
+                    window.bounds(),
+                    window.find(("session-tab", 0_usize)).bounds(),
+                )
+            });
+            assert_eq!(bounds.size, size(px(700.0), px(500.0)));
+            let pointer = origin + released - bounds.origin;
+            assert!(tab.contains(&pointer), "{pointer:?} is on the tab {tab:?}");
+        }
+
+        fn stays_after(
+            distance: f32,
+            cancel: impl FnOnce(&mut VisualTestContext, Point<Pixels>),
+            cx: &mut TestAppContext,
+        ) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let mut visual = VisualTestContext::from_window(window, cx);
+            pick_up(&mut visual, 0);
+            let outside = below(&mut visual, distance);
+            move_to(&mut visual, outside, LEFT);
+            cancel(&mut visual, outside);
+            release(&mut visual, outside);
+            assert!(!drag_active(&mut visual));
+            assert_eq!(cx.windows().len(), 1);
+            assert_eq!(names(window, cx), ["a.log", "b.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_released_near_the_edge_stays(cx: &mut TestAppContext) {
+            stays_after(47.0, |_, _| {}, cx);
+        }
+
+        #[gpui_kit::test]
+        fn escape_cancels_the_drag(cx: &mut TestAppContext) {
+            stays_after(
+                100.0,
+                |cx, _| {
+                    cx.simulate_keystrokes("escape");
+                    assert!(!drag_active(cx));
+                },
+                cx,
+            );
+        }
+
+        #[gpui_kit::test]
+        fn losing_the_focus_cancels_the_drag(cx: &mut TestAppContext) {
+            stays_after(
+                100.0,
+                |cx, _| {
+                    cx.deactivate_window();
+                    cx.run_until_parked();
+                    assert!(!drag_active(cx));
+                },
+                cx,
+            );
+        }
+
+        #[gpui_kit::test]
+        fn a_release_that_got_lost_cancels_the_drag(cx: &mut TestAppContext) {
+            stays_after(
+                100.0,
+                |cx, outside| {
+                    move_to(cx, outside, None);
+                    assert!(!drag_active(cx));
+                },
+                cx,
+            );
+        }
+
+        #[gpui_kit::test]
+        fn a_release_of_the_right_button_leaves_the_tab(cx: &mut TestAppContext) {
+            stays_after(
+                100.0,
+                |cx, outside| {
+                    cx.simulate_mouse_up(outside, MouseButton::Right, Modifiers::none());
+                    assert!(!drag_active(cx));
+                },
+                cx,
+            );
+        }
+
+        #[gpui_kit::test]
+        fn a_dialog_opened_during_the_drag_keeps_the_tab(cx: &mut TestAppContext) {
+            stays_after(100.0, |cx, _| cx.dispatch_action(About), cx);
+        }
+
+        #[gpui_kit::test]
+        fn another_window_losing_the_focus_cancels_nothing(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let other = open_with(Vec::new(), cx);
+            activate(other, cx);
+            let mut visual = VisualTestContext::from_window(window, cx);
+            pick_up(&mut visual, 0);
+            let mut other_visual = VisualTestContext::from_window(other, cx);
+            other_visual.deactivate_window();
+            other_visual.simulate_keystrokes("escape");
+            assert!(drag_active(&mut visual));
+            let outside = below(&mut visual, 100.0);
+            move_to(&mut visual, outside, LEFT);
+            release(&mut visual, outside);
+            assert_eq!(names(window, cx), ["b.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn only_the_window_of_a_dragged_tab_shows_its_preview(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            let other = open_with(Vec::new(), cx);
+            let mut visual = VisualTestContext::from_window(window, cx);
+            pick_up(&mut visual, 0);
+            let shows_preview = |window: AnyWindowHandle, cx: &TestAppContext| {
+                VisualTestContext::from_window(window, cx).update(|window, cx| {
+                    window.render_frame(cx);
+                    window.try_find("tab-drag-preview").is_some()
+                })
+            };
+            assert!(shows_preview(window, cx));
+            assert!(!shows_preview(other, cx), "though it repaints");
+        }
+
+        #[gpui_kit::test]
+        fn escape_during_a_drag_leaves_the_search_alone(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            cx.update(crate::commands::shortcuts::apply);
+            let shown = tab(window, "b.log", cx);
+            let mut visual = VisualTestContext::from_window(window, cx);
+            let focus_search = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    let pane = shown.read(cx).search_pane().clone();
+                    pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+                    window.render_frame(cx);
+                });
+            };
+            focus_search(&mut visual);
+            visual.update(|window, cx| window.input("one", cx));
+            settle(cx);
+            let query = |cx: &TestAppContext| {
+                shown.read_with(cx, |tab, cx| {
+                    tab.search_query(cx).map(|(query, _)| query.to_string())
+                })
+            };
+            pick_up(&mut visual, 0);
+            focus_search(&mut visual);
+            visual.simulate_keystrokes("escape");
+            assert_eq!(query(cx).as_deref(), Some("one"));
+            assert!(!drag_active(&mut visual));
+
+            visual.simulate_keystrokes("escape");
+            assert_eq!(query(cx), None, "without a drag it clears the search");
+        }
+
+        fn tab_order(cx: &mut VisualTestContext) -> Vec<String> {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                (0..5_usize)
+                    .map_while(|ix| window.try_find(("session-tab", ix)))
+                    .filter_map(|tab| {
+                        tab.label()
+                            .map(|path| crate::controls::display_file_name(Path::new(path)))
+                    })
+                    .collect()
+            })
+        }
+
+        fn reorder(cx: &mut VisualTestContext) {
+            pick_up(cx, 0);
+            let last = tab_center(cx, 2);
+            move_to(cx, last, LEFT);
+            release(cx, last);
+        }
+
+        #[gpui_kit::test]
+        fn dragging_a_splitter_outside_after_a_reorder_moves_no_tab(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log", "c.log"], cx);
+            let mut visual = VisualTestContext::from_window(window, cx);
+            reorder(&mut visual);
+            assert_ne!(tab_order(&mut visual), ["a.log", "b.log", "c.log"]);
+
+            let height = visual.update(|window, _| window.viewport_size().height);
+            let mut y = px(100.0);
+            while y < height {
+                let position = point(px(300.0), y);
+                visual.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+                move_to(&mut visual, position + point(px(0.0), px(6.0)), LEFT);
+                if drag_active(&mut visual) {
+                    break;
+                }
+                release(&mut visual, position);
+                y += px(2.0);
+            }
+            assert!(drag_active(&mut visual), "the splitter is dragged");
+            let outside = below(&mut visual, 200.0);
+            move_to(&mut visual, outside, LEFT);
+            release(&mut visual, outside);
+            assert_eq!(cx.windows().len(), 1);
+            assert_eq!(tab_count(window, cx), 3);
+        }
+
+        #[gpui_kit::test]
+        fn the_only_tab_cannot_be_dragged(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log"], cx);
+            let mut visual = VisualTestContext::from_window(window, cx);
+            let center = tab_center(&mut visual, 0);
+            visual.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+            for distance in [90.0, 100.0] {
+                let outside = below(&mut visual, distance);
+                move_to(&mut visual, outside, LEFT);
+            }
+            assert!(!drag_active(&mut visual));
+            let outside = below(&mut visual, 100.0);
+            release(&mut visual, outside);
+            assert_eq!(cx.windows().len(), 1);
+        }
+
+        pub(super) fn across_content(size: gpui_kit::Size<Pixels>) -> [Point<Pixels>; 5] {
+            let (width, height) = (size.width, size.height);
+            [(0.5, 0.5), (0.03, 0.5), (0.97, 0.5), (0.5, 0.12), (0.5, 0.9)].map(|(x, y)| point(width * x, height * y))
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_dropped_on_its_own_content_changes_nothing(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log", "b.log", "c.log"], cx);
+            let mut visual = VisualTestContext::from_window(window, cx);
+            let title = titles(cx);
+            let size = visual.update(|window, _| window.viewport_size());
+            for position in across_content(size) {
+                pick_up(&mut visual, 0);
+                move_to(&mut visual, position - point(px(5.0), px(0.0)), LEFT);
+                move_to(&mut visual, position, LEFT);
+                visual.update(|window, cx| {
+                    window.render_frame(cx);
+                    let content = window.find("active-panel").bounds();
+                    assert!(content.contains(&position), "{position:?}");
+                    assert!(window.try_find("drop-highlight").is_none());
+                });
+                release(&mut visual, position);
+                assert!(!drag_active(&mut visual));
+                visual.update(|window, cx| {
+                    window.render_frame(cx);
+                    assert!(window.try_find("tab-drag-preview").is_none());
+                });
+                let order = view(window, cx).read_with(cx, WatchTower::file_names_by_group);
+                assert_eq!(order, [["a.log", "b.log", "c.log"]], "{position:?}");
+                assert_eq!(titles(cx), title, "the same tab is shown");
+            }
+            assert_eq!(cx.windows().len(), 1);
+        }
+    }
+
+    mod joining {
+        use super::dragging::{LEFT, across_content, below, drag_active, move_to, pick_up, release, tab_center};
+        use super::moving::{close_tab, draw, names, open_tabs, request_move, settle, tab};
+        use super::*;
+        use crate::app::drop_target::{Targeting, stand_in};
+        use crate::commands::actions::{About, SearchAllFiles};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{Focusable as _, Modifiers, MouseButton, MouseExitEvent, VisualTestContext};
+
+        fn join_after_release(cx: &mut App) {
+            stand_in::install(Targeting::AfterRelease, cx);
+        }
+
+        fn two_windows<const N: usize, const M: usize>(
+            dir: &Path,
+            from: [&str; N],
+            to: [&str; M],
+            cx: &mut TestAppContext,
+        ) -> (AnyWindowHandle, AnyWindowHandle) {
+            let first = open_tabs(dir, from, cx);
+            cx.update(join_after_release);
+            let second = open_with(logs(dir, to).to_vec(), cx);
+            draw(second, cx);
+            activate(second, cx);
+            activate(first, cx);
+            (first, second)
+        }
+
+        fn drop_outside(window: AnyWindowHandle, ix: usize, distance: f32, cx: &TestAppContext) {
+            let mut cx = VisualTestContext::from_window(window, cx);
+            pick_up(&mut cx, ix);
+            let outside = below(&mut cx, distance);
+            move_to(&mut cx, outside, LEFT);
+            release(&mut cx, outside);
+        }
+
+        fn enter(window: AnyWindowHandle, position: Point<Pixels>, cx: &TestAppContext) {
+            let mut cx = VisualTestContext::from_window(window, cx);
+            move_to(&mut cx, position, None);
+            cx.run_until_parked();
+        }
+
+        fn leave(window: AnyWindowHandle, cx: &TestAppContext) {
+            VisualTestContext::from_window(window, cx).simulate_event(MouseExitEvent::default());
+        }
+
+        fn wait(millis: u64, cx: &TestAppContext) {
+            cx.executor().advance_clock(Duration::from_millis(millis));
+            cx.run_until_parked();
+        }
+
+        fn window_size(window: AnyWindowHandle, cx: &TestAppContext) -> gpui_kit::Size<Pixels> {
+            VisualTestContext::from_window(window, cx).update(|window, _| window.viewport_size())
+        }
+
+        fn content(window: AnyWindowHandle, cx: &TestAppContext) -> Point<Pixels> {
+            let size = window_size(window, cx);
+            point(size.width / 2.0, size.height / 3.0)
+        }
+
+        fn on_tab(window: AnyWindowHandle, ix: usize, part: f32, cx: &TestAppContext) -> Point<Pixels> {
+            VisualTestContext::from_window(window, cx).update(|window, cx| {
+                window.render_frame(cx);
+                let bounds = window.find_all(("session-tab", ix))[0].bounds();
+                bounds.origin + point(bounds.size.width * part, bounds.size.height / 2.0)
+            })
+        }
+
+        fn order(window: AnyWindowHandle, cx: &TestAppContext) -> Vec<Vec<String>> {
+            view(window, cx).read_with(cx, WatchTower::file_names_by_group)
+        }
+
+        fn is_highlighted(window: AnyWindowHandle, cx: &TestAppContext) -> bool {
+            VisualTestContext::from_window(window, cx).update(|window, cx| {
+                window.render_frame(cx);
+                let content = window.find("active-panel").bounds();
+                let highlight = window
+                    .try_find("drop-highlight")
+                    .map(|highlight| highlight.bounds());
+                assert!(highlight.is_none_or(|highlight| highlight == content));
+                highlight.is_some()
+            })
+        }
+
+        fn has_focus(window: AnyWindowHandle, name: &str, cx: &mut TestAppContext) -> bool {
+            let tab = tab(window, name, cx);
+            window
+                .update(cx, |_, window, cx| {
+                    tab.focus_handle(cx).contains_focused(window, cx)
+                })
+                .expect("the window is open")
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_joins_the_window_that_gets_the_pointer(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(
+                tmp.path(),
+                ["a.log", "b.log", "c.log", "d.log", "e.log"],
+                ["x.log", "y.log"],
+                cx,
+            );
+            let log = |window, name: &str, cx: &TestAppContext| {
+                tab(window, name, cx).read_with(cx, |tab, _| tab.log_view().entity_id())
+            };
+            let moved = log(from, "a.log", cx);
+            drop_outside(from, 0, 100.0, cx);
+            assert_eq!(names(from, cx).len(), 5, "it stays until it is taken");
+            leave(from, cx);
+            enter(to, on_tab(to, 0, 0.25, cx), cx);
+            assert_eq!(order(to, cx), [["a.log", "x.log", "y.log"]], "left half");
+            assert_eq!(log(to, "a.log", cx), moved, "its log moved as it is");
+            assert_eq!(names(from, cx), ["b.log", "c.log", "d.log", "e.log"]);
+            assert!(has_focus(to, "a.log", cx));
+            assert!(titles(cx)[1].contains("a.log"), "it is shown");
+            let is_active = to.update(cx, |_, window, _| window.is_window_active());
+            assert!(is_active.expect("the window is open"));
+
+            drop_outside(from, 0, 20.0, cx);
+            enter(to, on_tab(to, 1, 0.75, cx), cx);
+            assert_eq!(
+                order(to, cx),
+                [["a.log", "x.log", "b.log", "y.log"]],
+                "right half, from close to the edge"
+            );
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, content(to, cx), cx);
+            assert_eq!(order(to, cx)[0].last().map(String::as_str), Some("c.log"));
+            drop_outside(from, 0, 100.0, cx);
+            let past_the_last = on_tab(to, 4, 1.05, cx);
+            enter(to, past_the_last, cx);
+            assert_eq!(
+                order(to, cx),
+                [["a.log", "x.log", "b.log", "y.log", "c.log", "d.log"]],
+                "after the last tab"
+            );
+            wait(500, cx);
+            assert_eq!(cx.windows().len(), 2, "no window was opened");
+            assert_eq!(names(from, cx), ["e.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_released_over_no_window_waits_for_the_pointer_first(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log", "c.log"], ["x.log"], cx);
+            drop_outside(from, 0, 47.0, cx);
+            wait(200, cx);
+            assert_eq!(cx.windows().len(), 2);
+            assert_eq!(names(from, cx).len(), 3, "too close to the edge");
+
+            drop_outside(from, 0, 100.0, cx);
+            wait(140, cx);
+            assert_eq!(cx.windows().len(), 2, "the pointer may still arrive");
+            wait(20, cx);
+            assert_eq!(cx.windows().len(), 3);
+            assert_eq!(names(from, cx), ["b.log", "c.log"]);
+
+            activate(from, cx);
+            drop_outside(from, 0, 100.0, cx);
+            leave(from, cx);
+            wait(5, cx);
+            assert_eq!(cx.windows().len(), 3);
+            wait(6, cx);
+            assert_eq!(cx.windows().len(), 4, "a short wait once it left");
+            enter(to, content(to, cx), cx);
+            assert_eq!(names(to, cx), ["x.log"], "the pointer came too late");
+        }
+
+        #[gpui_kit::test]
+        fn the_pointer_back_in_the_source_ends_the_wait(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            drop_outside(from, 0, 20.0, cx);
+            enter(from, content(from, cx), cx);
+            enter(to, content(to, cx), cx);
+            assert_eq!(names(from, cx).len(), 2);
+            assert_eq!(names(to, cx), ["x.log"]);
+            drop_outside(from, 0, 100.0, cx);
+            enter(from, content(from, cx), cx);
+            assert_eq!(cx.windows().len(), 3, "without waiting any longer");
+        }
+
+        #[gpui_kit::test]
+        fn a_press_forgets_the_released_tab(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            for pressed in [from, to] {
+                drop_outside(from, 0, 100.0, cx);
+                let position = content(pressed, cx);
+                let mut visual = VisualTestContext::from_window(pressed, cx);
+                visual.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+                enter(to, content(to, cx), cx);
+                wait(200, cx);
+                assert_eq!(cx.windows().len(), 2);
+                assert_eq!(names(from, cx).len(), 2);
+                assert_eq!(names(to, cx), ["x.log"]);
+            }
+        }
+
+        #[gpui_kit::test]
+        fn an_old_wait_does_not_end_a_new_one(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log", "c.log"], ["x.log"], cx);
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, content(to, cx), cx);
+            wait(100, cx);
+            drop_outside(from, 0, 100.0, cx);
+            wait(100, cx);
+            assert_eq!(
+                cx.windows().len(),
+                2,
+                "the first wait is over, not this one"
+            );
+            enter(to, content(to, cx), cx);
+            enter(to, content(to, cx), cx);
+            wait(200, cx);
+            assert_eq!(order(to, cx), [["x.log", "a.log", "b.log"]]);
+            assert_eq!(names(from, cx), ["c.log"]);
+            assert_eq!(cx.windows().len(), 2);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_joins_under_an_open_menu(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            let mut visual = VisualTestContext::from_window(to, cx);
+            let position = tab_center(&mut visual, 0);
+            visual.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+            visual.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+            draw(to, cx);
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, position + point(px(10.0), px(10.0)), cx);
+            assert_eq!(names(to, cx).len(), 2);
+        }
+
+        #[gpui_kit::test]
+        fn a_dialog_keeps_other_tabs_out(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            cx.dispatch_action(to, About);
+            cx.run_until_parked();
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, content(to, cx), cx);
+            wait(200, cx);
+            assert_eq!(cx.windows().len(), 2, "no window opens instead");
+            assert_eq!(names(from, cx).len(), 2);
+            assert_eq!(names(to, cx), ["x.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_joins_the_strip_after_a_cancelled_drag(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log"], ["x.log", "y.log"], cx);
+            let size = window_size(to, cx);
+            let right = point(size.width - px(20.0), size.height / 3.0);
+            let mut visual = VisualTestContext::from_window(to, cx);
+            pick_up(&mut visual, 0);
+            move_to(&mut visual, right, LEFT);
+            draw(to, cx);
+            visual.simulate_keystrokes("escape");
+            assert!(!drag_active(&mut visual));
+            release(&mut visual, right);
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, right, cx);
+            assert_eq!(order(to, cx), [["x.log", "y.log", "a.log"]]);
+        }
+
+        #[gpui_kit::test]
+        fn a_file_open_in_both_windows_keeps_one_tab(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log"], ["a.log", "x.log"], cx);
+            let kept = tab(to, "a.log", cx);
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, content(to, cx), cx);
+            assert_eq!(names(from, cx), ["b.log"]);
+            assert_eq!(names(to, cx), ["a.log", "x.log"]);
+            assert_eq!(tab(to, "a.log", cx), kept);
+            assert!(titles(cx)[1].contains("a.log"), "it is shown");
+            assert!(has_focus(to, "a.log", cx));
+        }
+
+        #[cfg(unix)]
+        #[gpui_kit::test]
+        fn a_file_open_under_another_path_keeps_one_tab(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            logs(tmp.path(), ["a.log"]);
+            let link = tmp.path().join("link.log");
+            std::os::unix::fs::symlink(tmp.path().join("a.log"), &link).expect("create a link");
+            let (from, to) = two_windows(tmp.path(), ["b.log"], ["x.log"], cx);
+            for (window, path) in [(from, tmp.path().join("a.log")), (to, link)] {
+                let app = view(window, cx);
+                window
+                    .update(cx, |_, window, cx| {
+                        app.update(cx, |_, cx| {
+                            WatchTower::open_files(vec![path], true, window, cx);
+                        });
+                    })
+                    .expect("the window is open");
+                settle(cx);
+                draw(window, cx);
+            }
+            assert_eq!(names(to, cx), ["x.log", "link.log"]);
+            drop_outside(from, 1, 100.0, cx);
+            enter(to, content(to, cx), cx);
+            assert_eq!(names(from, cx), ["b.log"]);
+            assert_eq!(names(to, cx), ["x.log", "link.log"], "it is the same file");
+        }
+
+        #[gpui_kit::test]
+        fn closing_the_target_leaves_the_usual_rule(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            drop_outside(from, 0, 100.0, cx);
+            close(to, cx);
+            wait(200, cx);
+            assert_eq!(cx.windows().len(), 2, "a new window opened");
+            assert_eq!(names(from, cx), ["b.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn nothing_happens_if_the_tab_or_its_window_closed(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log", "c.log"], ["x.log"], cx);
+            drop_outside(from, 0, 100.0, cx);
+            close_tab(from, "a.log", cx);
+            enter(to, content(to, cx), cx);
+            assert_eq!(names(to, cx), ["x.log"]);
+            drop_outside(from, 0, 100.0, cx);
+            close_tab(from, "b.log", cx);
+            wait(200, cx);
+            assert_eq!(cx.windows().len(), 2);
+
+            for arrives in [true, false] {
+                let from = open_with(logs(tmp.path(), ["e.log", "f.log"]).to_vec(), cx);
+                let before = cx.windows().len();
+                drop_outside(from, 0, 100.0, cx);
+                close(from, cx);
+                if arrives {
+                    enter(to, content(to, cx), cx);
+                }
+                wait(200, cx);
+                assert_eq!(cx.windows().len(), before - 1);
+                assert_eq!(names(to, cx), ["x.log"]);
+            }
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_being_moved_already_is_not_taken(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            drop_outside(from, 1, 100.0, cx);
+            request_move(from, "b.log", cx);
+            enter(to, content(to, cx), cx);
+            wait(200, cx);
+            assert_eq!(cx.windows().len(), 3);
+            assert_eq!(names(to, cx), ["x.log"]);
+            assert_eq!(names(from, cx), ["a.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_dropped_beside_the_strip_goes_to_its_end(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let files = ["a.log", "b.log", "c.log", "d.log", "e.log", "f.log", "g.log"];
+            let (from, to) = two_windows(tmp.path(), files, ["x.log", "y.log"], cx);
+            let size = window_size(to, cx);
+            let status_bar = point(size.width / 2.0, size.height - px(3.0));
+            let mut expected = vec!["x.log", "y.log"];
+            for (position, file) in across_content(size)
+                .into_iter()
+                .chain([status_bar])
+                .zip(files)
+            {
+                drop_outside(from, 0, 100.0, cx);
+                assert!(!is_highlighted(to, cx), "Wayland doesn't tell in time");
+                enter(to, position, cx);
+                expected.push(file);
+                assert_eq!(order(to, cx), [expected.as_slice()], "{position:?}");
+                assert!(has_focus(to, file, cx));
+                draw(to, cx);
+            }
+        }
+
+        #[gpui_kit::test]
+        fn a_window_without_tabs_takes_one(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log"], [], cx);
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, content(to, cx), cx);
+            assert_eq!(names(to, cx), ["a.log"]);
+            assert_eq!(names(from, cx), ["b.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_joined_tab_is_searched_with_the_others(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            activate(to, cx);
+            cx.dispatch_action(to, SearchAllFiles);
+            settle(cx);
+            to.update(cx, |_, window, cx| window.input("one", cx))
+                .expect("the window is open");
+            settle(cx);
+            activate(from, cx);
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, content(to, cx), cx);
+            settle(cx);
+            let highlighted = tab(to, "a.log", cx).read_with(cx, |tab, cx| {
+                tab.log_view().read(cx).highlighted("one two").concat()
+            });
+            assert_eq!(highlighted, "one");
+            assert_eq!(own_searches_shown(to, cx), [false, false]);
+        }
+
+        #[gpui_kit::test]
+        fn a_waiting_client_follows_its_files_into_another_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log"], ["x.log", "c.log"], cx);
+            let (scope, (server, requests)) = handed_on::serve_scope();
+            server.mark_ready();
+            let files = logs(tmp.path(), ["b.log", "c.log"]).to_vec();
+            let finished = handed_on::wait_in_client(files, false, (scope, &requests), cx);
+            assert_eq!(names(from, cx), ["a.log", "b.log", "c.log"]);
+            for _ in 0..2 {
+                activate(from, cx);
+                drop_outside(from, 1, 100.0, cx);
+                enter(to, content(to, cx), cx);
+            }
+            assert_eq!(names(to, cx), ["x.log", "c.log", "b.log"]);
+            let still_waits = Duration::from_millis(100);
+            assert!(finished.recv_timeout(still_waits).is_err());
+            close_tab(to, "b.log", cx);
+            assert!(
+                finished.recv_timeout(still_waits).is_err(),
+                "the tab that was open there counts too"
+            );
+            close_tab(to, "c.log", cx);
+            assert_eq!(finished.recv_timeout(Duration::from_secs(5)), Ok(Ok(())));
+        }
+
+        #[gpui_kit::test]
+        fn a_joined_tab_is_restored_in_its_new_window_only(first: &mut TestAppContext, second: &TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log", "b.log"], ["x.log"], first);
+            drop_outside(from, 0, 100.0, first);
+            enter(to, on_tab(to, 0, 0.25, first), first);
+            first.run_until_parked();
+            first.update(App::shutdown);
+
+            restart(&tmp.path().join("state"), Vec::new(), second);
+            let mut tabs: Vec<_> = second
+                .windows()
+                .into_iter()
+                .map(|window| names(window, second))
+                .collect();
+            tabs.sort();
+            assert_eq!(tabs, [vec!["a.log", "x.log"], vec!["b.log"]]);
+        }
+
+        #[gpui_kit::test]
+        fn a_windows_only_tab_can_join_another(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log"], ["x.log"], cx);
+            let saved = |cx: &TestAppContext| cx.update(|cx| SessionStore::global(cx).read(cx).state().windows.len());
+            assert_eq!(saved(cx), 2);
+            drop_outside(from, 0, 100.0, cx);
+            wait(200, cx);
+            assert_eq!(cx.windows().len(), 2, "over nothing it stays");
+            assert_eq!(names(from, cx), ["a.log"]);
+
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, on_tab(to, 0, 0.25, cx), cx);
+            assert_eq!(cx.windows(), [to], "its window closed");
+            assert_eq!(order(to, cx), [["a.log", "x.log"]]);
+            assert!(has_focus(to, "a.log", cx));
+            assert_eq!(saved(cx), 1);
+        }
+
+        #[gpui_kit::test]
+        fn a_window_whose_only_file_is_open_in_the_target_closes(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = two_windows(tmp.path(), ["a.log"], ["a.log", "x.log"], cx);
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, content(to, cx), cx);
+            assert_eq!(cx.windows(), [to]);
+            assert_eq!(names(to, cx), ["a.log", "x.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn an_only_tab_can_be_dragged_while_there_is_another_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let window = open_tabs(tmp.path(), ["a.log"], cx);
+            cx.update(join_after_release);
+            let center = on_tab(window, 0, 0.5, cx);
+            let can_drag = |cx: &TestAppContext| {
+                let mut cx = VisualTestContext::from_window(window, cx);
+                cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+                move_to(&mut cx, center + point(px(10.0), px(0.0)), LEFT);
+                let dragged = drag_active(&mut cx);
+                release(&mut cx, center);
+                dragged
+            };
+            assert!(!can_drag(cx));
+            let other = open_with(logs(tmp.path(), ["x.log"]).to_vec(), cx);
+            assert!(can_drag(cx));
+            close(other, cx);
+            assert!(!can_drag(cx));
+        }
+
+        #[gpui_kit::test]
+        fn dragging_an_only_tab_highlights_nothing_in_its_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, _) = two_windows(tmp.path(), ["a.log"], ["x.log"], cx);
+            let mut visual = VisualTestContext::from_window(from, cx);
+            pick_up(&mut visual, 0);
+            let position = content(from, cx);
+            move_to(&mut visual, position, LEFT);
+            assert!(!is_highlighted(from, cx));
+            release(&mut visual, position);
+            assert_eq!(order(from, cx), [["a.log"]]);
+        }
+
+        #[gpui_kit::test]
+        fn a_client_that_waits_for_an_emptied_window_returns(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (_, to) = two_windows(tmp.path(), ["a.log"], ["x.log"], cx);
+            let (scope, (server, requests)) = handed_on::serve_scope();
+            server.mark_ready();
+            let finished = handed_on::wait_in_client(Vec::new(), true, (scope, &requests), cx);
+            let from = cx.update(|cx| most_recent(cx)).expect("a window");
+            let files = logs(tmp.path(), ["b.log"]);
+            let app = view(from, cx);
+            from.update(cx, |_, window, cx| {
+                app.update(cx, |app, cx| {
+                    app.open_resolved_files(ResolvedFile::unresolved(files.to_vec()), window, cx)
+                });
+            })
+            .expect("the window is open");
+            cx.run_until_parked();
+            let still_waits = Duration::from_millis(100);
+            assert!(finished.recv_timeout(still_waits).is_err());
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, content(to, cx), cx);
+            assert_eq!(names(to, cx), ["x.log", "b.log"]);
+            assert_eq!(finished.recv_timeout(Duration::from_secs(5)), Ok(Ok(())));
+        }
+
+        #[gpui_kit::test]
+        fn a_waiting_client_follows_an_only_tab(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (_, to) = two_windows(tmp.path(), ["a.log"], ["x.log"], cx);
+            let (scope, (server, requests)) = handed_on::serve_scope();
+            server.mark_ready();
+            let file = logs(tmp.path(), ["b.log"]).to_vec();
+            let finished = handed_on::wait_in_client(file, true, (scope, &requests), cx);
+            let from = cx.update(|cx| most_recent(cx)).expect("a window");
+            drop_outside(from, 0, 100.0, cx);
+            enter(to, content(to, cx), cx);
+            assert_eq!(cx.windows().len(), 2);
+            let still_waits = Duration::from_millis(100);
+            assert!(finished.recv_timeout(still_waits).is_err());
+            close_tab(to, "b.log", cx);
+            assert_eq!(finished.recv_timeout(Duration::from_secs(5)), Ok(Ok(())));
+        }
+
+        fn side_by_side<const N: usize, const M: usize>(
+            dir: &Path,
+            from: [&str; N],
+            to: [&str; M],
+            cx: &mut TestAppContext,
+        ) -> (AnyWindowHandle, AnyWindowHandle) {
+            let from = logs(dir, from).to_vec();
+            let to = logs(dir, to).to_vec();
+            cx.executor().allow_parking();
+            start(&dir.join("state"), cx);
+            cx.update(|cx| stand_in::install(Targeting::ByPosition, cx));
+            let [from, to] =
+                [(from, 0.0), (to, 910.0)].map(|(files, x)| open_in_place(files, rect(x, 50.0, 900.0, 600.0), cx));
+            activate(from, cx);
+            (from, to)
+        }
+
+        fn open_in_place(files: Vec<PathBuf>, bounds: Bounds<Pixels>, cx: &mut TestAppContext) -> AnyWindowHandle {
+            cx.update(|cx| {
+                let placement = Placement {
+                    bounds: WindowBounds::Windowed(bounds),
+                    display: cx.primary_display().map(|display| display.id()),
+                };
+                let files = StartupFiles::new(files, cx);
+                open_at(placement, Content::Files(files), Vec::new(), cx);
+            });
+            cx.run_until_parked();
+            let window = cx.update(|cx| most_recent(cx)).expect("a window opened");
+            activate(window, cx);
+            draw(window, cx);
+            window
+        }
+
+        fn drag_over(
+            from: AnyWindowHandle,
+            ix: usize,
+            to: AnyWindowHandle,
+            position: Point<Pixels>,
+            cx: &TestAppContext,
+        ) -> Point<Pixels> {
+            let origin = |window| VisualTestContext::from_window(window, cx).update(|window, _| window.bounds().origin);
+            let outside = origin(to) + position - origin(from);
+            let mut cx = VisualTestContext::from_window(from, cx);
+            pick_up(&mut cx, ix);
+            move_to(&mut cx, outside, LEFT);
+            outside
+        }
+
+        fn drop_over(
+            from: AnyWindowHandle,
+            ix: usize,
+            to: AnyWindowHandle,
+            position: Point<Pixels>,
+            cx: &TestAppContext,
+        ) {
+            let outside = drag_over(from, ix, to, position, cx);
+            release(&mut VisualTestContext::from_window(from, cx), outside);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_joins_the_window_at_its_position(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log", "c.log"], ["x.log"], cx);
+            drop_over(from, 0, to, on_tab(to, 0, 0.25, cx), cx);
+            assert_eq!(order(to, cx), [["a.log", "x.log"]]);
+            assert!(has_focus(to, "a.log", cx));
+            drop_over(from, 0, to, on_tab(to, 0, 0.75, cx), cx);
+            assert_eq!(order(to, cx), [["a.log", "b.log", "x.log"]]);
+            drop_over(from, 0, to, content(to, cx), cx);
+            assert_eq!(cx.windows(), [to], "the window left empty closed");
+            assert_eq!(names(to, cx).len(), 4);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_released_beside_every_window_gets_its_own(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log", "c.log"], ["x.log"], cx);
+            let below = point(px(300.0), px(700.0));
+            drop_over(from, 0, to, below, cx);
+            assert_eq!(cx.windows().len(), 3);
+            assert_eq!(names(from, cx), ["b.log", "c.log"]);
+            assert_eq!(names(to, cx), ["x.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_does_not_join_a_covered_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            cx.update(|cx| cx.global_mut::<stand_in::System>().covered = true);
+            drop_over(from, 0, to, content(to, cx), cx);
+            assert_eq!(cx.windows().len(), 3);
+            assert_eq!(names(to, cx), ["x.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_released_by_a_fast_pointer_joins(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log", "c.log"], ["x.log"], cx);
+            let outside = drag_over(from, 0, to, on_tab(to, 0, 0.25, cx), cx);
+            cx.update(|cx| cx.global_mut::<stand_in::System>().covered = true);
+            release(&mut VisualTestContext::from_window(from, cx), outside);
+            assert_eq!(order(to, cx), [["a.log", "x.log"]]);
+            assert_eq!(cx.windows().len(), 2);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_released_beside_the_last_target_gets_its_own_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            drag_over(from, 0, to, content(to, cx), cx);
+            let mut visual = VisualTestContext::from_window(from, cx);
+            let beside = below(&mut visual, 100.0);
+            release(&mut visual, beside);
+            assert_eq!(cx.windows().len(), 3);
+            assert_eq!(names(to, cx), ["x.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_joins_the_front_one_of_two_windows(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, back) = side_by_side(tmp.path(), ["a.log", "b.log", "c.log"], ["x.log"], cx);
+            let front = open_in_place(
+                logs(tmp.path(), ["y.log"]).to_vec(),
+                rect(1000.0, 50.0, 800.0, 600.0),
+                cx,
+            );
+            activate(from, cx);
+            drop_over(from, 0, back, content(back, cx), cx);
+            assert_eq!(names(front, cx), ["y.log", "a.log"]);
+            activate(back, cx);
+            activate(from, cx);
+            drop_over(from, 0, back, content(back, cx), cx);
+            assert_eq!(names(back, cx), ["x.log", "b.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_dialog_in_the_window_at_the_pointer_keeps_the_tab_out(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            cx.dispatch_action(to, About);
+            cx.run_until_parked();
+            drop_over(from, 0, to, content(to, cx), cx);
+            assert_eq!(cx.windows().len(), 2);
+            assert_eq!(names(from, cx).len(), 2);
+            assert_eq!(names(to, cx), ["x.log"]);
+        }
+
+        fn right_side(window: AnyWindowHandle, cx: &TestAppContext) -> Point<Pixels> {
+            let size = window_size(window, cx);
+            point(size.width - px(20.0), size.height / 2.0)
+        }
+
+        fn shows_preview(window: AnyWindowHandle, cx: &TestAppContext) -> bool {
+            draw(window, cx);
+            VisualTestContext::from_window(window, cx).update(|window, _| window.try_find("tab-drag-preview").is_some())
+        }
+
+        #[gpui_kit::test]
+        fn the_window_at_the_pointer_shows_that_it_takes_the_tab(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let files = ["a.log", "b.log", "c.log", "d.log", "e.log", "f.log"];
+            let (from, to) = side_by_side(tmp.path(), files, ["x.log"], cx);
+            let mut expected = vec!["x.log"];
+            for (position, file) in across_content(window_size(to, cx)).into_iter().zip(files) {
+                let outside = drag_over(from, 0, to, position, cx);
+                assert!(is_highlighted(to, cx), "{position:?}");
+                assert!(shows_preview(to, cx));
+                assert!(!is_highlighted(from, cx));
+                assert!(!shows_preview(from, cx));
+                release(&mut VisualTestContext::from_window(from, cx), outside);
+                expected.push(file);
+                assert_eq!(order(to, cx), [expected.as_slice()], "{position:?}");
+                assert!(has_focus(to, file, cx));
+                assert!(!is_highlighted(to, cx));
+                activate(from, cx);
+            }
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_over_the_strip_shades_no_content(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            drag_over(from, 0, to, on_tab(to, 0, 0.25, cx), cx);
+            assert!(shows_preview(to, cx));
+            assert!(!is_highlighted(to, cx));
+        }
+
+        #[gpui_kit::test]
+        fn a_window_the_pointer_left_shows_no_drop(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            drag_over(from, 0, to, right_side(to, cx), cx);
+            assert!(is_highlighted(to, cx));
+            let mut visual = VisualTestContext::from_window(from, cx);
+            let beside = below(&mut visual, 100.0);
+            move_to(&mut visual, beside, LEFT);
+            assert!(drag_active(&mut visual));
+            assert!(!is_highlighted(to, cx));
+            assert!(!shows_preview(to, cx));
+            assert!(shows_preview(from, cx));
+        }
+
+        #[gpui_kit::test]
+        fn a_cancelled_drag_leaves_no_highlight_behind(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            let mut visual = VisualTestContext::from_window(from, cx);
+            drag_over(from, 0, to, right_side(to, cx), cx);
+            assert!(is_highlighted(to, cx));
+            visual.simulate_keystrokes("escape");
+            assert!(!drag_active(&mut visual));
+            assert!(!is_highlighted(to, cx));
+            assert_eq!(names(from, cx).len(), 2);
+            pick_up(&mut visual, 0);
+            assert!(!is_highlighted(to, cx), "nor during the next drag");
+        }
+
+        #[gpui_kit::test]
+        fn a_dropped_tab_leaves_no_highlight_behind(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log", "c.log"], ["x.log"], cx);
+            drop_over(from, 0, to, right_side(to, cx), cx);
+            assert_eq!(order(to, cx), [["x.log", "a.log"]]);
+            assert!(!is_highlighted(to, cx));
+            pick_up(&mut VisualTestContext::from_window(from, cx), 0);
+            assert!(!is_highlighted(to, cx), "nor during the next drag");
+        }
+
+        #[gpui_kit::test]
+        fn a_window_with_a_dialog_shows_no_drop(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            cx.dispatch_action(to, About);
+            cx.run_until_parked();
+            drag_over(from, 0, to, right_side(to, cx), cx);
+            assert!(!is_highlighted(to, cx));
+            assert!(!shows_preview(to, cx));
+            assert!(shows_preview(from, cx));
+        }
+
+        #[gpui_kit::test]
+        fn a_target_that_closes_during_the_drag_is_left_alone(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = side_by_side(tmp.path(), ["a.log", "b.log"], ["x.log"], cx);
+            let outside = drag_over(from, 0, to, content(to, cx), cx);
+            to.update(cx, |_, window, _| window.remove_window())
+                .expect("the window is open");
+            cx.run_until_parked();
+            let mut visual = VisualTestContext::from_window(from, cx);
+            move_to(&mut visual, outside, LEFT);
+            assert!(shows_preview(from, cx));
+            release(&mut visual, outside);
+            assert_eq!(names(from, cx), ["b.log"]);
+            assert_eq!(cx.windows().len(), 2, "the tab got a window of its own");
+        }
+
+        fn to_be_confirmed<const N: usize>(
+            dir: &Path,
+            from: [&str; N],
+            cx: &mut TestAppContext,
+        ) -> (AnyWindowHandle, AnyWindowHandle) {
+            let windows = side_by_side(dir, from, ["x.log"], cx);
+            cx.update(|cx| stand_in::install(Targeting::Confirmed, cx));
+            draw(windows.0, cx);
+            windows
+        }
+
+        #[gpui_kit::test]
+        fn a_confirmed_tab_goes_where_it_was_released(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = to_be_confirmed(tmp.path(), ["a.log", "b.log", "c.log"], cx);
+            let right = right_side(to, cx);
+            let outside = drag_over(from, 0, to, right, cx);
+            assert!(is_highlighted(to, cx));
+            release(&mut VisualTestContext::from_window(from, cx), outside);
+            assert_eq!(names(from, cx).len(), 3, "until the pointer confirms it");
+            assert!(!is_highlighted(to, cx));
+            enter(to, right - point(px(15.0), px(0.0)), cx);
+            assert_eq!(order(to, cx), [["x.log", "a.log"]]);
+
+            let before = on_tab(to, 0, 0.4, cx);
+            drop_over(from, 0, to, before, cx);
+            enter(to, on_tab(to, 0, 0.6, cx), cx);
+            assert_eq!(
+                order(to, cx),
+                [["b.log", "x.log", "a.log"]],
+                "where it was released"
+            );
+            wait(200, cx);
+            assert_eq!(cx.windows().len(), 2);
+        }
+
+        #[gpui_kit::test]
+        fn a_pointer_far_from_the_release_confirms_nothing(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = to_be_confirmed(tmp.path(), ["a.log", "b.log"], cx);
+            let released = content(to, cx);
+            drop_over(from, 0, to, released, cx);
+            let scale = VisualTestContext::from_window(to, cx).update(|window, _| window.scale_factor());
+            enter(to, released + point(px(50.0 / scale), px(0.0)), cx);
+            assert_eq!(names(to, cx), ["x.log"]);
+            assert_eq!(names(from, cx), ["b.log"]);
+            assert_eq!(cx.windows().len(), 3, "the tab got a window of its own");
+        }
+
+        #[gpui_kit::test]
+        fn a_window_the_pointer_does_not_confirm_gets_no_tab(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = to_be_confirmed(tmp.path(), ["a.log", "b.log"], cx);
+            drop_over(from, 0, to, content(to, cx), cx);
+            wait(149, cx);
+            assert_eq!(cx.windows().len(), 2);
+            wait(1, cx);
+            assert_eq!(cx.windows().len(), 3);
+            assert_eq!(names(to, cx), ["x.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn a_tab_joins_the_window_that_is_really_in_front(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, raised) = to_be_confirmed(tmp.path(), ["a.log", "b.log"], cx);
+            let bounds = rect(910.0, 50.0, 900.0, 600.0);
+            let proposed = open_in_place(logs(tmp.path(), ["y.log"]).to_vec(), bounds, cx);
+            activate(from, cx);
+            let position = right_side(raised, cx);
+            let outside = drag_over(from, 0, raised, position, cx);
+            assert!(is_highlighted(proposed, cx), "it was active last");
+            release(&mut VisualTestContext::from_window(from, cx), outside);
+            enter(raised, position, cx);
+            assert_eq!(names(proposed, cx), ["y.log"]);
+            assert_eq!(order(raised, cx), [["x.log", "a.log"]], "at the end");
+        }
+
+        #[gpui_kit::test]
+        fn a_confirmed_window_with_a_dialog_gets_no_tab(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let (from, to) = to_be_confirmed(tmp.path(), ["a.log", "b.log"], cx);
+            cx.dispatch_action(to, About);
+            cx.run_until_parked();
+            let position = content(to, cx);
+            drop_over(from, 0, to, position, cx);
+            enter(to, position, cx);
+            wait(200, cx);
+            assert_eq!(cx.windows().len(), 2);
+            assert_eq!(names(from, cx).len(), 2);
+            assert_eq!(names(to, cx), ["x.log"]);
+        }
+
+        #[gpui_kit::test]
+        fn other_systems_open_a_new_window_at_once(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let from = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
+            open_with(logs(tmp.path(), ["x.log"]).to_vec(), cx);
+            activate(from, cx);
+            drop_outside(from, 0, 100.0, cx);
+            assert_eq!(cx.windows().len(), 3);
+        }
+    }
+
+    #[test]
+    fn a_client_waits_for_its_tabs_in_whichever_window_they_are() {
+        let [here, there] = [1_u64, 2].map(WindowId::from);
+        let [a, b, other] = [11_u64, 12, 13].map(EntityId::from);
+        let two_files = || WaitsFor::Tabs(HashSet::from([(here, a), (there, b)]));
+
+        let mut waits_for = two_files();
+        assert!(waits_for.tabs_changed(here, &HashSet::from([a, other])));
+        assert_eq!(waits_for, two_files(), "both are still open");
+        assert!(waits_for.tabs_changed(here, &HashSet::from([other])));
+        assert!(!waits_for.tabs_changed(there, &HashSet::new()));
+
+        let mut waits_for = two_files();
+        assert!(
+            waits_for.window_closed(there),
+            "the other file is still open"
+        );
+        assert!(!waits_for.window_closed(here));
+    }
+
+    #[test]
+    fn a_client_waits_for_a_moved_tab_in_its_new_window() {
+        let [here, there] = [1_u64, 2].map(WindowId::from);
+        let [a, b, moved] = [11_u64, 12, 13].map(EntityId::from);
+        let mut waits_for = WaitsFor::Tabs(HashSet::from([(here, a)]));
+        waits_for.tab_moved((here, b), (there, moved));
+        assert_eq!(waits_for, WaitsFor::Tabs(HashSet::from([(here, a)])));
+        waits_for.tab_moved((here, a), (there, moved));
+        assert!(waits_for.tabs_changed(here, &HashSet::new()));
+        assert!(!waits_for.window_closed(there));
+
+        let mut waits_for = WaitsFor::Window(here);
+        waits_for.tab_moved((here, a), (there, moved));
+        assert_eq!(waits_for, WaitsFor::Window(here));
+    }
+
+    #[test]
+    fn a_client_without_files_waits_for_its_window() {
+        let [here, there] = [1_u64, 2].map(WindowId::from);
+        let mut waits_for = WaitsFor::Window(here);
+        assert!(waits_for.tabs_changed(here, &HashSet::new()));
+        assert!(waits_for.window_closed(there));
+        assert!(!waits_for.window_closed(here));
+    }
+
     #[gpui_kit::test]
     fn a_window_from_a_missing_display_opens_in_the_usual_place(cx: &TestAppContext) {
         let geometry = WindowGeometry {
@@ -1980,6 +4129,64 @@ mod tests {
                 WindowBounds::Windowed(geometry.clone().bounds())
             );
         });
+    }
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    fn screen(id: u64, x: f32) -> Screen {
+        Screen {
+            id: DisplayId::new(id),
+            bounds: rect(x, 0.0, 1920.0, 1080.0),
+            visible: rect(x, 30.0, 1920.0, 1000.0),
+        }
+    }
+
+    #[test]
+    fn a_window_for_a_released_tab_is_kept_on_the_display_under_the_pointer() {
+        let screens = [screen(1, 0.0), screen(2, 1920.0)];
+        let place = |x: f32, y: f32| {
+            let pointer = point(px(x + 50.0), px(y + 10.0));
+            placed_among_displays(rect(x, y, 800.0, 600.0), pointer, &screens)
+                .map(|placement| (placement.bounds.get_bounds(), placement.display))
+        };
+        let on = |id: u64, x: f32, y: f32| Some((rect(x, y, 800.0, 600.0), Some(DisplayId::new(id))));
+        assert_eq!(place(300.0, 200.0), on(1, 300.0, 200.0));
+        assert_eq!(place(-20.0, 5.0), on(1, 0.0, 30.0));
+        assert_eq!(place(1700.0, 900.0), on(1, 1120.0, 430.0));
+        assert_eq!(place(2100.0, 200.0), on(2, 2100.0, 200.0));
+        assert_eq!(
+            place(1900.0, 200.0),
+            on(2, 1920.0, 200.0),
+            "the pointer decides, not the window's corner"
+        );
+        assert_eq!(place(-500.0, 200.0), None, "on no display");
+    }
+
+    #[test]
+    fn a_window_for_a_released_tab_is_no_larger_than_the_display() {
+        let placement = placed_among_displays(
+            rect(100.0, 100.0, 3000.0, 2000.0),
+            point(px(150.0), px(110.0)),
+            &[screen(1, 0.0)],
+        );
+        assert_eq!(
+            placement.map(|placement| placement.bounds.get_bounds()),
+            Some(screen(1, 0.0).visible)
+        );
+    }
+
+    #[test]
+    fn a_tab_released_off_the_only_known_display_keeps_its_position() {
+        let place = |x: f32, y: f32| {
+            let pointer = point(px(x + 50.0), px(y + 10.0));
+            let placement = placed_from_display(rect(x, y, 800.0, 600.0), pointer, screen(7, 0.0));
+            assert_eq!(placement.display, Some(DisplayId::new(7)));
+            placement.bounds.get_bounds()
+        };
+        assert_eq!(place(1700.0, 900.0), rect(1120.0, 430.0, 800.0, 600.0));
+        assert_eq!(place(2100.0, -300.0), rect(2100.0, -300.0, 800.0, 600.0));
     }
 
     #[test]

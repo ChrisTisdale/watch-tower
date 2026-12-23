@@ -16,7 +16,10 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use crate::commands::actions::CloseActiveTab;
+use crate::app::application::WatchTower;
+use crate::app::drop_target;
+use crate::app::main_windows;
+use crate::commands::actions::{CloseActiveTab, MoveTabToNewWindow, OpenInTextEditor};
 use crate::controls::middle_ellipsis;
 use crate::controls::{display_file_name, display_path};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
@@ -28,22 +31,24 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{
     AnyDrag, BasePanelView, DockAreaRenderer, DockContext, DockPlacement, DockSkin, DragPanel, DropIndicator, NodeId,
-    PanelState, TabGroupContext, TabGroupRenderer,
+    PanelId, PanelState, TabGroupContext, TabGroupRenderer,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex, window_corner_radii};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyView, App, Axis, Bounds, Div, Entity, Hsla, Pixels, ScrollHandle, SharedString, Stateful, Window,
-    canvas, div, linear_color_stop, linear_gradient, px,
+    AnyElement, AnyView, AnyWindowHandle, App, Axis, Bounds, Div, Entity, Hsla, Pixels, Point, ScrollHandle,
+    SharedString, Stateful, WeakEntity, Window, canvas, div, linear_color_stop, linear_gradient, px,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use tracing::trace;
 use watch_tower_localization::isolate;
 use watch_tower_localization::translate;
 use watch_tower_text::escape_controls;
@@ -93,13 +98,14 @@ impl std::fmt::Debug for WatchTowerSkin {
 
 impl WatchTowerSkin {
     #[must_use]
-    pub fn new(skin: Rc<DockSkin>) -> Self {
+    pub fn new(skin: Rc<DockSkin>, owner: WeakEntity<WatchTower>, strips: &TabStrips) -> Self {
         let inner = skin.tab_group_renderer();
         Self {
             skin,
             tabs: Rc::new(SessionTabs {
                 inner,
-                groups: Rc::default(),
+                owner,
+                strips: strips.clone(),
             }),
         }
     }
@@ -150,16 +156,69 @@ impl DockAreaRenderer for WatchTowerSkin {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct GroupState {
     bounds: Cell<Option<Bounds<Pixels>>>,
     scroll: ScrollHandle,
     shown_ix: Cell<Option<usize>>,
 }
 
+impl GroupState {
+    fn tab_bounds(&self, ix: usize) -> Option<Bounds<Pixels>> {
+        let bounds = self.scroll.bounds_for_item(ix)?;
+        Some(Bounds::new(
+            bounds.origin + self.scroll.offset(),
+            bounds.size,
+        ))
+    }
+
+    fn slot_at(&self, x: Pixels) -> Option<usize> {
+        if x >= self.scroll.bounds().right() {
+            return None;
+        }
+        (0..self.scroll.children_count()).find(|&ix| {
+            self.tab_bounds(ix)
+                .is_some_and(|tab| !is_right_half(tab, x))
+        })
+    }
+}
+
+fn is_right_half(tab: Bounds<Pixels>, x: Pixels) -> bool {
+    x >= tab.center().x
+}
+
+/// The slot to give the dock for a drop at `slot`. It takes a tab that is
+/// already in the group, at `own_ix`, out before it counts.
+const fn slot_without_dragged(slot: usize, own_ix: Option<usize>) -> usize {
+    match own_ix {
+        Some(own_ix) if own_ix < slot => slot - 1,
+        _ => slot,
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TabStrips(Rc<RefCell<HashMap<NodeId, Rc<GroupState>>>>);
+
+impl TabStrips {
+    fn state(&self, node: NodeId) -> Rc<GroupState> {
+        Rc::clone(self.0.borrow_mut().entry(node).or_default())
+    }
+
+    #[must_use]
+    pub fn slot_at(&self, node: NodeId, position: Point<Pixels>) -> Option<usize> {
+        let state = self.state(node);
+        state
+            .bounds
+            .get()
+            .filter(|strip| strip.contains(&position))?;
+        state.slot_at(position.x)
+    }
+}
+
 struct SessionTabs {
     inner: Rc<dyn TabGroupRenderer>,
-    groups: Rc<RefCell<HashMap<NodeId, Rc<GroupState>>>>,
+    owner: WeakEntity<WatchTower>,
+    strips: TabStrips,
 }
 
 struct TabView {
@@ -169,6 +228,32 @@ struct TabView {
     path: SharedString,
     active: bool,
     unseen: bool,
+    panel: Option<PanelId>,
+    closes: Closes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closes {
+    ByGroup,
+    /// The dock keeps a group's last tab, but the app can close it and show
+    /// the empty state, so the last file's tab closes through the app.
+    ByApp,
+    Never,
+}
+
+impl Closes {
+    fn of(group: &TabGroupContext, ix: usize, cx: &App) -> Self {
+        let Some(panel) = group.panels().get(ix) else {
+            return Self::Never;
+        };
+        if group.is_panel_closable(panel.panel_id(cx), cx) {
+            Self::ByGroup
+        } else if !group.is_locked() && group.panels().len() == 1 && panel.closable(cx) {
+            Self::ByApp
+        } else {
+            Self::Never
+        }
+    }
 }
 
 fn new_lines_mark(color: Hsla) -> Div {
@@ -294,12 +379,24 @@ impl Render for TabFinder {
 
 struct TabDragPreview {
     label: SharedString,
+    source: AnyWindowHandle,
+    owner: WeakEntity<WatchTower>,
 }
 
 impl Render for TabDragPreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // GPUI has every window that repaints draw this, at the position it last
+        // saw the pointer at.
+        let target = self
+            .owner
+            .upgrade()
+            .and_then(|app| app.read(cx).drag_target());
+        if window.window_handle() != target.unwrap_or(self.source) {
+            return gpui_kit::Empty.into_any_element();
+        }
         let theme = cx.theme();
         div()
+            .id("tab-drag-preview")
             .px_3()
             .py_1()
             .rounded_md()
@@ -310,6 +407,8 @@ impl Render for TabDragPreview {
             .text_color(theme.foreground)
             .shadow_md()
             .child(self.label.clone())
+            .test_support()
+            .into_any_element()
     }
 }
 
@@ -319,7 +418,7 @@ fn session_of(view: &AnyView) -> Option<Entity<FileSessionPanel>> {
 
 impl SessionTabs {
     fn state(&self, node: NodeId) -> Rc<GroupState> {
-        Rc::clone(self.groups.borrow_mut().entry(node).or_default())
+        self.strips.state(node)
     }
 
     fn tabs(group: &TabGroupContext, cx: &mut App) -> Vec<TabView> {
@@ -357,23 +456,18 @@ impl SessionTabs {
                     path,
                     active,
                     unseen,
+                    panel: group.panels().get(ix).map(|panel| panel.panel_id(cx)),
+                    closes: Closes::of(group, ix, cx),
                 }
             })
             .collect()
     }
 
-    fn render_close_slot(tab: &TabView, hover_group: SharedString, group: &TabGroupContext, cx: &App) -> Div {
+    fn render_close_slot(tab: &TabView, hover_group: SharedString, group: &TabGroupContext) -> Div {
         let ix = tab.ix;
-        let panel = group.panels().get(ix);
-        let panel_id = panel.map(|panel| panel.panel_id(cx));
-        let group_closes = panel_id.is_some_and(|id| group.is_panel_closable(id, cx));
-        // The dock keeps a group's last tab, but the app can close it and show
-        // the empty state, so the last file's tab closes through the app.
-        let app_closes = !group_closes
-            && !group.is_locked()
-            && group.panels().len() == 1
-            && panel.is_some_and(|panel| panel.closable(cx));
-        let closable = group_closes || app_closes;
+        let panel_id = tab.panel;
+        let app_closes = tab.closes == Closes::ByApp;
+        let closable = tab.closes != Closes::Never;
         let close_name = tab.label.clone();
         div()
             .size(px(16.0))
@@ -406,7 +500,96 @@ impl SessionTabs {
             })
     }
 
-    fn render_tab(tab: TabView, group: &TabGroupContext, cx: &App) -> AnyElement {
+    fn context_menu(
+        menu: PopupMenu,
+        panel: PanelId,
+        closable: bool,
+        owner: &WeakEntity<WatchTower>,
+        cx: &App,
+    ) -> PopupMenu {
+        let movable = owner
+            .upgrade()
+            .is_some_and(|app| app.read(cx).can_move_tab());
+        let on_tab = |act: fn(&mut WatchTower, PanelId, &mut Window, &mut Context<WatchTower>)| {
+            let owner = owner.clone();
+            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                if owner
+                    .update(cx, |app, cx| act(app, panel, window, cx))
+                    .is_err()
+                {
+                    trace!("The window closed before its tab's menu item was chosen");
+                }
+            }
+        };
+        menu.item(
+            PopupMenuItem::new(translate!("menu-move-tab-to-new-window"))
+                .action(Box::new(MoveTabToNewWindow))
+                .disabled(!movable)
+                .on_click(on_tab(|app, panel, window, cx| {
+                    app.move_tab_to_new_window(panel, window, cx);
+                })),
+        )
+        .item(
+            PopupMenuItem::new(translate!("menu-open-in-text-editor"))
+                .action(Box::new(OpenInTextEditor))
+                .on_click(on_tab(|app, panel, window, cx| {
+                    app.open_in_text_editor(panel, window, cx);
+                })),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new(translate!("menu-close-tab"))
+                .action(Box::new(CloseActiveTab))
+                .disabled(!closable)
+                .on_click(on_tab(WatchTower::close_tab)),
+        )
+    }
+
+    fn accept_drops(
+        tab: Stateful<Div>,
+        ix: usize,
+        state: Rc<GroupState>,
+        group: &TabGroupContext,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let drop_border = cx.theme().drag_border;
+        let goes_after = move |window: &Window| {
+            state
+                .tab_bounds(ix)
+                .is_some_and(|tab| is_right_half(tab, window.mouse_position().x))
+        };
+        let line_after = goes_after.clone();
+        let alone_in = only_tab_of(group);
+        tab.drag_over::<DragPanel>(move |style, drag, window, _| {
+            if alone_in == Some(drag.source()) {
+                return style;
+            }
+            let style = if line_after(window) {
+                style.border_r_2()
+            } else {
+                style.border_l_2()
+            };
+            style.border_color(drop_border)
+        })
+        .on_drop({
+            let group = group.clone();
+            move |drag: &DragPanel, window, cx| {
+                let slot = if goes_after(window) { ix + 1 } else { ix };
+                let own_ix = group
+                    .panels()
+                    .iter()
+                    .position(|panel| panel.panel_id(cx) == drag.panel());
+                let slot = slot_without_dragged(slot, own_ix);
+                group.drop_panel(drag.clone(), Some(slot), true, window, cx);
+            }
+        })
+        .on_drop({
+            let group = group.clone();
+            move |item: &AnyDrag, window, cx| group.drop_item(item.clone(), None, window, cx)
+        })
+    }
+
+    fn render_tab(&self, tab: TabView, group: &TabGroupContext, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let bar = theme.title_bar;
         let muted = ensure_contrast(theme.muted_foreground, bar, MIN_TEXT_CONTRAST);
@@ -417,17 +600,16 @@ impl SessionTabs {
         };
         let hover_group: SharedString = format!("session-tab-{}", tab.ix).into();
         let ix = tab.ix;
-        let drag = group
-            .is_draggable()
-            .then(|| group.drag_panel(ix, cx))
-            .flatten();
-        let droppable = group.is_droppable();
+        let draggable = group.is_draggable() || (!group.is_locked() && drop_target::can_join(cx));
+        let drag = draggable.then(|| group.drag_panel(ix, cx)).flatten();
         let full_path = tab.path.clone();
         let label: SharedString = middle_ellipsis(&tab.label, TAB_LABEL_CHARS).into();
-        let close_slot = Self::render_close_slot(&tab, hover_group.clone(), group, cx);
+        let close_slot = Self::render_close_slot(&tab, hover_group.clone(), group);
         let active_bar = theme.primary;
+        let menu = tab.panel.map(|panel| (panel, self.owner.clone()));
+        let closable = tab.closes != Closes::Never;
 
-        div()
+        let tab_el = div()
             .id(("session-tab", ix))
             .role(gpui_kit::Role::Tab)
             .aria_label(tab.path.clone())
@@ -482,31 +664,31 @@ impl SessionTabs {
             })
             .when_some(drag, |tab_el, drag| {
                 let preview = tab.label.clone();
-                tab_el.on_drag(drag, move |drag, offset, _, cx| {
+                let owner = self.owner.clone();
+                tab_el.on_drag(drag, move |drag, offset, window, cx| {
                     cx.stop_propagation();
                     drag.set_drag_offset(offset);
                     drag.set_preview_size(gpui_kit::size(px(120.0), px(28.0)));
                     let label: SharedString = preview.clone().into();
-                    cx.new(|_| TabDragPreview { label })
+                    let source = window.window_handle();
+                    let owner = owner.clone();
+                    cx.new(|_| TabDragPreview {
+                        label,
+                        source,
+                        owner,
+                    })
                 })
             })
-            .when(droppable, |tab_el| {
-                let drop_border = theme.drag_border;
-                tab_el
-                    .drag_over::<DragPanel>(move |style, _, _, _| style.border_l_2().border_color(drop_border))
-                    .on_drop({
-                        let group = group.clone();
-                        move |drag: &DragPanel, window, cx| {
-                            group.drop_panel(drag.clone(), Some(ix), true, window, cx);
-                        }
-                    })
-                    .on_drop({
-                        let group = group.clone();
-                        move |item: &AnyDrag, window, cx| group.drop_item(item.clone(), None, window, cx)
-                    })
+            .when(group.is_droppable(), |tab_el| {
+                Self::accept_drops(tab_el, ix, self.state(group.node()), group, cx)
             })
-            .test_support()
-            .into_any_element()
+            .test_support();
+        match menu {
+            Some((panel, owner)) => tab_el
+                .context_menu(move |menu, _, cx| Self::context_menu(menu, panel, closable, &owner, cx))
+                .into_any_element(),
+            None => tab_el.into_any_element(),
+        }
     }
 
     fn render_tab_menu(group: &TabGroupContext, tabs: &[TabView], window: &mut Window, cx: &mut App) -> AnyElement {
@@ -588,6 +770,41 @@ impl SessionTabs {
     }
 }
 
+fn only_tab_of(group: &TabGroupContext) -> Option<NodeId> {
+    (group.panels().len() == 1).then(|| group.node())
+}
+
+fn empty_space(group: &TabGroupContext, tab_count: usize, cx: &App) -> Stateful<Div> {
+    let empty = window_drag_region(
+        div()
+            .id("tab-bar-empty-space")
+            .h_full()
+            .flex_1()
+            .min_w(px(32.0)),
+    );
+    if !group.is_droppable() {
+        return empty;
+    }
+    let group = group.clone();
+    let node = group.node();
+    let target = cx.theme().drop_target;
+    let alone_in = only_tab_of(&group);
+    empty
+        .drag_over::<DragPanel>(move |style, drag, _, _| {
+            if alone_in == Some(drag.source()) {
+                style
+            } else {
+                style.bg(target)
+            }
+        })
+        .on_drop(move |drag: &DragPanel, window, cx| {
+            // Always a slot, as the dock may split without one.
+            let own_ix = (drag.source() == node).then_some(0);
+            let slot = slot_without_dragged(tab_count, own_ix);
+            group.drop_panel(drag.clone(), Some(slot), false, window, cx);
+        })
+}
+
 fn fade(color: Hsla, at_start: bool) -> Div {
     let (angle, from, to) = if at_start {
         (90.0, color, color.opacity(0.0))
@@ -614,7 +831,15 @@ impl TabGroupRenderer for SessionTabs {
     }
 
     fn content_frame(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        self.inner.content_frame(group, window, cx)
+        // The dock would split the window for a tab dropped near an edge. Only
+        // this window's own tabs are dropped here, and they stay where they are:
+        // one from another window joins this one without the dock.
+        self.inner
+            .content_frame(group, window, cx)
+            .can_drop(|_, window, _| {
+                window.refresh();
+                false
+            })
     }
 
     fn render_active_panel(
@@ -627,8 +852,16 @@ impl TabGroupRenderer for SessionTabs {
         self.inner.render_active_panel(panel, group, window, cx)
     }
 
-    fn render_drop_indicator(&self, indicator: DropIndicator, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-        self.inner.render_drop_indicator(indicator, window, cx)
+    fn render_drop_indicator(&self, _: DropIndicator, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        main_windows::is_drop_target(window.window_handle(), cx).then(|| {
+            div()
+                .id("drop-highlight")
+                .absolute()
+                .inset_0()
+                .bg(cx.theme().drop_target)
+                .test_support()
+                .into_any_element()
+        })
     }
 
     fn render_empty(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
@@ -662,12 +895,11 @@ impl TabGroupRenderer for SessionTabs {
         let max = state.scroll.max_offset().x;
         let scrolled_start = offset < -SCROLL_TOLERANCE;
         let scrolled_end = max > SCROLL_TOLERANCE && -offset < max - SCROLL_TOLERANCE;
-        let droppable = group.is_droppable();
         let tab_count = tabs.len();
         let menu = (tab_count > 1).then(|| Self::render_tab_menu(group, &tabs, window, cx));
         let tab_elements: Vec<AnyElement> = tabs
             .into_iter()
-            .map(|tab| Self::render_tab(tab, group, cx))
+            .map(|tab| self.render_tab(tab, group, cx))
             .collect();
         let bounds_state = Rc::clone(&state);
 
@@ -717,28 +949,7 @@ impl TabGroupRenderer for SessionTabs {
                     .when(scrolled_start, |strip| strip.child(fade(bar, true)))
                     .when(scrolled_end, |strip| strip.child(fade(bar, false))),
             )
-            .child({
-                let empty = window_drag_region(
-                    div()
-                        .id("tab-bar-empty-space")
-                        .h_full()
-                        .flex_1()
-                        .min_w(px(32.0)),
-                );
-                if droppable {
-                    let group = group.clone();
-                    let node = group.node();
-                    let target = theme.drop_target;
-                    empty
-                        .drag_over::<DragPanel>(move |style, _, _, _| style.bg(target))
-                        .on_drop(move |drag: &DragPanel, window, cx| {
-                            let ix = (drag.source() == node).then(|| tab_count.saturating_sub(1));
-                            group.drop_panel(drag.clone(), ix, false, window, cx);
-                        })
-                } else {
-                    empty
-                }
-            })
+            .child(empty_space(group, tab_count, cx))
             .children(menu.map(|menu| div().px_1().flex_shrink_0().child(menu)))
             .children(right)
             .into_any_element()

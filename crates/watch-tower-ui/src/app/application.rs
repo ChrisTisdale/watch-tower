@@ -16,23 +16,28 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::app::drag_out::{DragOut, DraggedTab};
+use crate::app::drop_target::{self, Targeting};
 use crate::app::empty_state::EmptyStateView;
-use crate::app::main_windows;
+use crate::app::main_windows::{self, Released};
 use crate::app::menu_bar::MenuBar;
+use crate::app::pending_drop::{self, Proposal};
 use crate::app::status_bar::{render_status_bar, updated_label};
 use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
-    ActivateTab7, ActivateTab8, ClearRecentFiles, CloseActiveTab, JumpToBottom, JumpToTop, NextTab, OpenFile,
-    OpenRecentFile, PreviousTab, RemoveRecentFile, SearchAllFiles, ToggleTailFollow,
+    ActivateTab7, ActivateTab8, ClearRecentFiles, CloseActiveTab, JumpToBottom, JumpToTop, MoveTabToNewWindow, NextTab,
+    OpenFile, OpenInTextEditor, OpenRecentFile, PreviousTab, RemoveRecentFile, SearchAllFiles, ToggleTailFollow,
 };
 use crate::controls::display_path;
 use crate::notice::{Notice, NoticeTimeout};
+use crate::pointer_exit;
 use crate::search::all_files::{AllFilesSearch, Dismissed, HighlightEvent};
 use crate::search::pane::{AllFilesToggled, SavedSearch};
 use crate::search::results::{OpenResult, ResultFile};
 use crate::session::file_session_panel::{FileSessionPanel, SearchPaneResized, search_pane_height};
 use crate::session::log_output_view::SearchMatcher;
-use crate::session::tab_bar::{WatchTowerSkin, tab_labels};
+use crate::session::tab_bar::{TabStrips, WatchTowerSkin, tab_labels};
+use crate::session::text_editor;
 use crate::session_state::{RecentFile, SessionStore, WindowGeometry, WindowKey};
 use crate::state::AppState;
 use crate::style::{
@@ -43,14 +48,16 @@ use crate::theme;
 use crate::window_frame::{TitleBarSide, tab_strip_is_title_bar, window_buttons, window_drag_region};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dock::{
-    DockArea, DockAreaState, DockEvent, DockPlacement, DockSkin, PaneRef, PaneTree, PanelId, PanelStyle, panel_handle,
+    DockArea, DockAreaState, DockEvent, DockPlacement, DockSkin, DragPanel, InsertTarget, NodeId, PaneRef, PaneTree,
+    PanelId, PanelInfo, PanelState, PanelStyle, panel_handle,
 };
 use gpui_kit::component::resizable::{ResizablePanelEvent, ResizableState, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme, ThemeMode, h_flex, v_flex, window_corner_radii};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Div, Entity, EntityId, ExternalPaths, FocusHandle, Focusable, PathPromptOptions,
-    Pixels, Stateful, Subscription, Task, WeakEntity, Window, WindowBounds, div, px,
+    AnyElement, AnyWindowHandle, App, Axis, Bounds, DispatchPhase, Div, DragMoveEvent, Entity, EntityId, ExternalPaths,
+    FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    PathPromptOptions, Pixels, Point, Stateful, Subscription, Task, WeakEntity, Window, WindowBounds, canvas, div, px,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -146,6 +153,81 @@ impl ResolvedFile {
 }
 
 #[derive(Debug, Clone)]
+pub struct MoveSource {
+    window: AnyWindowHandle,
+    view: WeakEntity<WatchTower>,
+    panel: PanelId,
+}
+
+impl MoveSource {
+    #[must_use]
+    pub const fn window(&self) -> AnyWindowHandle {
+        self.window
+    }
+
+    fn remove(&self, cx: &mut App) {
+        self.update(cx, |app, panel, window, cx| {
+            app.tab_taken(panel, window, cx);
+        });
+    }
+
+    fn tab(&self, cx: &App) -> Option<MovedTab> {
+        let is_open = main_windows::open_windows(cx)
+            .iter()
+            .any(|open| open.handle == self.window);
+        let app = self.view.upgrade().filter(|_| is_open)?;
+        app.read(cx).moved_tab(self.clone(), cx)
+    }
+
+    pub fn move_to_new_window(&self, released: Released, cx: &mut App) {
+        self.update(cx, |app, panel, window, cx| {
+            app.move_tab(panel, Some(released), window, cx);
+        });
+    }
+
+    fn close_if_empty(&self, cx: &mut App) {
+        self.update(cx, |app, _, window, _| {
+            if app.open_sessions.is_empty() {
+                info!("Closing the window whose last tab joined another");
+                window.remove_window();
+            }
+        });
+    }
+
+    pub fn move_failed(&self, cx: &mut App) {
+        self.update(cx, |app, panel, window, cx| {
+            app.moving.remove(&panel);
+            cx.notify();
+            Notice::error(translate!("move-tab-failed")).show(window, cx);
+        });
+    }
+
+    fn update(&self, cx: &mut App, f: impl FnOnce(&mut WatchTower, PanelId, &mut Window, &mut Context<WatchTower>)) {
+        let updated = self.window.update(cx, |_, window, cx| {
+            self.view
+                .update(cx, |app, cx| f(app, self.panel, window, cx))
+        });
+        if !matches!(updated, Ok(Ok(()))) {
+            debug!("The window a tab was moved from has closed");
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct MovedTab {
+    source: MoveSource,
+    session: Entity<FileSessionPanel>,
+    key: PathBuf,
+}
+
+impl MovedTab {
+    #[must_use]
+    pub const fn source(&self) -> &MoveSource {
+        &self.source
+    }
+}
+
+#[derive(Debug, Clone)]
 struct PendingGeometry {
     geometry: WindowGeometry,
     fallback: WindowGeometry,
@@ -154,6 +236,7 @@ struct PendingGeometry {
 
 pub struct WatchTower {
     dock_area: Entity<DockArea>,
+    tab_strips: TabStrips,
     menu_bar: Option<Entity<MenuBar>>,
     _dock_skin: Option<Rc<DockSkin>>,
     focus_handle: FocusHandle,
@@ -169,6 +252,8 @@ pub struct WatchTower {
     recent_presence: HashMap<PathBuf, bool>,
     recent_checks: HashSet<PathBuf>,
     file_keys: HashMap<EntityId, PathBuf>,
+    moving: HashSet<PanelId>,
+    drag_out: DragOut,
     pending_geometry: Option<PendingGeometry>,
     save_bounds_task: Option<Task<()>>,
     status_age: Option<String>,
@@ -179,6 +264,7 @@ pub struct WatchTower {
     _status_ticker: Task<()>,
     _appearance_subscription: Subscription,
     _activation_subscription: Subscription,
+    _drag_key_interceptor: Subscription,
     _session_subscription: Subscription,
     _bounds_subscription: Subscription,
     _release_subscription: Subscription,
@@ -199,6 +285,34 @@ impl std::fmt::Debug for WatchTower {
 struct TabGroup {
     panels: Vec<PanelId>,
     active_ix: usize,
+}
+
+fn in_one_strip(mut layout: DockAreaState) -> DockAreaState {
+    let mut strips = Vec::new();
+    collect_strips(&layout.center, &mut strips);
+    if strips.len() < 2 {
+        return layout;
+    }
+    info!(strips = strips.len(), "Joining the tabs of a split window");
+    let mut strips = strips.into_iter();
+    if let Some(mut strip) = strips.next() {
+        strip
+            .children
+            .extend(strips.flat_map(|strip| strip.children));
+        layout.center.info = PanelInfo::stack(Vec::new(), Axis::Horizontal);
+        layout.center.children = vec![strip];
+    }
+    layout
+}
+
+fn collect_strips(panel: &PanelState, strips: &mut Vec<PanelState>) {
+    if matches!(panel.info, PanelInfo::Tabs { .. }) {
+        strips.push(panel.clone());
+    } else {
+        for child in &panel.children {
+            collect_strips(child, strips);
+        }
+    }
 }
 
 fn displayed_panels(groups: &[TabGroup]) -> Vec<PanelId> {
@@ -252,13 +366,18 @@ fn tab_groups(tree: &PaneTree) -> Vec<TabGroup> {
 }
 
 impl WatchTower {
-    fn create_dock(window: &mut Window, cx: &mut Context<Self>) -> (Entity<DockArea>, Option<Rc<DockSkin>>) {
+    fn create_dock(
+        strips: &TabStrips,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<DockArea>, Option<Rc<DockSkin>>) {
         let mut skin = None;
+        let owner = cx.weak_entity();
         let dock_area = cx.new(|cx| {
             let dock_skin = DockSkin::new(cx);
             skin = Some(Rc::clone(&dock_skin));
             DockArea::new("watch-tower-dock", Some(1), window, cx)
-                .with_renderer(Rc::new(WatchTowerSkin::new(dock_skin)))
+                .with_renderer(Rc::new(WatchTowerSkin::new(dock_skin, owner, strips)))
         });
         // The constructor runs before `cx.new` returns, so the skin is set.
         if let Some(dock_skin) = &skin {
@@ -275,7 +394,8 @@ impl WatchTower {
         let appearance_subscription = window.observe_window_appearance(|window, cx| {
             theme::apply_for_appearance(ThemeMode::from(window.appearance()).is_dark(), cx);
         });
-        let (dock_area, skin) = Self::create_dock(window, cx);
+        let tab_strips = TabStrips::default();
+        let (dock_area, skin) = Self::create_dock(&tab_strips, window, cx);
 
         cx.subscribe_in(
             &dock_area,
@@ -297,9 +417,11 @@ impl WatchTower {
             view.update(cx, |this, cx| this.may_close(window, cx))
                 .unwrap_or(true)
         });
-        let activation_subscription = cx.observe_window_activation(window, |_, window, cx| {
+        let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 main_windows::mark_active(window.window_handle(), cx);
+            } else {
+                this.cancel_drag(window, cx);
             }
         });
         let session = SessionStore::global(cx);
@@ -329,6 +451,7 @@ impl WatchTower {
 
         let mut this = Self {
             dock_area,
+            tab_strips,
             menu_bar,
             _dock_skin: skin,
             focus_handle,
@@ -343,6 +466,8 @@ impl WatchTower {
             recent_presence: HashMap::new(),
             recent_checks: HashSet::new(),
             file_keys: HashMap::new(),
+            moving: HashSet::new(),
+            drag_out: DragOut::default(),
             pending_geometry: None,
             save_bounds_task: None,
             status_age: None,
@@ -351,6 +476,7 @@ impl WatchTower {
             _status_ticker: Self::start_status_ticker(cx),
             _appearance_subscription: appearance_subscription,
             _activation_subscription: activation_subscription,
+            _drag_key_interceptor: Self::cancel_drags_with_escape(window, cx),
             _session_subscription: session_subscription,
             _bounds_subscription: bounds_subscription,
             _release_subscription: release_subscription,
@@ -614,6 +740,7 @@ impl WatchTower {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let layout = in_one_strip(layout);
         cx.defer_in(window, move |this, window, cx| {
             let loaded = this
                 .dock_area
@@ -741,20 +868,33 @@ impl WatchTower {
         .detach();
     }
 
-    /// Opens a tab for the file, or selects the one it has, and returns it.
-    fn open_resolved(&mut self, path: PathBuf, key: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> EntityId {
-        if let Some(existing) = self
+    fn show_if_open(
+        &mut self,
+        path: &Path,
+        key: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<EntityId> {
+        let id = self
             .open_sessions
             .iter()
-            .find(|s| self.file_keys.get(&s.entity_id()) == Some(&key) || s.read(cx).path() == path)
-        {
-            debug!(path = %path.display(), "The file is already open; showing its tab");
-            let id = existing.entity_id();
-            let panel_id = PanelId::from(id);
-            self.dock_area.update(cx, |area, cx| {
-                area.select_panel(panel_id, window, cx);
-            });
-            self.focus_tab(panel_id, window, cx);
+            .find(|session| {
+                self.file_keys
+                    .get(&session.entity_id())
+                    .is_some_and(|open| open == key)
+                    || session.read(cx).path() == path
+            })?
+            .entity_id();
+        debug!(path = %path.display(), "The file is already open; showing its tab");
+        let panel = PanelId::from(id);
+        self.dock_area
+            .update(cx, |area, cx| area.select_panel(panel, window, cx));
+        self.focus_tab(panel, window, cx);
+        Some(id)
+    }
+
+    fn open_resolved(&mut self, path: PathBuf, key: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> EntityId {
+        if let Some(id) = self.show_if_open(&path, &key, window, cx) {
             return id;
         }
 
@@ -792,6 +932,8 @@ impl WatchTower {
     fn prune_file_keys(&mut self, window: &Window, cx: &mut App) {
         let open: HashSet<EntityId> = self.open_sessions.iter().map(Entity::entity_id).collect();
         self.file_keys.retain(|id, _| open.contains(id));
+        self.moving
+            .retain(|panel| open.iter().any(|id| PanelId::from(*id) == *panel));
         main_windows::tabs_changed(window.window_handle().window_id(), &open, cx);
     }
 
@@ -816,8 +958,21 @@ impl WatchTower {
             debug!("No tab to close");
             return;
         };
+        self.close_session(&session, window, cx);
+    }
 
+    pub fn close_tab(&mut self, panel: PanelId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_of(panel).cloned() {
+            self.close_session(&session, window, cx);
+        }
+    }
+
+    fn close_session(&mut self, session: &Entity<FileSessionPanel>, window: &mut Window, cx: &mut Context<Self>) {
         info!(path = %session.read(cx).path().display(), "Closing a tab");
+        self.remove_session(session, window, cx);
+    }
+
+    fn remove_session(&mut self, session: &Entity<FileSessionPanel>, window: &mut Window, cx: &mut Context<Self>) {
         self.dock_area.update(cx, |area, cx| {
             area.remove_panel(session.clone(), window, cx);
         });
@@ -834,6 +989,215 @@ impl WatchTower {
         );
         self.refresh_active_panel(window, cx);
         cx.notify();
+    }
+
+    #[must_use]
+    pub fn can_move_tab(&self) -> bool {
+        self.open_sessions.len() > self.moving.len() + 1
+    }
+
+    pub fn move_tab_to_new_window(&mut self, panel: PanelId, window: &Window, cx: &mut Context<Self>) {
+        self.move_tab(panel, None, window, cx);
+    }
+
+    fn move_tab(&mut self, panel: PanelId, released: Option<Released>, window: &Window, cx: &mut Context<Self>) {
+        let source = MoveSource {
+            window: window.window_handle(),
+            view: cx.weak_entity(),
+            panel,
+        };
+        let Some(tab) = self.moved_tab(source, cx).filter(|_| self.can_move_tab()) else {
+            debug!("The tab was closed, can't be moved, or is being moved already");
+            return;
+        };
+        self.moving.insert(panel);
+        info!(path = %tab.session.read(cx).path().display(), "Moving a tab to a new window");
+        cx.defer(move |cx| main_windows::open_moved(tab, released, cx));
+    }
+
+    fn moved_tab(&self, source: MoveSource, cx: &App) -> Option<MovedTab> {
+        let session = self.session_of(source.panel)?.clone();
+        if self.moving.contains(&source.panel) {
+            return None;
+        }
+        let key = self
+            .file_keys
+            .get(&session.entity_id())
+            .cloned()
+            .unwrap_or_else(|| session.read(cx).path().to_path_buf());
+        Some(MovedTab {
+            source,
+            session,
+            key,
+        })
+    }
+
+    fn move_active_tab_to_new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.refresh_active_panel(window, cx);
+        if let Some(panel) = self.active_panel {
+            self.move_tab_to_new_window(panel, window, cx);
+        }
+    }
+
+    pub fn take_tab(tab: MovedTab, window: &Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, move |this, window, cx| {
+            this.adopt(&tab, None, window, cx);
+        });
+    }
+
+    fn join(&mut self, source: &MoveSource, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = source.tab(cx) else {
+            debug!("The released tab was closed, or is being moved already");
+            return;
+        };
+        let path = tab.session.read(cx).path().to_path_buf();
+        info!(path = %path.display(), "Moving a tab to another window");
+        if let Some(id) = self.show_if_open(&path, &tab.key, window, cx) {
+            Self::replace_tab(&tab, id, window, cx);
+        } else {
+            let landing = self.landing(position, cx);
+            self.adopt(&tab, landing, window, cx);
+        }
+        source.close_if_empty(cx);
+        window.activate_window();
+    }
+
+    fn landing(&self, position: Point<Pixels>, cx: &App) -> Option<InsertTarget> {
+        let node = self.node_of(self.active_panel?, cx)?;
+        Some(InsertTarget::Tabs {
+            node,
+            ix: self.tab_strips.slot_at(node, position),
+            activate: true,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn split_off(
+        &self,
+        ix: usize,
+        placement: gpui_kit::component::Placement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = PanelId::from(self.open_sessions[ix].entity_id());
+        let node = self.node_of(panel, cx).expect("the tab is in a strip");
+        let target = InsertTarget::Split {
+            node,
+            placement,
+            size: None,
+        };
+        self.dock_area.update(cx, |area, cx| {
+            area.move_panel(panel, target, window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub fn file_names_by_group(&self, cx: &App) -> Vec<Vec<String>> {
+        self.tab_groups(cx)
+            .iter()
+            .map(|group| self.file_names(&group.panels, cx))
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn file_names(&self, panels: &[PanelId], cx: &App) -> Vec<String> {
+        panels
+            .iter()
+            .filter_map(|panel| self.session_of(*panel))
+            .map(|session| crate::controls::display_file_name(session.read(cx).path()))
+            .collect()
+    }
+
+    fn node_of(&self, panel: PanelId, cx: &App) -> Option<NodeId> {
+        self.dock_area
+            .read(cx)
+            .layout(DockPlacement::Center)?
+            .find_panel_node(panel)
+    }
+
+    fn adopt(&mut self, tab: &MovedTab, landing: Option<InsertTarget>, window: &mut Window, cx: &mut Context<Self>) {
+        let old = &tab.session;
+        let height = search_pane_height(self.session.read(cx).state().search_pane_height);
+        let session = cx.new(|cx| FileSessionPanel::moved_from(old, height, window, cx));
+        let path = session.read(cx).path().to_path_buf();
+        let is_resolved = tab.key != path;
+        self.add_session(session.clone(), tab.key.clone(), window, cx);
+        if !is_resolved {
+            Self::resolve_key(&session, path, cx);
+        }
+        if self.all_files.is_some() && session.read(cx).search_query(cx).is_none() {
+            session.update(cx, FileSessionPanel::set_search_aside);
+        }
+        let id = session.entity_id();
+        self.insert_tab(session, landing, window, cx);
+        self.focus_tab(PanelId::from(id), window, cx);
+        // Before the other window saves its tabs without this one: a crash
+        // in between may restore the file twice, but doesn't lose it.
+        self.save_layout(cx);
+        Self::replace_tab(tab, id, window, cx);
+        cx.notify();
+    }
+
+    fn insert_tab(
+        &self,
+        session: Entity<FileSessionPanel>,
+        landing: Option<InsertTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = PanelId::from(session.entity_id());
+        self.dock_area.update(cx, |area, cx| {
+            area.add_panel_view(
+                panel_handle(session),
+                DockPlacement::Center,
+                None,
+                window,
+                cx,
+            );
+            if let Some(target) = landing {
+                area.move_panel(panel, target, window, cx);
+            }
+        });
+    }
+
+    fn replace_tab(tab: &MovedTab, id: EntityId, window: &Window, cx: &mut Context<Self>) {
+        main_windows::tab_moved(
+            (tab.source.window.window_id(), tab.session.entity_id()),
+            (window.window_handle().window_id(), id),
+            cx,
+        );
+        tab.source.remove(cx);
+    }
+
+    fn tab_taken(&mut self, panel: PanelId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session_of(panel).cloned() else {
+            debug!("The tab was closed while it was moved");
+            return;
+        };
+        let had_focus = session.focus_handle(cx).contains_focused(window, cx);
+        self.remove_session(&session, window, cx);
+        if had_focus && let Some(active) = self.active_panel {
+            self.focus_tab(active, window, cx);
+        }
+    }
+
+    pub fn open_in_text_editor(&self, panel: PanelId, window: &Window, cx: &App) {
+        if let Some(session) = self.session_of(panel) {
+            text_editor::open(session.read(cx).path().to_path_buf(), window, cx);
+        }
+    }
+
+    fn open_active_in_text_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.refresh_active_panel(window, cx);
+        if let Some(panel) = self.active_panel {
+            self.open_in_text_editor(panel, window, cx);
+        }
     }
 
     fn tab_groups(&self, cx: &App) -> Vec<TabGroup> {
@@ -1145,6 +1509,219 @@ impl WatchTower {
     }
 }
 
+impl WatchTower {
+    fn on_tab_dragged(&mut self, event: &DragMoveEvent<DragPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        let drag = event.drag(cx);
+        let tab = DraggedTab {
+            panel: drag.panel(),
+            offset: drag.drag_offset(),
+            window: event.bounds,
+        };
+        if self.session_of(tab.panel).is_none() {
+            self.end_drag(cx);
+            return;
+        }
+        self.drag_out.note(tab);
+        if event.event.pressed_button.is_none() {
+            debug!("The button was released unnoticed");
+            self.cancel_drag(window, cx);
+            return;
+        }
+        let position = event.event.position;
+        let target = if tab.window.contains(&position) {
+            None
+        } else {
+            drop_target::open_to_drop_at(position, window, cx)
+        };
+        if let Some(left) = self.drag_out.move_over(target.map(|target| target.window)) {
+            drop_target::hide_drop(left, cx);
+        }
+        if let Some(target) = target {
+            drop_target::show_drop(target, cx);
+        }
+    }
+
+    #[must_use]
+    pub const fn drag_target(&self) -> Option<AnyWindowHandle> {
+        self.drag_out.target()
+    }
+
+    fn end_drag(&mut self, cx: &mut App) {
+        if let Some(target) = self.drag_out.clear() {
+            drop_target::hide_last_drop(target, cx);
+        }
+    }
+
+    fn on_released_outside(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let highlighted = self.drag_out.target();
+        let tab = self.drag_out.release(event.position);
+        self.end_drag(cx);
+        let Some(tab) = tab else {
+            return;
+        };
+        if !cx.has_active_drag() || window.has_active_dialog(cx) {
+            return;
+        }
+        let released = Released {
+            pointer: window.bounds().origin + event.position,
+            offset: tab.offset,
+        };
+        let far = tab.is_far_outside(event.position);
+        let source = MoveSource {
+            window: window.window_handle(),
+            view: cx.weak_entity(),
+            panel: tab.panel,
+        };
+        let targeting = drop_target::targeting(cx).filter(|_| drop_target::can_join(cx));
+        if targeting == Some(Targeting::AfterRelease) {
+            pending_drop::wait(source, released, far, None, cx);
+            return;
+        }
+        let target = drop_target::at_release(event.position, highlighted, window, cx);
+        if targeting == Some(Targeting::Confirmed) {
+            let proposal = Proposal {
+                pointer: drop_target::on_screen(event.position, window),
+                target,
+            };
+            pending_drop::wait(source, released, far, Some(proposal), cx);
+        } else if let Some(target) = target {
+            cx.defer(move |cx| main_windows::drop_on(target, &source, cx));
+        } else if far {
+            self.move_tab(tab.panel, Some(released), window, cx);
+        }
+    }
+
+    fn watch_pointer(cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture
+                        || event.pressed_button.is_some()
+                        || !pending_drop::is_awaited(cx)
+                    {
+                        return;
+                    }
+                    let position = event.position;
+                    let updated = view.update(cx, |this, cx| {
+                        this.on_pointer_arrived(position, bounds, window, cx);
+                    });
+                    if updated.is_err() {
+                        trace!("The window closed before it got the pointer");
+                    }
+                });
+                window.on_mouse_event(|event: &MouseExitEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    if pending_drop::is_awaited(cx) {
+                        pending_drop::pointer_left(window.window_handle(), cx);
+                    } else {
+                        // Not while waiting: this makes a move, which would
+                        // look like the pointer coming back.
+                        pointer_exit::hide_tooltips(event, window, cx);
+                    }
+                });
+                window.on_mouse_event(|_: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && pending_drop::is_awaited(cx) {
+                        pending_drop::discard(cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    fn on_pointer_arrived(
+        &mut self,
+        position: Point<Pixels>,
+        visible: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = window.window_handle();
+        let Some(drop) = pending_drop::pointer_arrived(here, cx) else {
+            return;
+        };
+        let is_confirmed = drop.is_confirmed_at(drop_target::on_screen(position, window));
+        if drop.source().window() == here || !visible.contains(&position) || !is_confirmed {
+            drop.over_no_window(cx);
+            return;
+        }
+        let position = drop
+            .proposed_in(here)
+            .map_or(position, |target| target.position);
+        self.accept_tab(drop.source(), position, window, cx);
+    }
+
+    pub fn accept_tab(
+        &mut self,
+        source: &MoveSource,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            debug!("A dialog is open; the released tab stays in its window");
+        } else {
+            self.join(source, position, window, cx);
+        }
+    }
+
+    fn cancel_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_own = self.drag_out.is_dragging();
+        // Before stopping it, as the dock forgets a highlight only during a drag.
+        self.end_drag(cx);
+        let cancelled = is_own && cx.stop_active_drag(window);
+        if cancelled {
+            debug!("Cancelled dragging a tab");
+        }
+        cancelled
+    }
+
+    fn cancel_drags_with_escape(window: &Window, cx: &mut Context<Self>) -> Subscription {
+        let handle = window.window_handle();
+        let view = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key != "escape" || window.window_handle() != handle {
+                return;
+            }
+            let cancelled = view.update(cx, |this, cx| this.cancel_drag(window, cx));
+            if matches!(cancelled, Ok(true)) {
+                cx.stop_propagation();
+            }
+        })
+    }
+
+    fn on_tab_drags(root: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        let root = root
+            .on_drag_move(cx.listener(Self::on_tab_dragged))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_released_outside))
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
+                this.end_drag(cx);
+            }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.end_drag(cx);
+            }))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.end_drag(cx);
+            }));
+        // On macOS, a release with Control held counts as the right button's.
+        [MouseButton::Right, MouseButton::Middle]
+            .into_iter()
+            .fold(root, |root, button| {
+                root.on_mouse_up_out(
+                    button,
+                    cx.listener(|this, _, _, cx| {
+                        this.end_drag(cx);
+                    }),
+                )
+            })
+    }
+}
+
 impl Focusable for WatchTower {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -1280,7 +1857,19 @@ impl Render for WatchTower {
             };
             this.show_all_files(source.as_ref(), window, cx);
         }));
+        let root = root.when(self.can_move_tab(), |root| {
+            root.on_action(cx.listener(|this, _: &MoveTabToNewWindow, window, cx| {
+                this.move_active_tab_to_new_window(window, cx);
+            }))
+        });
+        let root = root.when(!self.open_sessions.is_empty(), |root| {
+            root.on_action(cx.listener(|this, _: &OpenInTextEditor, window, cx| {
+                this.open_active_in_text_editor(window, cx);
+            }))
+        });
+        let root = Self::on_tab_drags(root, cx);
         Self::on_tab_actions(Self::on_log_actions(root, cx), cx)
+            .child(Self::watch_pointer(cx))
             .children(self.menu_bar.clone())
             .child(
                 div()
@@ -1351,11 +1940,12 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
 #[cfg(test)]
 mod tests {
     use super::{TabGroup, TabTarget, WatchTower, choose_active_panel, displayed_panels, file_key, target_tab};
-    use crate::commands::actions::{CloseActiveTab, SearchAllFiles};
+    use crate::commands::actions::{CloseActiveTab, OpenInTextEditor, SearchAllFiles};
     use crate::controls::display_file_name;
     use crate::search::all_files::AllFilesSearch;
     use crate::search::pane::SearchPane;
     use crate::session::file_session_panel::FileSessionPanel;
+    use crate::session::text_editor::stand_in;
     use crate::session_state::{SavedWindow, SessionStore};
     use crate::style::SEARCH_PANE_HEIGHT;
     use gpui_kit::component::Root;
@@ -1676,14 +2266,39 @@ mod tests {
     #[gpui_kit::test]
     fn dragging_a_tab_moves_it(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{point, px};
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
         assert_eq!(tab_order(cx), ["a.log", "b.log", "c.log"]);
-        cx.update(|window, cx| window.drag_to(("session-tab", 2_usize), ("session-tab", 0_usize), cx));
-        cx.run_until_parked();
-        assert_eq!(tab_order(cx), ["c.log", "a.log", "b.log"]);
+        let mut drag = |from: usize, to: usize, right_half: bool| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                let from = window.find(("session-tab", from)).bounds().center();
+                let to = window.find(("session-tab", to)).bounds();
+                let quarter = to.size.width / 4.0;
+                let offset = if right_half { quarter } else { -quarter };
+                window.drag(from, to.center() + point(offset, px(0.0)), cx);
+            });
+            cx.run_until_parked();
+            tab_order(cx)
+        };
+        assert_eq!(drag(2, 0, true), ["a.log", "c.log", "b.log"]);
+        assert_eq!(drag(1, 0, false), ["c.log", "a.log", "b.log"]);
+        assert_eq!(
+            drag(0, 1, false),
+            ["c.log", "a.log", "b.log"],
+            "next to where it is"
+        );
+        assert_eq!(
+            drag(2, 1, true),
+            ["c.log", "a.log", "b.log"],
+            "next to where it is"
+        );
+        assert_eq!(drag(0, 2, false), ["a.log", "c.log", "b.log"]);
+        assert_eq!(drag(0, 2, true), ["c.log", "b.log", "a.log"]);
+        assert_eq!(drag(2, 0, false), ["a.log", "c.log", "b.log"]);
         assert_eq!(open_names(&app, cx).len(), 3, "no tab opened or closed");
-        assert_eq!(selected_tab(cx), Some(0), "the dragged tab stays shown");
+        assert_eq!(selected_tab(cx), Some(0), "the dragged tab is shown");
     }
 
     #[test]
@@ -2150,5 +2765,170 @@ mod tests {
             app.read_with(cx, |app, _| app.all_files.is_none()),
             "nothing to search"
         );
+    }
+
+    fn menu_items(cx: &mut gpui_kit::VisualTestContext) -> Vec<(String, bool)> {
+        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(gpui_kit::Role::MenuItem)
+                .iter()
+                .map(|item| {
+                    (
+                        item.label().unwrap_or_default().to_owned(),
+                        item.disabled() != Some(true),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    fn open_tab_menu(cx: &mut gpui_kit::VisualTestContext, ix: usize) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|window, cx| window.right_click(("session-tab", ix), cx));
+        cx.run_until_parked();
+    }
+
+    fn choose_item(cx: &mut gpui_kit::VisualTestContext, name: &str) {
+        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+        let item = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(gpui_kit::Role::MenuItem)
+                .into_iter()
+                .find(|item| item.label().is_some_and(|label| label.starts_with(name)))
+                .expect("the menu has the item")
+        });
+        cx.simulate_click(item.bounds().center(), gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn opened_in_editor(cx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
+        cx.update(|_, cx| {
+            stand_in::opened(cx)
+                .iter()
+                .map(|(path, _)| display_file_name(path))
+                .collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_tabs_menu_acts_on_the_tab_it_was_opened_on(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        cx.update(|_, cx| {
+            stand_in::install(None, cx);
+            crate::commands::shortcuts::apply(cx);
+        });
+        open_tab_menu(cx, 0);
+        assert_eq!(
+            menu_items(cx),
+            ["Move Tab to New Window", "Open in Text Editor", "Close Tab"].map(|name| (name.to_owned(), true))
+        );
+        let keys = if cfg!(target_os = "macos") {
+            ["kbd:cmd-shift-n", "kbd:cmd-shift-e", "kbd:cmd-w"]
+        } else {
+            ["kbd:ctrl-shift-n", "kbd:ctrl-e", "kbd:ctrl-w"]
+        };
+        for key in keys {
+            assert!(cx.debug_bounds(key).is_some(), "the menu shows {key}");
+        }
+        assert_eq!(selected_tab(cx), Some(2), "a right click selects nothing");
+        cx.update(crate::test_support::assert_controls_are_named);
+        choose_item(cx, "Open in Text Editor");
+        assert_eq!(opened_in_editor(cx), ["a.log"]);
+        assert_eq!(selected_tab(cx), Some(2));
+
+        open_tab_menu(cx, 1);
+        choose_item(cx, "Close Tab");
+        assert_eq!(open_names(&app, cx), ["a.log", "c.log"]);
+        assert_eq!(selected_tab(cx), Some(1), "the shown tab stays shown");
+
+        open_tab_menu(cx, 1);
+        choose_item(cx, "Close Tab");
+        open_tab_menu(cx, 0);
+        assert_eq!(
+            menu_items(cx)[0],
+            ("Move Tab to New Window".to_owned(), false),
+            "the only tab stays"
+        );
+        choose_item(cx, "Close Tab");
+        assert!(open_names(&app, cx).is_empty(), "the last tab closes too");
+    }
+
+    #[gpui_kit::test]
+    fn a_tabs_menu_follows_its_tab_when_the_tabs_change(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        cx.update(|_, cx| stand_in::install(None, cx));
+        let close = |ix: usize, cx: &mut gpui_kit::VisualTestContext| {
+            app.update_in(cx, |app, window, cx| {
+                let panel = app.tab_groups(cx)[0].panels[ix];
+                app.close_tab(panel, window, cx);
+            });
+            cx.run_until_parked();
+        };
+        open_tab_menu(cx, 1);
+        close(0, cx);
+        assert_eq!(tab_order(cx), ["b.log", "c.log"]);
+        choose_item(cx, "Open in Text Editor");
+        assert_eq!(opened_in_editor(cx), ["b.log"], "its place changed");
+
+        open_tab_menu(cx, 0);
+        close(0, cx);
+        choose_item(cx, "Close Tab");
+        assert_eq!(open_names(&app, cx), ["c.log"], "its tab was already gone");
+    }
+
+    #[gpui_kit::test]
+    fn the_text_editor_command_opens_the_active_tabs_file(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log"]);
+        cx.update(|_, cx| {
+            stand_in::install(None, cx);
+            crate::commands::shortcuts::apply(cx);
+            crate::state::AppState::update(cx, crate::state::Changed::empty(), |config| {
+                config.editor.program = "Zed".to_owned();
+            });
+        });
+        let key = if cfg!(target_os = "macos") {
+            "cmd-shift-e"
+        } else {
+            "ctrl-e"
+        };
+        click(cx, ("session-tab", 0_usize));
+        press(cx, key);
+        assert_eq!(
+            cx.update(|_, cx| stand_in::opened(cx)),
+            [(tmp.path().join("a.log"), "Zed".to_owned())]
+        );
+        assert_eq!(notifications(cx), 0);
+
+        let available = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| window.is_action_available(&OpenInTextEditor, cx))
+        };
+        assert!(available(cx));
+        cx.dispatch_action(CloseActiveTab);
+        cx.dispatch_action(CloseActiveTab);
+        settle(cx);
+        assert_eq!(app.read_with(cx, |app, _| app.tab_count()), 0);
+        assert!(!available(cx), "there is no file to open");
+    }
+
+    fn notifications(cx: &mut gpui_kit::VisualTestContext) -> usize {
+        use gpui_kit::component::WindowExt as _;
+        cx.update(|window, cx| window.notifications(cx).len())
+    }
+
+    #[gpui_kit::test]
+    fn a_text_editor_that_does_not_start_is_reported(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_app, cx) = open_tabs(cx, tmp.path(), &["a.log"]);
+        let error = watch_tower_platform::editor::OpenError::Missing;
+        cx.update(|_, cx| stand_in::install(Some(error), cx));
+        cx.dispatch_action(OpenInTextEditor);
+        cx.run_until_parked();
+        assert_eq!(notifications(cx), 1);
     }
 }

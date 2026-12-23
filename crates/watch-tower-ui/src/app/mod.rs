@@ -18,11 +18,14 @@
 
 pub mod about_dialog;
 pub mod application;
+pub mod drag_out;
+pub mod drop_target;
 pub mod empty_state;
 pub mod license_dialog;
 mod licenses;
 pub mod main_windows;
 pub mod menu_bar;
+pub mod pending_drop;
 pub mod requests;
 pub mod single_window;
 pub mod status_bar;

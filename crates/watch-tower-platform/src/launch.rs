@@ -59,18 +59,24 @@ pub fn connect() -> bool {
 pub fn spawn_detached(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let mut command = Command::new(&exe);
-    if let Some(root) = exe.ancestors().last() {
-        command.current_dir(root);
-    }
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    separate(&mut command);
+    command.args(args);
+    detach(&mut command);
     let child = command.spawn()?;
     tracing::debug!(pid = child.id(), "Started a detached process");
     Ok(())
+}
+
+pub(crate) fn detach(command: &mut Command) {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(root) = exe.ancestors().last()
+    {
+        command.current_dir(root);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    separate(command);
 }
 
 /// Puts the child in a process group of its own, which the terminal's Ctrl+C

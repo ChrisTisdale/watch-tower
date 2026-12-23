@@ -199,6 +199,7 @@ mod tests {
             (format!("{m}-0"), "ResetZoom", None),
             (format!("{m}-n"), "NewWindow", None),
             (format!("{m}-shift-w"), "CloseWindow", None),
+            (format!("{m}-shift-n"), "MoveTabToNewWindow", None),
         ];
         if os != ShortcutOs::Windows {
             list.push((format!("{m}-q"), "Quit", None));
@@ -206,6 +207,7 @@ mod tests {
         if os == ShortcutOs::Mac {
             list.extend([
                 ("cmd-m".to_owned(), "MinimizeWindow", None),
+                ("cmd-shift-e".to_owned(), "OpenInTextEditor", None),
                 ("cmd-alt-r".to_owned(), "ToggleRegex", None),
                 ("cmd-alt-c".to_owned(), "ToggleCaseSensitive", None),
                 ("cmd-alt-a".to_owned(), "SearchAllFiles", None),
@@ -213,6 +215,7 @@ mod tests {
         } else {
             list.extend([
                 ("f11".to_owned(), "ToggleFullScreen", None),
+                ("ctrl-e".to_owned(), "OpenInTextEditor", None),
                 ("alt-r".to_owned(), "ToggleRegex", None),
                 ("alt-c".to_owned(), "ToggleCaseSensitive", None),
                 ("alt-a".to_owned(), "SearchAllFiles", None),
