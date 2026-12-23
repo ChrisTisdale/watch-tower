@@ -1,0 +1,126 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug app",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": [
+          "build",
+          "--package=watch-tower",
+          "--bin=watch-tower"
+        ]
+      },
+      "args": [
+        "--role",
+        "desktop"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "WATCH_TOWER_CONFIG_DIR": "${workspaceFolder}/target/dev-profile/config",
+        "WATCH_TOWER_STATE_DIR": "${workspaceFolder}/target/dev-profile/state",
+        "WATCH_TOWER_LOG": "debug",
+        "RUST_BACKTRACE": "1"
+      },
+      "sourceLanguages": [
+        "rust"
+      ]
+    },
+    {
+      "name": "Debug app with current file",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": [
+          "build",
+          "--package=watch-tower",
+          "--bin=watch-tower"
+        ]
+      },
+      "args": [
+        "--role",
+        "desktop",
+        "${file}"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "WATCH_TOWER_CONFIG_DIR": "${workspaceFolder}/target/dev-profile/config",
+        "WATCH_TOWER_STATE_DIR": "${workspaceFolder}/target/dev-profile/state",
+        "WATCH_TOWER_LOG": "debug",
+        "RUST_BACKTRACE": "1"
+      },
+      "sourceLanguages": [
+        "rust"
+      ]
+    },
+    {
+      "name": "Debug tests in package",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": [
+          "test",
+          "--no-run",
+          "--package=${input:package}"
+        ]
+      },
+      "args": [
+        "--nocapture"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_BACKTRACE": "1"
+      },
+      "sourceLanguages": [
+        "rust"
+      ]
+    },
+    {
+      "name": "Debug tests matching selection",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": [
+          "test",
+          "--no-run",
+          "--package=${input:package}"
+        ]
+      },
+      "args": [
+        "--nocapture",
+        "${selectedText}"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_BACKTRACE": "1"
+      },
+      "sourceLanguages": [
+        "rust"
+      ]
+    }
+  ],
+  "inputs": [
+    {
+      "id": "package",
+      "type": "pickString",
+      "description": "Package to test",
+      "options": [
+        "watch-tower-build",
+        "watch-tower-cli",
+        "watch-tower-config",
+        "watch-tower-directories",
+        "watch-tower-ipc",
+        "watch-tower-localization",
+        "watch-tower-paths",
+        "watch-tower-platform",
+        "watch-tower-search",
+        "watch-tower-tail",
+        "watch-tower-text",
+        "watch-tower-ui",
+        "xtask"
+      ],
+      "default": "watch-tower-ui"
+    }
+  ]
+}

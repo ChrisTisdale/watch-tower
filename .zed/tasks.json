@@ -1,0 +1,52 @@
+[
+  {
+    "label": "Run app",
+    "command": "cargo",
+    "args": ["run", "--package", "watch-tower", "--", "--role", "desktop"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "WATCH_TOWER_CONFIG_DIR": "$ZED_WORKTREE_ROOT/target/dev-profile/config",
+      "WATCH_TOWER_STATE_DIR": "$ZED_WORKTREE_ROOT/target/dev-profile/state"
+    },
+    "save": "all"
+  },
+  {
+    "label": "Run app with current file",
+    "command": "cargo",
+    "args": ["run", "--package", "watch-tower", "--", "--role", "desktop", "$ZED_FILE"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "WATCH_TOWER_CONFIG_DIR": "$ZED_WORKTREE_ROOT/target/dev-profile/config",
+      "WATCH_TOWER_STATE_DIR": "$ZED_WORKTREE_ROOT/target/dev-profile/state"
+    },
+    "save": "all"
+  },
+  {
+    "label": "Test workspace",
+    "command": "cargo",
+    "args": ["test", "--workspace"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all"
+  },
+  {
+    "label": "Test current package",
+    "command": "cargo",
+    "args": ["test", "--package", "$ZED_CUSTOM_RUST_PACKAGE"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all"
+  },
+  {
+    "label": "Test matching selection",
+    "command": "cargo",
+    "args": ["test", "--package", "$ZED_CUSTOM_RUST_PACKAGE", "--", "--nocapture", "$ZED_SELECTED_TEXT"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all"
+  },
+  {
+    "label": "Clippy workspace",
+    "command": "cargo",
+    "args": ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all"
+  }
+]
