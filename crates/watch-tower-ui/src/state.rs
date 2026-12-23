@@ -29,8 +29,9 @@ use std::time::Duration;
 use tracing::{debug, error, trace};
 use watch_tower_config::error_field;
 use watch_tower_config::{
-    AppConfig, AppDirectories, Config, ConfigLoadProblem, LogViewConfig, LoggingConfig, LoggingError, SearchConfig,
+    AppConfig, Config, ConfigLoadProblem, LogViewConfig, LoggingConfig, LoggingError, SearchConfig,
 };
+use watch_tower_directories::AppDirectories;
 
 bitflags! {
     /// What a settings change touches beyond saving and redrawing, so
@@ -106,7 +107,7 @@ impl AppState {
         let dirs = state
             .save_dirs
             .as_ref()
-            .or_else(|| watch_tower_config::app_dirs().ok())?;
+            .or_else(|| watch_tower_directories::app_dirs().ok())?;
         Some(state.config.config().logging.log_directory(dirs))
     }
 

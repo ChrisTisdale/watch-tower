@@ -20,6 +20,7 @@ snafu = { workspace = true }
 tracing = { workspace = true }
 watch-tower-cli = { workspace = true }
 watch-tower-config = { workspace = true }
+watch-tower-directories = { workspace = true }
 watch-tower-ipc = { workspace = true }
 watch-tower-platform = { workspace = true }
 watch-tower-ui = { workspace = true }

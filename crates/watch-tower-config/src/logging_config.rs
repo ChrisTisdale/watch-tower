@@ -20,7 +20,7 @@ use crate::config_enum::config_enum;
 use crate::logging_error::{
     CreateAppenderSnafu, CreateLogDirectorySnafu, ResolveLogDirectorySnafu, SetGlobalDefaultSnafu, SetLoggerSnafu,
 };
-use crate::{AppDirectories, InvalidValue, LoggingError, StringOrI64Visitor};
+use crate::{InvalidValue, LoggingError, StringOrI64Visitor};
 use bitflags::bitflags;
 use jiff::ZonedDateTime;
 use jiff::fmt::strtime;
@@ -43,6 +43,7 @@ use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{Layer, Registry, reload};
+use watch_tower_directories::AppDirectories;
 
 const SPANS: &str = "none or new or enter or exit or close or all";
 

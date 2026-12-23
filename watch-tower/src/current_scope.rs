@@ -19,7 +19,7 @@
 use watch_tower_ipc::scope::{self, Scope};
 
 pub fn current_scope() -> Result<Scope, String> {
-    watch_tower_config::app_dirs()
+    watch_tower_directories::app_dirs()
         .map(|dirs| scope::current(&dirs.config_dir))
         .map_err(|err| err.to_string())
 }

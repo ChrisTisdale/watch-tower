@@ -208,7 +208,7 @@ Watch Tower uses the first of these that applies. If the folder has no `config.t
 - `$XDG_CONFIG_HOME/watch-tower/config.toml`, if `XDG_CONFIG_HOME` is set
 - `~/Library/Application Support/watch-tower/config.toml`
 
-Logs go to `$XDG_STATE_HOME/watch-tower/logs`, or `~/Library/Application Support/watch-tower/logs` if `XDG_STATE_HOME` isn't set.
+If `WATCH_TOWER_STATE_DIR` is set, logs go to `$WATCH_TOWER_STATE_DIR/logs`. Otherwise, they go to `$XDG_STATE_HOME/watch-tower/logs`, or `~/Library/Application Support/watch-tower/logs` if `XDG_STATE_HOME` isn't set.
 
 ### Linux
 
@@ -216,16 +216,17 @@ Logs go to `$XDG_STATE_HOME/watch-tower/logs`, or `~/Library/Application Support
 - `$XDG_CONFIG_HOME/watch-tower/config.toml`, if `XDG_CONFIG_HOME` is set
 - `~/.config/watch-tower/config.toml`
 
-Logs go to `$XDG_STATE_HOME/watch-tower/logs`, or `~/.local/state/watch-tower/logs` if `XDG_STATE_HOME` isn't set.
+If `WATCH_TOWER_STATE_DIR` is set, logs go to `$WATCH_TOWER_STATE_DIR/logs`. Otherwise, they go to `$XDG_STATE_HOME/watch-tower/logs`, or `~/.local/state/watch-tower/logs` if `XDG_STATE_HOME` isn't set.
 
 ### Windows
 
 - `%WATCH_TOWER_CONFIG_DIR%\config.toml`, if `WATCH_TOWER_CONFIG_DIR` is set
 - `%APPDATA%\watch-tower\config.toml`
 
-Logs go to `%LOCALAPPDATA%\watch-tower\logs`.
+If `WATCH_TOWER_STATE_DIR` is set, logs go to `%WATCH_TOWER_STATE_DIR%\logs`. Otherwise, they go to `%LOCALAPPDATA%\watch-tower\logs`.
 
 ## Environment variables
 
 - `WATCH_TOWER_CONFIG_DIR`: The folder to read `config.toml` from
+- `WATCH_TOWER_STATE_DIR`: The folder to keep the session state in, with logs in its `logs` folder
 - `WATCH_TOWER_LOG`: Overrides the log level for one run, such as `debug`

@@ -22,7 +22,8 @@ use crate::state::AppState;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{App, Role, Window};
 use std::path::Path;
-use watch_tower_config::{AppConfig, AppDirectories};
+use watch_tower_config::AppConfig;
+use watch_tower_directories::AppDirectories;
 
 /// The default settings, saved under `dir` instead of the user's own
 /// configuration.

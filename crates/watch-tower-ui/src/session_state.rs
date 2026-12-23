@@ -240,7 +240,7 @@ impl Global for GlobalSessionStore {}
 
 impl SessionStore {
     pub fn init(cx: &mut App) {
-        let dir = watch_tower_config::app_dirs()
+        let dir = watch_tower_directories::app_dirs()
             .inspect_err(|err| {
                 debug!(
                     error = error_field(err),
