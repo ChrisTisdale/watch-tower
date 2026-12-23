@@ -27,7 +27,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
-use gpui_kit::{Action, App, FontWeight, IntoElement, ParentElement as _, Styled as _, Window, div, prelude::*, px};
+use gpui_kit::prelude::*;
+use gpui_kit::{Action, App, FontWeight, Window, div, px};
 use watch_tower_localization::translate;
 
 const ICON_COLUMN_WIDTH: f32 = 20.0;
@@ -287,7 +288,7 @@ mod tests {
     use super::*;
     use crate::commands::actions::{About, OpenFile, OpenSettings};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Context, Entity, Render, TestAppContext, VisualTestContext};
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
     use std::path::{Path, PathBuf};
 
     #[derive(Debug, Default, PartialEq, Eq)]

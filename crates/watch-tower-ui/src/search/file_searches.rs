@@ -27,7 +27,8 @@ use crate::search::file_search::{FileChangeAction, RunningSearch, SearchCursor, 
 use crate::search::results::{ResultFile, SearchResultsView};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::SearchMatcher;
-use gpui_kit::{Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task};
+use gpui_kit::prelude::*;
+use gpui_kit::{Entity, EntityId, EventEmitter, SharedString, Subscription, Task};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;

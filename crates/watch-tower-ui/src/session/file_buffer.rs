@@ -16,7 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use gpui_kit::{Context, Task};
+use gpui_kit::Task;
+use gpui_kit::prelude::*;
 use notify::RecommendedWatcher;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -255,7 +256,7 @@ impl FileBufferModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::TestAppContext;
     use std::io::Write as _;
 
     fn append(path: &Path, text: &str) {

@@ -18,9 +18,10 @@
 
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::style::TOOLBAR_CONTROL_HEIGHT;
+use gpui_kit::App;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
-use gpui_kit::{App, Styled as _, prelude::*};
+use gpui_kit::prelude::*;
 use watch_tower_text::escape_controls;
 
 const FOCUS_OUTLINE_OPACITY: f32 = 0.45;

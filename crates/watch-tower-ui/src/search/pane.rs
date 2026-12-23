@@ -31,10 +31,8 @@ use crate::theme::desktop::bar_background;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
-use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window, div,
-};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Entity, EventEmitter, Focusable as _, SharedString, WeakEntity, Window, div};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;

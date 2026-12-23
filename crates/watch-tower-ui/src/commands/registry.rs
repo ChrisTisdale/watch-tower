@@ -250,10 +250,10 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         menu: &[
             MenuSlot::new(MenuName::App, 20, "menu-settings")
                 .after_separator()
-                .on(MAC),
+                .with_platforms(MAC),
             MenuSlot::new(MenuName::File, 40, "menu-settings")
                 .after_separator()
-                .on(NOT_MAC),
+                .with_platforms(NOT_MAC),
         ],
         empty_state: Some(EmptySlot {
             label_key: "empty-settings",
@@ -270,8 +270,8 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     },
     ShortcutDef {
         menu: &[
-            MenuSlot::new(MenuName::App, 10, "about-title").on(MAC),
-            MenuSlot::new(MenuName::Help, 10, "about-title").on(NOT_MAC),
+            MenuSlot::new(MenuName::App, 10, "about-title").with_platforms(MAC),
+            MenuSlot::new(MenuName::Help, 10, "about-title").with_platforms(NOT_MAC),
         ],
         empty_state: Some(EmptySlot {
             label_key: "empty-about",
@@ -283,13 +283,13 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         menu: &[
             MenuSlot::new(MenuName::App, 70, "menu-quit-app")
                 .after_separator()
-                .on(MAC),
+                .with_platforms(MAC),
             MenuSlot::new(MenuName::File, 50, "menu-exit")
                 .after_separator()
-                .on(&[ShortcutOs::Windows]),
+                .with_platforms(&[ShortcutOs::Windows]),
             MenuSlot::new(MenuName::File, 50, "menu-quit")
                 .after_separator()
-                .on(&[ShortcutOs::Linux]),
+                .with_platforms(&[ShortcutOs::Linux]),
         ],
         // Windows has no Quit key: the system closes the window with Alt+F4.
         ..shortcut!(
@@ -337,14 +337,14 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         // macOS calls this Zoom. Elsewhere the command is named after the
         // title bar's button.
         menu: &[
-            MenuSlot::new(MenuName::Window, 20, "menu-zoom-window").on(MAC),
-            MenuSlot::new(MenuName::Window, 20, "menu-maximize-window").on(NOT_MAC),
+            MenuSlot::new(MenuName::Window, 20, "menu-zoom-window").with_platforms(MAC),
+            MenuSlot::new(MenuName::Window, 20, "menu-maximize-window").with_platforms(NOT_MAC),
         ],
         ..shortcut!("window.zoom", ZoomWindow, Global, App, All(&[]))
     },
     ShortcutDef {
         // macOS adds its own command for this, to the View menu.
-        menu: &[MenuSlot::new(MenuName::Window, 30, "menu-full-screen").on(NOT_MAC)],
+        menu: &[MenuSlot::new(MenuName::Window, 30, "menu-full-screen").with_platforms(NOT_MAC)],
         ..shortcut!(
             "window.full_screen",
             ToggleFullScreen,
@@ -358,7 +358,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         menu: &[MenuSlot::new(MenuName::Window, 40, "menu-bring-all-to-front")
             .after_separator()
-            .on(MAC)],
+            .with_platforms(MAC)],
         ..shortcut!(
             "window.bring_all_to_front",
             BringAllToFront,
@@ -372,7 +372,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // Copy and Select All act on rows only, so text fields, such as the
     // search field and the Settings window's, keep their own Copy and Select All.
     ShortcutDef {
-        menu: &[MenuSlot::new(MenuName::Edit, 10, "menu-copy").os_action(OsAction::Copy)],
+        menu: &[MenuSlot::new(MenuName::Edit, 10, "menu-copy").with_os_action(OsAction::Copy)],
         ..shortcut!(
             "edit.copy",
             CopySelection,
@@ -383,7 +383,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         )
     },
     ShortcutDef {
-        menu: &[MenuSlot::new(MenuName::Edit, 20, "menu-select-all").os_action(OsAction::SelectAll)],
+        menu: &[MenuSlot::new(MenuName::Edit, 20, "menu-select-all").with_os_action(OsAction::SelectAll)],
         ..shortcut!(
             "edit.select_all",
             SelectAllRows,
