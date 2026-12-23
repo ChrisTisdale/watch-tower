@@ -25,7 +25,7 @@ static STARTUP_LOGGING: OnceLock<LoggingConfig> = OnceLock::new();
 
 pub fn start_logging() {
     let logging = AppConfig::load_logging_config();
-    let directories = watch_tower_config::app_dirs();
+    let directories = watch_tower_directories::app_dirs();
     match logging.setup_logger(directories.as_ref().ok().copied()) {
         Ok(()) => {}
         Err(

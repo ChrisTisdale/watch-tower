@@ -1,0 +1,64 @@
+// "--role desktop" keeps the window in the launched process; a plain launch or
+// "--wait" hands off to a separate server process, where breakpoints never hit.
+// The dev profile directories keep it apart from an installed Watch Tower.
+[
+  {
+    "label": "Debug app",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "build": {
+      "command": "cargo",
+      "args": ["build", "--package", "watch-tower"]
+    },
+    "program": "$ZED_WORKTREE_ROOT/target/debug/watch-tower",
+    "args": ["--role", "desktop"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "WATCH_TOWER_CONFIG_DIR": "$ZED_WORKTREE_ROOT/target/dev-profile/config",
+      "WATCH_TOWER_STATE_DIR": "$ZED_WORKTREE_ROOT/target/dev-profile/state",
+      "WATCH_TOWER_LOG": "debug",
+      "RUST_BACKTRACE": "1"
+    },
+    "sourceLanguages": ["rust"]
+  },
+  {
+    "label": "Debug app with current file",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "build": {
+      "command": "cargo",
+      "args": ["build", "--package", "watch-tower"]
+    },
+    "program": "$ZED_WORKTREE_ROOT/target/debug/watch-tower",
+    "args": ["--role", "desktop", "$ZED_FILE"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "WATCH_TOWER_CONFIG_DIR": "$ZED_WORKTREE_ROOT/target/dev-profile/config",
+      "WATCH_TOWER_STATE_DIR": "$ZED_WORKTREE_ROOT/target/dev-profile/state",
+      "WATCH_TOWER_LOG": "debug",
+      "RUST_BACKTRACE": "1"
+    },
+    "sourceLanguages": ["rust"]
+  },
+  // The test entries leave out "request" and "program" so that Zed finds the
+  // test binary from cargo's output. The "--" is needed: without it, Zed takes
+  // the package name for a test filter.
+  {
+    "label": "Debug tests in current package",
+    "adapter": "CodeLLDB",
+    "build": {
+      "command": "cargo",
+      "args": ["test", "--package", "$ZED_CUSTOM_RUST_PACKAGE", "--no-run", "--"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    }
+  },
+  {
+    "label": "Debug tests matching selection",
+    "adapter": "CodeLLDB",
+    "build": {
+      "command": "cargo",
+      "args": ["test", "--package", "$ZED_CUSTOM_RUST_PACKAGE", "--no-run", "--", "$ZED_SELECTED_TEXT"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    }
+  }
+]

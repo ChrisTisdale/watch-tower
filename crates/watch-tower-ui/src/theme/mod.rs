@@ -28,8 +28,8 @@ use mono_font::MONO_FONT_FAMILY;
 use std::path::PathBuf;
 use std::rc::Rc;
 use tracing::{debug, error, info, trace, warn};
-use watch_tower_config::app_dirs;
 use watch_tower_config::error_field;
+use watch_tower_directories::app_dirs;
 use watch_tower_localization::translate;
 
 fn source_custom_themes_dir() -> Option<PathBuf> {

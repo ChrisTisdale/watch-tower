@@ -16,10 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The configuration file: loading, defaults, validation and saving; the
-//! application's directories; and diagnostic logging.
+//! The configuration file: loading, defaults, validation and saving;
+//! and diagnostic logging.
 
-mod app_directories;
 mod appearance_config;
 mod config_enum;
 mod config_file_version;
@@ -38,7 +37,6 @@ mod visitor;
 mod windows_config;
 
 use crate::error::{ParseSnafu, ReadSnafu, ResolveSnafu, SerializeSnafu, WriteSnafu};
-pub use app_directories::{AppDirectories, app_dirs};
 pub use appearance_config::{AppearanceConfig, ThemeConfig, ThemeSource};
 pub use error::{ConfigError, InvalidValue};
 
@@ -70,6 +68,7 @@ pub use toggle::Toggle;
 use toml::de::DeTable;
 use tracing::{debug, info, trace, warn};
 pub use visitor::StringOrI64Visitor;
+use watch_tower_directories::{AppDirectories, app_dirs};
 pub use watch_tower_paths::ResolveError;
 pub use windows_config::{ConfirmClose, OpenFilesIn, WindowsConfig};
 
@@ -235,7 +234,7 @@ impl AppConfig {
     /// # Errors
     /// Returns [`ConfigError`] if the directory cannot be created, serialized, or written.
     pub fn save_config(&self) -> Result<(), ConfigError> {
-        self.save_config_in(app_dirs()?)
+        self.save_config_in(app_dirs().map_err(|_| ConfigError::HomeDirectory)?)
     }
 
     /// Saves the configuration in `app_directories`; see [`Self::save_config`].

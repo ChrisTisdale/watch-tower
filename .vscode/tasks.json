@@ -1,0 +1,157 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Run app",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "run",
+        "--package",
+        "watch-tower",
+        "--",
+        "--role",
+        "desktop"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "WATCH_TOWER_CONFIG_DIR": "${workspaceFolder}/target/dev-profile/config",
+          "WATCH_TOWER_STATE_DIR": "${workspaceFolder}/target/dev-profile/state"
+        }
+      },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "Run app with current file",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "run",
+        "--package",
+        "watch-tower",
+        "--",
+        "--role",
+        "desktop",
+        "${file}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "WATCH_TOWER_CONFIG_DIR": "${workspaceFolder}/target/dev-profile/config",
+          "WATCH_TOWER_STATE_DIR": "${workspaceFolder}/target/dev-profile/state"
+        }
+      },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "Build app",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "build",
+        "--package",
+        "watch-tower"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": "$rustc",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "Test workspace",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "test",
+        "--workspace"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": "$rustc",
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "Test package",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "test",
+        "--package",
+        "${input:package}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": "$rustc",
+      "group": "test"
+    },
+    {
+      "label": "Test matching selection",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "test",
+        "--package",
+        "${input:package}",
+        "--",
+        "--nocapture",
+        "${selectedText}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": "$rustc",
+      "group": "test"
+    },
+    {
+      "label": "Clippy workspace",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--all-features",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": "$rustc"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "package",
+      "type": "pickString",
+      "description": "Package to test",
+      "options": [
+        "watch-tower-build",
+        "watch-tower-cli",
+        "watch-tower-config",
+        "watch-tower-directories",
+        "watch-tower-ipc",
+        "watch-tower-localization",
+        "watch-tower-paths",
+        "watch-tower-platform",
+        "watch-tower-search",
+        "watch-tower-tail",
+        "watch-tower-text",
+        "watch-tower-ui",
+        "xtask"
+      ],
+      "default": "watch-tower-ui"
+    }
+  ]
+}

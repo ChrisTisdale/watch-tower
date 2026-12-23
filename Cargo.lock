@@ -8735,6 +8735,7 @@ dependencies = [
  "watch-tower-build",
  "watch-tower-cli",
  "watch-tower-config",
+ "watch-tower-directories",
  "watch-tower-ipc",
  "watch-tower-platform",
  "watch-tower-ui",
@@ -8775,9 +8776,18 @@ dependencies = [
  "tracing-appender",
  "tracing-log",
  "tracing-subscriber",
+ "watch-tower-directories",
  "watch-tower-localization",
  "watch-tower-paths",
  "watch-tower-text",
+]
+
+[[package]]
+name = "watch-tower-directories"
+version = "0.1.0"
+dependencies = [
+ "snafu",
+ "watch-tower-paths",
 ]
 
 [[package]]
@@ -8886,6 +8896,7 @@ dependencies = [
  "tracing",
  "watch-tower-build",
  "watch-tower-config",
+ "watch-tower-directories",
  "watch-tower-ipc",
  "watch-tower-localization",
  "watch-tower-paths",
