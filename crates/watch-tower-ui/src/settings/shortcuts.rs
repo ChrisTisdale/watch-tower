@@ -22,14 +22,14 @@ use crate::commands::accelerator::ShortcutOs;
 use crate::commands::conflicts::{BlockReason, Warning};
 use crate::commands::recorder::{CaptureMode, Feedback, ShortcutRecorder};
 use crate::commands::registry::{EffectiveShortcut, Group, SHORTCUTS, ShortcutDef, Source, effective_shortcuts};
+use crate::notice::{Notice, NoticeTimeout};
 use crate::press_focus::FocusButton;
 use crate::state::{AppState, Changed};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Hsla, IntoElement, SharedString, Window, div};
 use tracing::debug;
@@ -178,30 +178,23 @@ impl ShortcutsEditor {
         AppState::update(cx, Changed::SHORTCUTS, |config| {
             config.shortcuts.reset_all();
         });
-        window.push_notification(
-            Notification::new()
-                .message(translate!("shortcuts-reset-all-done"))
-                .placement(gpui_kit::Anchor::BottomRight)
-                .action(move |_, _, cx| {
+        Notice::plain(translate!("shortcuts-reset-all-done"))
+            .with_timeout(NoticeTimeout::Never)
+            .with_closing_action(
+                "undo-reset-shortcuts",
+                translate!("settings-rule-undo"),
+                move |_, cx| {
                     let previous = previous.clone();
-                    Button::new("undo-reset-shortcuts")
-                        .small()
-                        .outline()
-                        .label(translate!("settings-rule-undo"))
-                        .on_click(cx.listener(move |notification, _, window, cx| {
-                            let previous = previous.clone();
-                            debug!("Restoring keyboard shortcuts");
-                            AppState::update(cx, Changed::SHORTCUTS, |config| {
-                                // Undo restores the keys only, not a display change made since.
-                                let display = config.shortcuts.display;
-                                config.shortcuts = previous;
-                                config.shortcuts.display = display;
-                            });
-                            notification.dismiss(window, cx);
-                        }))
-                }),
-            cx,
-        );
+                    debug!("Restoring keyboard shortcuts");
+                    AppState::update(cx, Changed::SHORTCUTS, |config| {
+                        // Undo restores the keys only, not a display change made since.
+                        let display = config.shortcuts.display;
+                        config.shortcuts = previous;
+                        config.shortcuts.display = display;
+                    });
+                },
+            )
+            .show(window, cx);
     }
 
     fn render_row(def: &'static ShortcutDef, cx: &App) -> AnyElement {

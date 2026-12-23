@@ -104,13 +104,13 @@ impl MenuSlot {
     }
 
     #[must_use]
-    pub const fn on(mut self, platforms: &'static [ShortcutOs]) -> Self {
+    pub const fn with_platforms(mut self, platforms: &'static [ShortcutOs]) -> Self {
         self.platforms = platforms;
         self
     }
 
     #[must_use]
-    pub const fn os_action(mut self, action: OsAction) -> Self {
+    pub const fn with_os_action(mut self, action: OsAction) -> Self {
         self.os_action = Some(action);
         self
     }

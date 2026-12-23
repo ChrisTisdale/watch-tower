@@ -28,6 +28,7 @@ mod commands;
 mod controls;
 mod highlight_engine;
 mod natural_sort;
+mod notice;
 mod press_focus;
 mod resources;
 mod rule_color;

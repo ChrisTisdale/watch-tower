@@ -16,8 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
+use crate::notice::Notice;
 use gpui_kit::{App, ClipboardItem, Window};
 use std::path::Path;
 use tracing::{debug, info, warn};
@@ -40,13 +39,11 @@ pub fn finish_copy(
         }
         Err(LineCopyError::TooLarge { limit }) => {
             info!(lines, limit, "Selection too large to copy");
-            window.push_notification(
-                Notification::warning(translate!("copy-too-large", {
-                    "megabytes" => limit / (1024 * 1024)
-                }))
-                .title(translate!("copy-too-large-title")),
-                cx,
-            );
+            Notice::warning(translate!("copy-too-large", {
+                "megabytes" => limit / (1024 * 1024)
+            }))
+            .with_title(translate!("copy-too-large-title"))
+            .show(window, cx);
         }
         Err(LineCopyError::Io { source: err }) => {
             warn!(
@@ -56,10 +53,9 @@ pub fn finish_copy(
                 error = error_field(&err),
                 "Couldn't read the rows to copy"
             );
-            window.push_notification(
-                Notification::error(translate!("copy-failed")).title(translate!("copy-failed-title")),
-                cx,
-            );
+            Notice::error(translate!("copy-failed"))
+                .with_title(translate!("copy-failed-title"))
+                .show(window, cx);
         }
     }
 }

@@ -19,14 +19,14 @@
 use super::choice::Choice;
 use super::widgets::{SettingDef, choice_row, setting_row};
 use super::{SettingsView, page_header_style};
+use crate::notice::Notice;
 use crate::state::AppState;
 use crate::style::CONTROL_WIDTH;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Window, div};
 use tracing::debug;
@@ -349,7 +349,7 @@ impl SettingsView {
         if let Err(err) = AppState::set_logging(logging, cx) {
             let error = snafu::Report::from_error(err).to_string();
             let message = translate!("settings-logging-failed", { "error" => error });
-            window.push_notification(Notification::error(message), cx);
+            Notice::error(message).show(window, cx);
         }
     }
 }

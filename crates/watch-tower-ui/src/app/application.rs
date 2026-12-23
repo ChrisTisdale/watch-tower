@@ -25,7 +25,8 @@ use crate::commands::actions::{
     ActivateTab7, ActivateTab8, ClearRecentFiles, CloseActiveTab, JumpToBottom, JumpToTop, NextTab, OpenFile,
     OpenRecentFile, PreviousTab, RemoveRecentFile, SearchAllFiles, ToggleTailFollow,
 };
-use crate::controls::{display_file_name, display_path};
+use crate::controls::display_path;
+use crate::notice::{Notice, NoticeTimeout};
 use crate::search::all_files::{AllFilesSearch, Dismissed, HighlightEvent};
 use crate::search::pane::{AllFilesToggled, SavedSearch};
 use crate::search::results::{OpenResult, ResultFile};
@@ -35,19 +36,17 @@ use crate::session::tab_bar::{WatchTowerSkin, tab_labels};
 use crate::session_state::{RecentFile, SessionStore, WindowGeometry, WindowKey};
 use crate::state::AppState;
 use crate::style::{
-    CONFIG_NOTIFICATION_WIDTH, FILES_MIN_HEIGHT, SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT,
-    STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, WINDOW_HAS_MENU_BAR, default_window_bounds,
+    FILES_MIN_HEIGHT, SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT, TAB_BAR_HEIGHT,
+    WINDOW_HAS_MENU_BAR, default_window_bounds,
 };
 use crate::theme;
 use crate::window_frame::{TitleBarSide, tab_strip_is_title_bar, window_buttons, window_drag_region};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{
     DockArea, DockAreaState, DockEvent, DockPlacement, DockSkin, PaneRef, PaneTree, PanelId, PanelStyle, panel_handle,
 };
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{ResizablePanelEvent, ResizableState, resizable_panel, v_resizable};
-use gpui_kit::component::{ActiveTheme, Selectable as _, Sizable as _, ThemeMode, h_flex, v_flex, window_corner_radii};
+use gpui_kit::component::{ActiveTheme, ThemeMode, h_flex, v_flex, window_corner_radii};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle,
@@ -67,6 +66,8 @@ use watch_tower_localization::{isolate, translate};
 /// How long the window must stay still after a move or resize before its
 /// geometry is saved, so a drag writes the session file once, not every frame.
 const SAVE_BOUNDS_DEBOUNCE: Duration = Duration::from_millis(500);
+
+const CONFIG_NOTICE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the window waits at startup for its files' paths to resolve. Local
 /// files take far less; a network file that takes longer opens unresolved.
@@ -559,70 +560,25 @@ impl WatchTower {
         let Some(problem) = AppState::take_load_problem(cx) else {
             return;
         };
-        let notifications = &mut gpui_kit::component::Theme::global_mut(cx).notification;
-        notifications.width = CONFIG_NOTIFICATION_WIDTH;
-        notifications.margins.bottom = STATUS_BAR_HEIGHT + px(12.0);
         let message = problem.moved_to.as_ref().map_or_else(
             || translate!("config-load-error"),
-            |moved_to| translate!("config-load-error-moved", { "file" => isolate(&display_file_name(moved_to)) }),
+            |moved_to| translate!("config-load-error-moved", { "file" => isolate(&display_path(moved_to)) }),
         );
-        let details_open = Rc::new(std::cell::Cell::new(false));
-        window.defer(cx, move |window, cx| {
-            let moved_to = problem.moved_to.clone();
-            let error = problem.error.clone();
-            window.push_notification(
-                Notification::warning(message)
-                    .title(translate!("config-load-error-title"))
-                    .placement(gpui_kit::Anchor::BottomRight)
-                    .autohide(false)
-                    .content(move |_, _, cx| {
-                        let open = details_open.get();
-                        let toggle = Rc::clone(&details_open);
-                        v_flex()
-                            .gap_2()
-                            .pt_2()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .when_some(moved_to.clone(), |this, path| {
-                                        this.child(
-                                            Button::new("config-show-in-finder")
-                                                .small()
-                                                .outline()
-                                                .label(if cfg!(target_os = "macos") {
-                                                    translate!("config-load-error-reveal")
-                                                } else {
-                                                    translate!("config-load-error-reveal-folder")
-                                                })
-                                                .on_click(move |_, _, cx| cx.reveal_path(&path)),
-                                        )
-                                    })
-                                    .child(
-                                        Button::new("config-error-details")
-                                            .small()
-                                            .ghost()
-                                            .label(translate!("config-load-error-details"))
-                                            .selected(open)
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                toggle.set(!toggle.get());
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                            .when(open, |this| {
-                                this.child(
-                                    div()
-                                        .font_family(cx.theme().mono_font_family.clone())
-                                        .text_size(px(12.0))
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(error.clone()),
-                                )
-                            })
-                            .into_any_element()
-                    }),
-                cx,
-            );
-        });
+        let notice = Notice::warning(message)
+            .with_title(translate!("config-load-error-title"))
+            .with_details(problem.error)
+            .with_timeout(NoticeTimeout::After(CONFIG_NOTICE_TIMEOUT))
+            .when_some(problem.moved_to, |notice, path| {
+                let label = if cfg!(target_os = "macos") {
+                    translate!("config-load-error-reveal")
+                } else {
+                    translate!("config-load-error-reveal-folder")
+                };
+                notice.with_action("config-show-in-finder", label, move |_, cx| {
+                    cx.reveal_path(&path);
+                })
+            });
+        window.defer(cx, move |window, cx| notice.show(window, cx));
     }
 
     /// Opens the command line's files before the window first appears, so it

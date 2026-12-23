@@ -138,8 +138,8 @@ impl AppConfig {
     /// Loads the configuration, falling back to defaults if it can't be used,
     /// so a bad file never stops the application from starting.
     ///
-    /// A file that fails to parse is renamed to `<name>.bad-<unix time>` so
-    /// saving the defaults doesn't overwrite it. [`Self::load_problem`] reports
+    /// A file that fails to parse is renamed to `<name>.bak`, replacing an earlier
+    /// one, so saving the defaults doesn't overwrite it. [`Self::load_problem`] reports
     /// what happened so it can be shown to the user.
     #[must_use]
     pub fn load_config_or_default() -> Self {
@@ -188,11 +188,8 @@ impl AppConfig {
     }
 
     fn move_aside(file: &Path) -> Option<PathBuf> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
         let mut name = file.file_name()?.to_os_string();
-        name.push(format!(".bad-{stamp}"));
+        name.push(".bak");
         let target = file.with_file_name(name);
         match fs::rename(file, &target) {
             Ok(()) => {
@@ -569,8 +566,13 @@ mod tests {
         let problem = app.load_problem().expect("problem is reported");
         assert!(problem.error.contains("TOML"), "{}", problem.error);
         let moved_to = problem.moved_to.clone().expect("file moved aside");
+        assert_eq!(moved_to.file_name(), Some("config.toml.bak".as_ref()));
         assert_eq!(fs::read_to_string(&moved_to).unwrap(), "[appearance");
         assert!(!fs::exists(&file).unwrap());
+
+        fs::write(&file, "[search").unwrap();
+        AppConfig::load_or_default_in(&directories);
+        assert_eq!(fs::read_to_string(&moved_to).unwrap(), "[search");
 
         app.save_config_in(&directories).expect("save defaults");
         let names: Vec<_> = fs::read_dir(&root)
