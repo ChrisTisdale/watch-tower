@@ -252,11 +252,9 @@ fn update(cx: &mut App, change: impl FnOnce(&mut Config)) {
 mod tests {
     use super::super::choice::Choice;
     use super::*;
+    use gpui_kit::prelude::*;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{
-        Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
-        div,
-    };
+    use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, div};
     use std::path::Path;
     use watch_tower_config::AppConfig;
 

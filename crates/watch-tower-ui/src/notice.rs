@@ -20,11 +20,8 @@ use crate::style::{NOTICE_WIDTH, STATUS_BAR_HEIGHT};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{
-    Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, Window, div, px,
-};
+use gpui_kit::prelude::*;
+use gpui_kit::{Anchor, AnyElement, App, SharedString, Window, div, px};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,7 +58,7 @@ pub struct Notice {
 
 struct NoticeId;
 
-impl gpui_kit::prelude::FluentBuilder for Notice {}
+impl FluentBuilder for Notice {}
 
 impl Notice {
     pub fn plain(message: impl Into<SharedString>) -> Self {
@@ -242,7 +239,8 @@ mod tests {
     use super::{Notice, NoticeTimeout};
     use crate::test_support::assert_controls_are_named;
     use gpui_kit::component::{Root, WindowExt as _};
-    use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, div};
+    use gpui_kit::prelude::*;
+    use gpui_kit::{TestAppContext, VisualTestContext, Window, div};
     use std::time::Duration;
 
     struct Blank;

@@ -30,7 +30,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, App, IntoElement, SharedString, Window, div};
+use gpui_kit::{Anchor, AnyElement, App, SharedString, Window, div};
 use std::sync::Arc;
 use watch_tower_config::LogViewConfig;
 
@@ -299,7 +299,7 @@ pub(super) fn render_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{Bounds, Context, Modifiers, Pixels, Render, TestAppContext, VisualTestContext, point, px};
+    use gpui_kit::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px};
     use std::time::Duration;
 
     const LONG_DESCRIPTION: &str = "A description long enough that it can't fit on one line of a \

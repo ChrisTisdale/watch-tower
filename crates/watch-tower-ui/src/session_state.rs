@@ -19,7 +19,8 @@
 use crate::search::pane::SavedSearch;
 use crate::state::AppState;
 use gpui_kit::component::dock::DockAreaState;
-use gpui_kit::{App, AppContext as _, Bounds, Context, Entity, Global, Pixels, point, px, size};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Bounds, Entity, Global, Pixels, point, px, size};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tracing::{debug, trace, warn};

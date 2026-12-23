@@ -35,9 +35,10 @@ use crate::style::{
     TAB_STRIP_IS_TITLE_BAR, TRAFFIC_LIGHT_POSITION, WINDOW_HAS_MENU_BAR, WINDOW_MIN_SIZE, default_window_bounds,
 };
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, EntityId, Global, Pixels, PlatformDisplay,
-    TitlebarOptions, WeakEntity, WindowBounds, WindowId, WindowOptions, point, px,
+    AnyWindowHandle, App, Bounds, DisplayId, EntityId, Global, Pixels, PlatformDisplay, TitlebarOptions, WeakEntity,
+    WindowBounds, WindowId, WindowOptions, point, px,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -633,7 +634,7 @@ fn raise(handle: AnyWindowHandle, token: Option<String>, cx: &mut App) {
 
 /// Adds the tabs of the requests that waited for a window being opened, and
 /// tells their clients. Runs before the window first appears.
-fn finish_requests(pending: Vec<Pending>, window: &gpui_kit::Window, cx: &mut gpui_kit::Context<WatchTower>) {
+fn finish_requests(pending: Vec<Pending>, window: &gpui_kit::Window, cx: &mut Context<WatchTower>) {
     if pending.is_empty() {
         return;
     }

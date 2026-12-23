@@ -37,10 +37,10 @@ use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelSt
 use gpui_kit::component::resizable::{ResizablePanelEvent, ResizableState, resizable_panel, v_resizable};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
+use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div,
-    prelude::*, px, relative,
+    Animation, AnimationExt as _, App, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Window, div,
+    px, relative,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

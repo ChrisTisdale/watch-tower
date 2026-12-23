@@ -357,7 +357,7 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{Context, IntoElement, KeyUpEvent, Keystroke, Render, TestAppContext};
+    use gpui_kit::{KeyUpEvent, Keystroke, TestAppContext};
 
     struct TestView;
 

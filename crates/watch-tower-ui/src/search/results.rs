@@ -40,11 +40,11 @@ use crate::style::{ContentMetrics, NARROW_WINDOW_WIDTH, whole_rows};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::prelude::*;
 use gpui_kit::{
-    AccessibleAction, App, Context, Div, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Role,
-    ScrollEvent, ScrollStrategy, SharedString, Stateful, Styled as _, Task, TestSupportExt as _, UniformList,
-    UniformListScrollHandle, WeakEntity, Window, div, point, prelude::*, px, uniform_list,
+    AccessibleAction, App, Div, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, MouseButton,
+    MouseDownEvent, Pixels, Role, ScrollEvent, ScrollStrategy, SharedString, Stateful, Task, TestSupportExt as _,
+    UniformList, UniformListScrollHandle, WeakEntity, Window, div, point, px, uniform_list,
 };
 use std::cell::Cell;
 use std::collections::HashMap;

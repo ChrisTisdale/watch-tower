@@ -20,7 +20,7 @@ use crate::press_focus::{button_focus, focus_on_press};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, App, Context, IntoElement, Window};
+use gpui_kit::{Anchor, App, Window};
 
 type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
@@ -57,7 +57,7 @@ impl RenderOnce for MenuButton {
 mod tests {
     use super::*;
     use gpui_kit::component::menu::PopupMenuItem;
-    use gpui_kit::{FocusHandle, Modifiers, Render, TestAppContext, div, point, px};
+    use gpui_kit::{FocusHandle, Modifiers, TestAppContext, div, point, px};
     use std::cell::Cell;
     use std::rc::Rc;
 

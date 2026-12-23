@@ -39,8 +39,8 @@ use gpui_kit::component::setting::{Settings, SettingsState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, Context, DisplayId, Entity, IntoElement, Pixels, Render, Size, TitlebarOptions,
-    Window, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
+    AnyWindowHandle, App, Bounds, DisplayId, Entity, Pixels, Size, TitlebarOptions, Window, WindowBounds, WindowKind,
+    WindowOptions, div, point, px, size,
 };
 use shortcuts::ShortcutsEditor;
 use tracing::{debug, warn};

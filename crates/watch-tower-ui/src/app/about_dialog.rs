@@ -19,9 +19,8 @@
 use crate::app::license_dialog;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::{
-    App, FontWeight, Image, ImageFormat, IntoElement, ParentElement as _, Styled as _, Window, div, img, px,
-};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, FontWeight, Image, ImageFormat, Window, div, img, px};
 use std::sync::Arc;
 use tracing::debug;
 use watch_tower_localization::translate;
@@ -111,7 +110,7 @@ mod tests {
     use super::*;
     use gpui_kit::component::Root;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
-    use gpui_kit::{AppContext as _, Context, Render, Role, TestAppContext, VisualTestContext};
+    use gpui_kit::{Role, TestAppContext, VisualTestContext};
 
     struct Host;
 

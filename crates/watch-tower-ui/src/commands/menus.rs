@@ -143,7 +143,7 @@ fn items(entries: &[MenuEntry]) -> Vec<MenuItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::VisualContext as _;
+    use gpui_kit::prelude::*;
 
     /// A menu's title and items as label keys, `-` for a separator.
     #[derive(Debug, PartialEq, Eq)]

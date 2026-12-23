@@ -19,7 +19,8 @@
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, contrast_ratio, ensure_contrast, is_light};
 use crate::style::ContentMetrics;
 use gpui_kit::component::Theme;
-use gpui_kit::{Div, FontWeight, Hsla, ParentElement as _, Pixels, SharedString, Styled as _, div, prelude::*, px};
+use gpui_kit::prelude::*;
+use gpui_kit::{Div, FontWeight, Hsla, Pixels, SharedString, div, px};
 use watch_tower_localization::format_line_number;
 
 const MIN_DIGITS: usize = 4;

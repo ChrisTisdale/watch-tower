@@ -36,8 +36,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex, window_corner_radii};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyView, App, Axis, Bounds, Context, Div, Entity, Hsla, IntoElement, Pixels, Render, ScrollHandle,
-    SharedString, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, px,
+    AnyElement, AnyView, App, Axis, Bounds, Div, Entity, Hsla, Pixels, ScrollHandle, SharedString, Stateful, Window,
+    canvas, div, linear_color_stop, linear_gradient, px,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

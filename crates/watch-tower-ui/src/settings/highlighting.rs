@@ -33,9 +33,7 @@ use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    Anchor, AnyElement, App, Div, Entity, Focusable as _, Hsla, IntoElement, SharedString, Window, div, px,
-};
+use gpui_kit::{Anchor, AnyElement, App, Div, Entity, Focusable as _, Hsla, SharedString, Window, div, px};
 use std::sync::Arc;
 use tracing::debug;
 use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions, Toggle, next_highlight_rule_number};

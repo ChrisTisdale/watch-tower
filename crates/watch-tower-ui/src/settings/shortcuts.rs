@@ -31,7 +31,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Hsla, IntoElement, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, Hsla, SharedString, Window, div};
 use tracing::debug;
 use watch_tower_config::{ShortcutDisplay, ShortcutsConfig};
 use watch_tower_localization::translate;

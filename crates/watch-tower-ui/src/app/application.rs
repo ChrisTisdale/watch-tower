@@ -47,11 +47,10 @@ use gpui_kit::component::dock::{
 };
 use gpui_kit::component::resizable::{ResizablePanelEvent, ResizableState, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme, ThemeMode, h_flex, v_flex, window_corner_radii};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render, Stateful,
-    Styled as _, Subscription, Task, WeakEntity, Window, WindowBounds, div, px,
+    AnyElement, AnyWindowHandle, App, Div, Entity, EntityId, ExternalPaths, FocusHandle, Focusable, PathPromptOptions,
+    Pixels, Stateful, Subscription, Task, WeakEntity, Window, WindowBounds, div, px,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -1361,7 +1360,8 @@ mod tests {
     use crate::style::SEARCH_PANE_HEIGHT;
     use gpui_kit::component::Root;
     use gpui_kit::component::dock::{DockPlacement, panel_handle};
-    use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
+    use gpui_kit::prelude::*;
+    use gpui_kit::{Focusable as _, TestAppContext};
     use rstest::rstest;
     use std::path::Path;
 

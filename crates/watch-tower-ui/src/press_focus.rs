@@ -24,7 +24,7 @@
 
 use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Div, ElementId, FocusHandle, IntoElement, MouseButton, Window, div};
+use gpui_kit::{App, Div, ElementId, FocusHandle, MouseButton, Window, div};
 
 /// A container that focuses `target` when it is pressed, unless the focus is
 /// already inside it.
@@ -78,7 +78,7 @@ impl RenderOnce for FocusButton {
 mod tests {
     use super::*;
     use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
-    use gpui_kit::{Context, Entity, Focusable as _, Modifiers, Render, TestAppContext, point, px};
+    use gpui_kit::{Entity, Focusable as _, Modifiers, TestAppContext, point, px};
 
     struct TestView {
         section: FocusHandle,

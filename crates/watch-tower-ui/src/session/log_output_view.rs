@@ -38,11 +38,11 @@ use crate::style::{ContentMetrics, whole_rows};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollEvent, ScrollStrategy, Size,
-    Styled as _, Task, TestSupportExt as _, UniformList, UniformListScrollHandle, Window, div, prelude::*, px,
-    uniform_list,
+    App, Bounds, Entity, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Role,
+    ScrollEvent, ScrollStrategy, Size, Task, TestSupportExt as _, UniformList, UniformListScrollHandle, Window, div,
+    px, uniform_list,
 };
 use std::cell::Cell;
 use std::ops::Range;

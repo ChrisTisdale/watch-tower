@@ -37,10 +37,8 @@ use crate::style::TOOLBAR_HEIGHT;
 use crate::theme::desktop::bar_background;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Window, div,
-};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Window, div};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::debug;

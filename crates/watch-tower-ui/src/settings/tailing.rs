@@ -128,8 +128,9 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::prelude::*;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div};
+    use gpui_kit::{TestAppContext, Window, div};
 
     struct Rows;
 

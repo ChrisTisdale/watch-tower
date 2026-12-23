@@ -31,11 +31,8 @@ use crate::style::MENU_BAR_HEIGHT;
 use crate::window_frame::{TitleBarSide, menu_bar_is_title_bar, window_buttons, window_drag_region};
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::{ActiveTheme as _, GlobalState, h_flex, window_corner_radii};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, OwnedMenuItem,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
-};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyWindowHandle, App, Entity, OwnedMenuItem, Subscription, Window, div, px};
 use std::collections::HashSet;
 
 /// The key context of an open menu, which has the focus while it is open.
@@ -150,9 +147,7 @@ mod tests {
     use super::*;
     use crate::commands::actions::{About, CopySelection, JumpToTop};
     use crate::commands::menus;
-    use gpui_kit::{
-        FocusHandle, Menu, MenuItem, Modifiers, TestAppContext, VisualContext as _, VisualTestContext, point,
-    };
+    use gpui_kit::{FocusHandle, Menu, MenuItem, Modifiers, TestAppContext, VisualTestContext, point};
     use std::cell::Cell;
     use std::rc::Rc;
 

@@ -23,7 +23,7 @@ use gpui_kit::component::table::{Table, TableBody, TableCell, TableHead, TableHe
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, FontWeight, IntoElement, Render, Window, div, px};
+use gpui_kit::{App, FontWeight, Window, div, px};
 use tracing::debug;
 use watch_tower_localization::translate;
 

@@ -22,7 +22,8 @@ use crate::session::file_session_panel::FileSessionPanel;
 use crate::style::{STATUS_BAR_HEIGHT, VERY_NARROW_WINDOW_WIDTH};
 use crate::theme::desktop::bar_background;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, Window, div, prelude::*, px};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Window, div, px};
 use std::time::{Duration, SystemTime};
 use watch_tower_localization::translate;
 

@@ -30,10 +30,8 @@ use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex};
-use gpui_kit::{
-    Animation, AnimationExt as _, App, ClickEvent, Context, ElementId, Entity, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Styled as _, Task, Window, div, prelude::*, px,
-};
+use gpui_kit::prelude::*;
+use gpui_kit::{Animation, AnimationExt as _, App, ClickEvent, ElementId, Entity, Hsla, Task, Window, div, px};
 use std::time::Duration;
 use watch_tower_config::Toggle;
 use watch_tower_localization::translate;

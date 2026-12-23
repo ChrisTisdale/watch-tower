@@ -291,7 +291,7 @@ fn window_button(button: WindowButton, maximized: bool, cx: &App) -> AnyElement 
 mod tests {
     use super::*;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{Context, Render, TestAppContext, Tiling, VisualTestContext};
+    use gpui_kit::{TestAppContext, Tiling, VisualTestContext};
 
     /// A bar that draws the window buttons of both top corners.
     struct TitleBar;

@@ -32,7 +32,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, App, Entity, IntoElement, SharedString, Window, div};
+use gpui_kit::{Anchor, AnyElement, App, Entity, SharedString, Window, div};
 use watch_tower_config::{AnsiMode, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE, RowDensity, ThemeSource};
 use watch_tower_localization::translate;
 
