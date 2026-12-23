@@ -22,6 +22,12 @@
     "save": "all"
   },
   {
+    "label": "Clear debug config and state",
+    "command": "cargo",
+    "args": ["xtask", "clear-dev-profile"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
     "label": "Test workspace",
     "command": "cargo",
     "args": ["test", "--workspace"],
@@ -46,6 +52,27 @@
     "label": "Clippy workspace",
     "command": "cargo",
     "args": ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all"
+  },
+  {
+    "label": "Render icons",
+    "command": "cargo",
+    "args": ["xtask", "icons"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all"
+  },
+  {
+    "label": "Collect licenses",
+    "command": "cargo",
+    "args": ["xtask", "licenses"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all"
+  },
+  {
+    "label": "Check licenses",
+    "command": "cargo",
+    "args": ["xtask", "licenses", "--check"],
     "cwd": "$ZED_WORKTREE_ROOT",
     "save": "all"
   }

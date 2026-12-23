@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::WORKSPACE_ROOT;
 use resvg::{tiny_skia, usvg};
 use snafu::{OptionExt, ResultExt, Snafu};
 use std::fs;
@@ -24,8 +25,6 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Snafu)]
 pub enum IconError {
-    #[snafu(display("The xtask crate's folder has no parent"))]
-    WorkspaceRoot,
     #[snafu(display("Failed to read {}", path.display()))]
     ReadSvg {
         path: PathBuf,
@@ -54,6 +53,7 @@ pub enum IconError {
 
 type Result<T, E = IconError> = std::result::Result<T, E>;
 
+const ICONS: &str = "resources/icons";
 const PNG_SIZE: u16 = 256;
 const ICO_SIZES: [u16; 6] = [16, 32, 48, 64, 128, 256];
 
@@ -80,7 +80,7 @@ enum IcnsData {
 }
 
 pub fn run() -> Result<()> {
-    let dir = workspace_root()?.join("resources/icons");
+    let dir = Path::new(WORKSPACE_ROOT).join(ICONS);
     let path = dir.join("watch-tower.svg");
     let svg = fs::read(&path).with_context(|_| ReadSvgSnafu { path: &path })?;
     let tree = usvg::Tree::from_data(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
@@ -96,13 +96,6 @@ pub fn run() -> Result<()> {
 
 fn write(path: &Path, data: &[u8]) -> Result<()> {
     fs::write(path, data).with_context(|_| WriteIconSnafu { path })
-}
-
-fn workspace_root() -> Result<PathBuf> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .context(WorkspaceRootSnafu)
 }
 
 fn render(tree: &usvg::Tree, size: u16) -> Result<tiny_skia::Pixmap> {

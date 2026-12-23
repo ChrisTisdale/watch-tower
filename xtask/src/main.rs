@@ -18,11 +18,14 @@
 
 //! Workspace tasks, run with `cargo xtask <task>`.
 
+mod dev_profile;
 mod icons;
 mod licenses;
 
 use clap::{Parser, Subcommand};
 use snafu::{ResultExt, Snafu};
+
+const WORKSPACE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
 #[derive(Debug, Parser)]
 #[command(bin_name = "cargo xtask", about = "Workspace tasks for Watch Tower.")]
@@ -33,6 +36,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Task {
+    /// Delete the config and state folders of the editors' run and debug commands.
+    ClearDevProfile,
     /// Render the application icons.
     Icons,
     /// Collect the licenses of the dependencies.
@@ -45,6 +50,10 @@ enum Task {
 
 #[derive(Debug, Snafu)]
 enum XtaskError {
+    #[snafu(display("Failed to clear the dev profile"))]
+    ClearDevProfile {
+        source: dev_profile::DevProfileError,
+    },
     #[snafu(display("Failed to render the icons"))]
     Icons { source: icons::IconError },
     #[snafu(display("Failed to collect the licenses"))]
@@ -54,6 +63,7 @@ enum XtaskError {
 #[snafu::report]
 fn main() -> Result<(), XtaskError> {
     match Cli::parse().task {
+        Task::ClearDevProfile => dev_profile::clear().context(ClearDevProfileSnafu),
         Task::Icons => icons::run().context(IconsSnafu),
         Task::Licenses { check } => licenses::run(check).context(LicensesSnafu),
     }

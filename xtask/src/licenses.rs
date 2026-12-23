@@ -19,6 +19,7 @@
 //! Collects the licenses of the fonts and crates in the application, which the
 //! License dialog shows.
 
+use crate::WORKSPACE_ROOT;
 use serde::Deserialize;
 use snafu::{OptionExt, ResultExt, Snafu, ensure};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -69,10 +70,10 @@ type Result<T, E = LicenseError> = std::result::Result<T, E>;
 /// Writes the licenses, or with `check` fails if the written ones are not
 /// those of the current dependencies.
 pub fn run(check: bool) -> Result<()> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = Path::new(WORKSPACE_ROOT);
     let mut packages = BTreeMap::new();
     for target in TARGETS {
-        for package in application_packages(metadata(&root, target)?)? {
+        for package in application_packages(metadata(root, target)?)? {
             packages.insert((package.name.clone(), package.version.clone()), package);
         }
     }
