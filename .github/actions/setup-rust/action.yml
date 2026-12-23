@@ -14,9 +14,8 @@ runs:
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
-          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
-          libfontconfig-dev libfreetype-dev libx11-xcb-dev libxcb1-dev \
-          libssl-dev libzstd-dev libasound2-dev
+          libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+          libfontconfig-dev libfreetype-dev
     # CI checks that the code builds, lints and passes its tests; it ships
     # nothing and debugs nothing. Profiles in Cargo's home config override the
     # ones in Cargo.toml, so these apply only here.
