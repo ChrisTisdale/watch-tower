@@ -20,31 +20,31 @@ You'll need Windows 10 or later and the Visual Studio Build Tools, 2022 or later
 
 ### Linux
 
-Watch Tower runs on Wayland or X11 and draws with Vulkan, so make sure your graphics driver supports it. Then install the packages for your distro.
+Watch Tower runs on Wayland or X11 and draws with Vulkan, so make sure your graphics driver supports it. One build supports both display servers, so the commands below install the packages for both:
+
+- **X11** (`libxcb` and `libxkbcommon-x11`): always needed, even if you only use Wayland, because the build links to them.
+- **Wayland** (`wayland`, or `libwayland` on Debian and Ubuntu): needed to run on Wayland, and to build `watch-tower-ipc` or `watch-tower-platform` on their own, such as with `cargo test -p`. The full app builds without it.
+
+The Vulkan validation layers are included too: debug builds use them to report graphics errors.
 
 #### Arch
 
 ```sh
-sudo pacman -S --needed base-devel libxkbcommon libxkbcommon-x11 wayland \
-  vulkan-icd-loader fontconfig freetype2 libx11 libxcb openssl zstd alsa-lib
+sudo pacman -Syu
+sudo pacman -S --needed base-devel libxkbcommon libxkbcommon-x11 libxcb wayland vulkan-icd-loader vulkan-validation-layers fontconfig freetype2
 ```
 
 #### Fedora
 
 ```sh
-sudo dnf install gcc gcc-c++ pkgconf-pkg-config libxkbcommon-devel \
-  libxkbcommon-x11-devel wayland-devel vulkan-loader-devel fontconfig-devel \
-  freetype-devel libX11-devel libxcb-devel openssl-devel libzstd-devel \
-  alsa-lib-devel
+sudo dnf install gcc pkgconf-pkg-config libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel wayland-devel vulkan-loader vulkan-validation-layers fontconfig-devel freetype-devel
 ```
 
 #### Debian / Ubuntu
 
 ```sh
-sudo apt-get install build-essential pkg-config libxkbcommon-dev \
-  libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev \
-  libfreetype-dev libx11-xcb-dev libxcb1-dev libssl-dev libzstd-dev \
-  libasound2-dev
+sudo apt-get update
+sudo apt-get install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libvulkan1 vulkan-validationlayers libfontconfig-dev libfreetype-dev
 ```
 
 ## Build and run
