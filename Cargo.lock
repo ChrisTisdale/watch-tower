@@ -8770,7 +8770,6 @@ dependencies = [
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
- "tracing-appender",
  "tracing-log",
  "tracing-subscriber",
  "watch-tower-directories",
@@ -8819,10 +8818,12 @@ dependencies = [
 name = "watch-tower-log"
 version = "0.1.0"
 dependencies = [
+ "rstest",
  "serde",
  "serde_json",
  "tempfile",
  "tracing",
+ "tracing-appender",
  "tracing-log",
  "tracing-subscriber",
 ]

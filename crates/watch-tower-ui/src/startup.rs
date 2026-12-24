@@ -48,12 +48,9 @@ fn on_run(config: AppConfig, mode: Mode, cx: &mut App) {
     theme::init_gpui_kit(cx);
     cx.set_global(AppState::new(config));
     AppState::flush_on_quit(cx);
-    // On macOS, quitting doesn't return to `main`.
-    cx.on_app_quit(|_| {
-        finish_logging();
-        async {}
-    })
-    .detach();
+    // On macOS, quitting doesn't return to `main`. The future runs after every
+    // quit handler is called, so what those log is still written.
+    cx.on_app_quit(|_| async { finish_logging() }).detach();
 
     theme::init_and_watch(cx);
 

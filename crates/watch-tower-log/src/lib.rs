@@ -16,23 +16,28 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-//! The formats of the diagnostic log.
+//! The formats and files of the diagnostic log.
 //!
 //! [`SpanFields`] keeps the fields of each span as values, which every format
 //! reads, so the format can change while a span is open. The formats of
 //! `tracing-subscriber` keep text only they can read, and panic without it.
 
+mod background;
 mod compact;
 mod fields;
 mod json;
 mod pretty;
 mod process;
+mod rolling_log_file;
 
+pub use background::in_background;
 pub use compact::CompactLine;
 pub use fields::{NoFieldText, SpanFields};
 pub use json::JsonLine;
 pub use pretty::PrettyLines;
 pub use process::{ProcessTimer, set_process_role};
+pub use rolling_log_file::{MAX_LOG_FILE_BYTES, RollingLogFile};
+pub use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 
 #[cfg(test)]
 mod tests;

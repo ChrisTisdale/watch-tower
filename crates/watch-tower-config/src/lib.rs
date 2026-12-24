@@ -30,7 +30,6 @@ mod log_view_config;
 mod logging_config;
 mod logging_error;
 mod recent_files_config;
-mod rolling_log_file;
 mod search_config;
 mod shortcuts_config;
 mod startup_config;

@@ -20,6 +20,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+/// The size at which Watch Tower starts the next log file.
+pub const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
 const SUFFIX: &str = ".log";
 
 /// Writes to the highest numbered of the files `prefix.1.log`,
@@ -37,6 +40,12 @@ pub struct RollingLogFile {
 }
 
 impl RollingLogFile {
+    /// Opens the newest file in `dir`, or the next one if it is full, and
+    /// deletes all but the newest `max_files`.
+    ///
+    /// # Errors
+    /// Returns an error if the folder can't be read or the file can't be
+    /// opened.
     pub fn open(dir: &Path, prefix: &str, max_bytes: u64, max_files: usize) -> io::Result<Self> {
         Ok(Self {
             dir: dir.to_owned(),

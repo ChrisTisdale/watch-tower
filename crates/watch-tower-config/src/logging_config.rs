@@ -20,7 +20,6 @@ use crate::config_enum::config_enum;
 use crate::logging_error::{
     CreateAppenderSnafu, CreateLogDirectorySnafu, ResolveLogDirectorySnafu, SetGlobalDefaultSnafu, SetLoggerSnafu,
 };
-use crate::rolling_log_file::RollingLogFile;
 use crate::{InvalidValue, LoggingError, StringOrI64Visitor};
 use bitflags::bitflags;
 use jiff::ZonedDateTime;
@@ -29,23 +28,25 @@ use serde::{Deserialize, Deserializer, Serialize};
 use snafu::ResultExt;
 use std::env;
 use std::fmt::{self, Display};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use tracing::level_filters::LevelFilter;
 use tracing::{debug, subscriber, warn};
-use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
 use tracing_log::{LogTracer, log};
 use tracing_subscriber::filter::Targets;
-use tracing_subscriber::fmt::FormatEvent;
 use tracing_subscriber::fmt::format::{FmtSpan, Writer};
 use tracing_subscriber::fmt::time::FormatTime;
+use tracing_subscriber::fmt::{FormatEvent, MakeWriter};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{Layer, Registry, reload};
 use watch_tower_directories::AppDirectories;
-use watch_tower_log::{CompactLine, JsonLine, NoFieldText, PrettyLines, ProcessTimer, SpanFields};
+use watch_tower_log::{
+    CompactLine, JsonLine, MAX_LOG_FILE_BYTES, NoFieldText, NonBlocking, PrettyLines, ProcessTimer, RollingLogFile,
+    SpanFields, WorkerGuard, in_background,
+};
 
 const SPANS: &str = "none or new or enter or exit or close or all";
 
@@ -113,8 +114,6 @@ fn most_detailed(filter: &Targets) -> LevelFilter {
 }
 
 const DEFAULT_LOG_FILE: &str = "watchtower.log";
-
-const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
 config_enum! {
     /// The most detailed level of diagnostic messages written.
@@ -317,101 +316,23 @@ config_enum! {
 }
 
 type LoggingLayer = Box<dyn Layer<Registry> + Send + Sync>;
-type SharedWriter = Arc<Mutex<LogWriter>>;
 type ReloadHandle = reload::Handle<LoggingLayer, Registry>;
 
 struct Logger {
     handle: ReloadHandle,
-    writer: SharedWriter,
+    guard: Option<WorkerGuard>,
 }
 
 static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
 
-/// Writes out the messages still queued. Later ones are written directly, so
-/// none are lost when the process ends.
+/// Writes out the messages still queued. Call it last before the process ends:
+/// later messages are lost.
 pub fn finish_logging() {
     // Not `lock`: a panic while the logger is being changed gets here too.
-    let Some(Ok(writer)) = LOGGER
+    let guard = LOGGER
         .get()
-        .map(|logger| logger.try_lock().map(|logger| Arc::clone(&logger.writer)))
-    else {
-        return;
-    };
-    if let Ok(mut writer) = writer.lock() {
-        writer.finish();
-    }
-}
-
-struct LogWriter {
-    background: Option<(NonBlocking, WorkerGuard)>,
-    direct: Box<dyn Write + Send>,
-}
-
-impl LogWriter {
-    fn direct(writer: impl Write + Send + 'static) -> Self {
-        Self {
-            background: None,
-            direct: Box::new(writer),
-        }
-    }
-
-    /// Writes to `background` on a thread of its own, and to `direct`, which
-    /// is the same log, once finished.
-    fn in_background(background: impl Write + Send + 'static, direct: impl Write + Send + 'static) -> Self {
-        Self {
-            background: Some(
-                NonBlockingBuilder::default()
-                    .lossy(false)
-                    .finish(background),
-            ),
-            direct: Box::new(direct),
-        }
-    }
-
-    fn finish(&mut self) {
-        // Dropping the guard waits for the queue to be written.
-        self.background = None;
-    }
-}
-
-impl Write for LogWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match &mut self.background {
-            Some((background, _)) => background.write(buf),
-            None => self.direct.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.direct.flush()
-    }
-}
-
-#[derive(Clone)]
-struct DynamicWriter(SharedWriter);
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for DynamicWriter {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-impl Write for DynamicWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .map_err(|_| io::Error::other("logging writer poisoned"))?
-            .write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0
-            .lock()
-            .map_err(|_| io::Error::other("logging writer poisoned"))?
-            .flush()
-    }
+        .and_then(|logger| logger.try_lock().ok()?.guard.take());
+    drop(guard);
 }
 
 const fn default_max_log_files() -> usize {
@@ -524,20 +445,22 @@ impl LoggingConfig {
     /// log file can't be opened.
     pub fn setup_logger(&self, app_directories: Option<&AppDirectories>) -> Result<(), LoggingError> {
         let filter = self.filter();
-        let (writer, writer_error) = match app_directories
+        let ((writer, guard), writer_error) = match app_directories
             .ok_or(LoggingError::NoLogDirectory)
             .and_then(|dirs| self.build_writer(dirs, &filter))
         {
             Ok(writer) => (writer, None),
-            Err(err) => (LogWriter::direct(io::stderr()), Some(err)),
+            Err(err) => (in_background(io::stderr()), Some(err)),
         };
         let max_level = most_detailed(&filter);
-        let writer = Arc::new(Mutex::new(writer));
-        let layer = self.build_layer(filter, DynamicWriter(Arc::clone(&writer)));
+        let layer = self.build_layer(filter, writer);
         let (layer, handle) = reload::Layer::new(layer);
         subscriber::set_global_default(Registry::default().with(layer)).context(SetGlobalDefaultSnafu)?;
         LOGGER
-            .set(Mutex::new(Logger { handle, writer }))
+            .set(Mutex::new(Logger {
+                handle,
+                guard: Some(guard),
+            }))
             .map_err(|_| LoggingError::AlreadyInitialized)?;
         LogTracer::builder()
             .with_max_level(log::LevelFilter::from(LoggingLevel::from(max_level)))
@@ -567,13 +490,13 @@ impl LoggingConfig {
         let mut logger = logger.lock().map_err(|_| LoggingError::ReloadFailed)?;
         let filter = self.filter();
         let max_level = most_detailed(&filter);
-        let writer = Arc::new(Mutex::new(self.build_writer(app_directories, &filter)?));
-        let layer = self.build_layer(filter, DynamicWriter(Arc::clone(&writer)));
+        let (writer, guard) = self.build_writer(app_directories, &filter)?;
+        let layer = self.build_layer(filter, writer);
         logger
             .handle
             .reload(layer)
             .map_err(|_| LoggingError::ReloadFailed)?;
-        logger.writer = writer;
+        logger.guard = Some(guard);
         drop(logger);
         log::set_max_level(log::LevelFilter::from(LoggingLevel::from(max_level)));
         Ok(())
@@ -608,18 +531,22 @@ impl LoggingConfig {
         log_filter(self.level, active_override())
     }
 
-    fn build_writer(&self, app_directories: &AppDirectories, filter: &Targets) -> Result<LogWriter, LoggingError> {
+    fn build_writer(
+        &self,
+        app_directories: &AppDirectories,
+        filter: &Targets,
+    ) -> Result<(NonBlocking, WorkerGuard), LoggingError> {
         if most_detailed(filter) == LevelFilter::OFF {
-            Ok(LogWriter::direct(io::sink()))
+            Ok(in_background(io::sink()))
         } else {
-            Ok(LogWriter::in_background(
-                self.open_log_file(app_directories)?,
-                self.open_log_file(app_directories)?,
-            ))
+            Ok(in_background(self.open_log_file(app_directories)?))
         }
     }
 
-    fn build_layer(&self, filter: Targets, writer: DynamicWriter) -> LoggingLayer {
+    fn build_layer<W>(&self, filter: Targets, writer: W) -> LoggingLayer
+    where
+        W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+    {
         let time = self.timestamp_format.clone();
         match self.format {
             LoggingFormat::Compact => self.layer_of(CompactLine(ProcessTimer(time)), filter, writer),
@@ -628,9 +555,10 @@ impl LoggingConfig {
         }
     }
 
-    fn layer_of<E>(&self, format: E, filter: Targets, writer: DynamicWriter) -> LoggingLayer
+    fn layer_of<E, W>(&self, format: E, filter: Targets, writer: W) -> LoggingLayer
     where
         E: FormatEvent<Registry, NoFieldText> + Send + Sync + 'static,
+        W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
     {
         filter
             .and_then(SpanFields)
@@ -1009,10 +937,9 @@ mod tests {
                 format,
                 ..LoggingConfig::default()
             };
-            let writer = LogWriter::direct(file.reopen().unwrap());
             config.build_layer(
                 log_filter(config.level, None),
-                DynamicWriter(Arc::new(Mutex::new(writer))),
+                Mutex::new(file.reopen().unwrap()),
             )
         };
         let (reloadable, handle) = reload::Layer::new(layer(from));
@@ -1028,35 +955,13 @@ mod tests {
         assert!(output.ends_with('\n'), "{output}");
     }
 
-    #[test]
-    fn finishing_writes_the_queue_and_later_messages_directly() {
-        let tmp = tempfile::tempdir().unwrap();
-        let open = || RollingLogFile::open(tmp.path(), "app", 1000, 100).unwrap();
-        let mut writer = LogWriter::in_background(open(), open());
-        let mut expected = String::new();
-        for number in 0..500 {
-            let line = format!("queued {number}\n");
-            writer.write_all(line.as_bytes()).unwrap();
-            expected.push_str(&line);
-        }
-        writer.finish();
-        writer.write_all(b"direct\n").unwrap();
-        writer.finish();
-        expected.push_str("direct\n");
-        let written: String = (1..)
-            .map_while(|number| std::fs::read_to_string(tmp.path().join(format!("app.{number}.log"))).ok())
-            .collect();
-        assert_eq!(written, expected);
-    }
-
     fn logged(config: &LoggingConfig) -> String {
         logged_by(config, || tracing::warn!("hello"))
     }
 
     fn logged_by(config: &LoggingConfig, log: impl FnOnce()) -> String {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let writer = LogWriter::direct(file.reopen().unwrap());
-        let layer = config.build_layer(config.filter(), DynamicWriter(Arc::new(Mutex::new(writer))));
+        let layer = config.build_layer(config.filter(), Mutex::new(file.reopen().unwrap()));
         subscriber::with_default(Registry::default().with(layer), log);
         std::fs::read_to_string(file.path()).unwrap()
     }
