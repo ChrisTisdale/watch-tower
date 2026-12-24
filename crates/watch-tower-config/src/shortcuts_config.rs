@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 /// How keys are written on macOS: `⇧⌘F` or `Shift+Cmd+F`. Other platforms
 /// always use text.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ShortcutDisplay {
     /// The macOS modifier symbols, such as `⇧⌘F`.
@@ -52,10 +53,13 @@ impl std::fmt::Display for ShortcutDisplay {
 /// typo disables one entry rather than the whole file. Unknown ids are kept, so
 /// a newer version's shortcuts survive running an older one.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct ShortcutsConfig {
     /// How the Keyboard shortcuts page and the menus write keys on macOS.
     pub display: ShortcutDisplay,
+    /// The changed shortcuts: each id with its list of keys. An empty list
+    /// removes the shortcut.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     keys: BTreeMap<String, Vec<String>>,
 }

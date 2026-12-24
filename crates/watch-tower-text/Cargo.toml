@@ -13,5 +13,10 @@ edition = { workspace = true }
 [lints]
 workspace = true
 
+[features]
+default = []
+schema = ["dep:schemars"]
+
 [dependencies]
+schemars = { workspace = true, optional = true }
 serde = { workspace = true }

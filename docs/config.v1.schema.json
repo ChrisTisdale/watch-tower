@@ -1,0 +1,782 @@
+{
+  "$id": "https://raw.githubusercontent.com/ChrisTisdale/watch-tower/main/docs/config.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Watch Tower configuration",
+  "description": "The contents of a configuration file.",
+  "type": "object",
+  "properties": {
+    "appearance": {
+      "description": "How the window looks.",
+      "$ref": "#/$defs/AppearanceConfig",
+      "default": {
+        "theme": {
+          "dark_theme": "Catppuccin Macchiato",
+          "light_theme": "Catppuccin Latte",
+          "mode": "desktop",
+          "theme": "Catppuccin Macchiato"
+        }
+      }
+    },
+    "editor": {
+      "description": "The text editor files open in.",
+      "$ref": "#/$defs/EditorConfig",
+      "default": {
+        "program": ""
+      }
+    },
+    "group_line_numbers": {
+      "description": "Whether line numbers use digit grouping, such as `1,234`.",
+      "type": "boolean"
+    },
+    "highlight_rules": {
+      "description": "The rules that style matching log rows, in order: the first rule that matches a row styles it.",
+      "type": "array",
+      "default": [
+        {
+          "background": "theme:danger/10",
+          "bold": false,
+          "case_sensitive": false,
+          "enabled": false,
+          "foreground": "theme:danger",
+          "id": "default-error",
+          "is_regex": true,
+          "name": "Errors",
+          "name_key": "default-errors",
+          "pattern": "\\b(ERROR|FATAL|PANIC)\\b",
+          "scope": "row"
+        },
+        {
+          "background": "theme:warning/8",
+          "bold": false,
+          "case_sensitive": false,
+          "enabled": false,
+          "foreground": "theme:warning",
+          "id": "default-warn",
+          "is_regex": true,
+          "name": "Warnings",
+          "name_key": "default-warnings",
+          "pattern": "\\b(WARN|WARNING)\\b",
+          "scope": "row"
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/HighlightRuleConfig"
+      }
+    },
+    "locale": {
+      "description": "The display language, such as `de`; absent to follow the system language.",
+      "type": "string"
+    },
+    "log_view": {
+      "description": "How file content is shown and followed.",
+      "$ref": "#/$defs/LogViewConfig",
+      "default": {
+        "ansi": "render",
+        "follow_tail": true,
+        "font_size": 13,
+        "row_density": "normal",
+        "show_whitespace": false,
+        "tab_width": 4
+      }
+    },
+    "logging": {
+      "description": "Diagnostic logging.",
+      "$ref": "#/$defs/LoggingConfig",
+      "default": {
+        "file": "watchtower.log",
+        "format": "compact",
+        "level": "info",
+        "max_log_files": 5,
+        "max_log_size": "10MB",
+        "rotation": "size-and-daily",
+        "timestamp_format": "%Y-%m-%dT%H:%M:%S%.6f%:z",
+        "tracing_span": "None"
+      }
+    },
+    "number_format": {
+      "description": "Absent to match the display language, `system` for the system region, or a locale such as `de-CH`.",
+      "type": "string"
+    },
+    "recent_files": {
+      "description": "The list of recently opened files.",
+      "$ref": "#/$defs/RecentFilesConfig",
+      "default": {
+        "limit": 10,
+        "missing": "keep",
+        "remember": true
+      }
+    },
+    "search": {
+      "description": "How a new tab's search starts.",
+      "$ref": "#/$defs/SearchConfig",
+      "default": {
+        "all_files": false,
+        "live": false,
+        "regex": false
+      }
+    },
+    "shortcuts": {
+      "description": "Keyboard shortcuts: how keys are written, and the ones the user changed.",
+      "$ref": "#/$defs/ShortcutsConfig",
+      "default": {
+        "display": "symbols"
+      }
+    },
+    "startup": {
+      "description": "What the application opens when it starts.",
+      "$ref": "#/$defs/StartupConfig",
+      "default": {
+        "restore_search": true,
+        "session_restore": "previous-windows"
+      }
+    },
+    "version": {
+      "description": "The file format version.",
+      "$ref": "#/$defs/ConfigFileVersion",
+      "default": 1
+    },
+    "windows": {
+      "description": "How the main windows behave.",
+      "$ref": "#/$defs/WindowsConfig",
+      "default": {
+        "confirm_close": "close-window",
+        "keep_running": false,
+        "open_files_in": "new-tab"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "AnsiMode": {
+      "description": "What to do with ANSI color escape sequences in file content.",
+      "oneOf": [
+        {
+          "description": "Show the colors, mapped to the theme's palette.",
+          "type": "string",
+          "const": "render"
+        },
+        {
+          "description": "Remove the escape sequences and show plain text.",
+          "type": "string",
+          "const": "strip"
+        }
+      ]
+    },
+    "AppearanceConfig": {
+      "description": "How the window looks.",
+      "type": "object",
+      "properties": {
+        "theme": {
+          "description": "The theme, or the light and dark themes that follow the system appearance.",
+          "$ref": "#/$defs/ThemeConfig",
+          "default": {
+            "dark_theme": "Catppuccin Macchiato",
+            "light_theme": "Catppuccin Latte",
+            "mode": "desktop",
+            "theme": "Catppuccin Macchiato"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConfigFileVersion": {
+      "description": "The version of the configuration file format.",
+      "type": "integer",
+      "const": 1
+    },
+    "ConfirmClose": {
+      "description": "When closing more than one tab at once asks first. Only the application's own commands can ask before quitting; the system can quit it anyway.",
+      "oneOf": [
+        {
+          "description": "Nothing asks.",
+          "type": "string",
+          "const": "never"
+        },
+        {
+          "description": "Closing a window with more than one tab asks.",
+          "type": "string",
+          "const": "close-window"
+        },
+        {
+          "description": "Quitting with more than one tab open, across all windows, asks.",
+          "type": "string",
+          "const": "quit"
+        },
+        {
+          "description": "As quitting, but only when the tabs won't be restored at the next start.",
+          "type": "string",
+          "const": "quit-when-not-restored"
+        },
+        {
+          "description": "Both closing a window and quitting ask.",
+          "type": "string",
+          "const": "close-window-or-quit"
+        }
+      ]
+    },
+    "EditorConfig": {
+      "description": "The text editor files open in, the `[editor]` table of the configuration file.",
+      "type": "object",
+      "properties": {
+        "program": {
+          "description": "A program or, on macOS, an application, without arguments. Empty for the system's choice.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "HighlightRuleConfig": {
+      "description": "A rule that styles log rows, or the text in them, that match a pattern; one `[[highlight_rules]]` entry of the configuration file.",
+      "type": "object",
+      "properties": {
+        "background": {
+          "description": "The background color, as a color or a theme color; absent to keep the current background.",
+          "type": "string"
+        },
+        "bold": {
+          "description": "Whether the styled text is bold.",
+          "type": "boolean",
+          "default": false
+        },
+        "case_sensitive": {
+          "description": "Letter case must match.",
+          "$ref": "#/$defs/Toggle",
+          "default": false
+        },
+        "enabled": {
+          "description": "Whether the rule is applied.",
+          "type": "boolean",
+          "default": true
+        },
+        "foreground": {
+          "description": "The text color, as a color or a theme color; absent to keep the current color.",
+          "type": "string"
+        },
+        "id": {
+          "description": "A stable identifier, unique among the rules.",
+          "type": "string"
+        },
+        "is_regex": {
+          "description": "The pattern is a regular expression rather than plain text.",
+          "$ref": "#/$defs/Toggle",
+          "default": false
+        },
+        "name": {
+          "description": "The name the user gave the rule. A default rule that keeps its default name also has `name_key`, and is shown with that translation instead.",
+          "type": "string"
+        },
+        "name_key": {
+          "description": "The localization key of a default rule's name, so the name follows the display language. Cleared when the user renames the rule.",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "The text or regular expression to match.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Whether the rule styles the whole row or only the matched text.",
+          "$ref": "#/$defs/HighlightScope",
+          "default": "row"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "pattern"
+      ]
+    },
+    "HighlightScope": {
+      "description": "What a highlight rule styles.",
+      "oneOf": [
+        {
+          "description": "The whole row: tint, level stripe and text color, with the matched text emphasized.",
+          "type": "string",
+          "const": "row"
+        },
+        {
+          "description": "Only the matched text: its color and background; the rest of the row is left as it is.",
+          "type": "string",
+          "const": "match"
+        }
+      ]
+    },
+    "LogSizeLimit": {
+      "description": "The size at which a log file is full. As a number, it is in bytes.",
+      "oneOf": [
+        {
+          "description": "1 MB.",
+          "type": "string",
+          "const": "1MB"
+        },
+        {
+          "description": "5 MB.",
+          "type": "string",
+          "const": "5MB"
+        },
+        {
+          "description": "10 MB.",
+          "type": "string",
+          "const": "10MB"
+        },
+        {
+          "description": "20 MB.",
+          "type": "string",
+          "const": "20MB"
+        },
+        {
+          "description": "25 MB.",
+          "type": "string",
+          "const": "25MB"
+        },
+        {
+          "description": "50 MB.",
+          "type": "string",
+          "const": "50MB"
+        },
+        {
+          "description": "100 MB.",
+          "type": "string",
+          "const": "100MB"
+        },
+        {
+          "description": "One of these sizes in bytes.",
+          "type": "integer",
+          "enum": [
+            1048576,
+            5242880,
+            10485760,
+            20971520,
+            26214400,
+            52428800,
+            104857600
+          ]
+        }
+      ]
+    },
+    "LogViewConfig": {
+      "description": "How file content is shown and followed, the `[log_view]` table of the configuration file.",
+      "type": "object",
+      "properties": {
+        "ansi": {
+          "description": "What to do with ANSI color escape sequences in file content.",
+          "$ref": "#/$defs/AnsiMode",
+          "default": "render"
+        },
+        "follow_tail": {
+          "description": "Whether a new tab scrolls to new lines as the file grows.",
+          "type": "boolean",
+          "default": true
+        },
+        "font_family": {
+          "description": "Font of file content; absent to use the theme's monospace font.",
+          "type": "string"
+        },
+        "font_size": {
+          "description": "Font size of file content in pixels, from 11 to 20.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 13,
+          "maximum": 20,
+          "minimum": 11
+        },
+        "row_density": {
+          "description": "How tall log rows are.",
+          "$ref": "#/$defs/RowDensity",
+          "default": "normal"
+        },
+        "show_whitespace": {
+          "description": "Mark tabs in file content with an arrow.",
+          "type": "boolean",
+          "default": false
+        },
+        "tab_width": {
+          "description": "Columns between tab stops when tabs in file content are expanded.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 4,
+          "maximum": 16,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "LoggingConfig": {
+      "description": "Where and how diagnostic messages are logged.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The name of the log file.",
+          "type": "string",
+          "default": "watchtower.log"
+        },
+        "format": {
+          "description": "How messages are formatted.",
+          "$ref": "#/$defs/LoggingFormat",
+          "default": "compact"
+        },
+        "level": {
+          "description": "The most detailed level of message written.",
+          "$ref": "#/$defs/LoggingLevel",
+          "default": "info"
+        },
+        "logging_path": {
+          "description": "Where logs are written; absent for the application's log folder.",
+          "type": "string"
+        },
+        "max_log_files": {
+          "description": "How many log files are kept; older ones are deleted.",
+          "type": "integer",
+          "format": "uint",
+          "default": 5,
+          "minimum": 0
+        },
+        "max_log_size": {
+          "description": "The size at which a log file is full, if the rotation uses it.",
+          "$ref": "#/$defs/LogSizeLimit",
+          "default": "10MB"
+        },
+        "rotation": {
+          "description": "When a new log file is started.",
+          "$ref": "#/$defs/RotationType",
+          "default": "size-and-daily"
+        },
+        "timestamp_format": {
+          "description": "How the time of each message is written.",
+          "$ref": "#/$defs/TimestampFormat",
+          "default": "%Y-%m-%dT%H:%M:%S%.6f%:z"
+        },
+        "tracing_span": {
+          "description": "Which span events are logged.",
+          "$ref": "#/$defs/TracingSpan",
+          "default": "None"
+        }
+      },
+      "additionalProperties": false
+    },
+    "LoggingFormat": {
+      "description": "How diagnostic messages are formatted.",
+      "oneOf": [
+        {
+          "description": "One line per message.",
+          "type": "string",
+          "const": "compact"
+        },
+        {
+          "description": "Several lines per message, for reading.",
+          "type": "string",
+          "const": "pretty"
+        },
+        {
+          "description": "One JSON object per line.",
+          "type": "string",
+          "const": "json"
+        }
+      ]
+    },
+    "LoggingLevel": {
+      "description": "The most detailed level of diagnostic messages written.",
+      "oneOf": [
+        {
+          "description": "Nothing is logged.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Everything, including the most detailed tracing.",
+          "type": "string",
+          "const": "trace"
+        },
+        {
+          "description": "Debugging messages and above.",
+          "type": "string",
+          "const": "debug"
+        },
+        {
+          "description": "Informational messages and above.",
+          "type": "string",
+          "const": "info"
+        },
+        {
+          "description": "Warnings and errors.",
+          "type": "string",
+          "const": "warn"
+        },
+        {
+          "description": "Errors only.",
+          "type": "string",
+          "const": "error"
+        }
+      ]
+    },
+    "MissingRecentFiles": {
+      "description": "What happens to recent files that no longer exist.",
+      "oneOf": [
+        {
+          "description": "They stay in the list, marked as missing.",
+          "type": "string",
+          "const": "keep"
+        },
+        {
+          "description": "They are taken out of the list when the application starts.",
+          "type": "string",
+          "const": "remove-on-startup"
+        }
+      ]
+    },
+    "OpenFilesIn": {
+      "description": "Where files from the command line, or dropped on a window, open.",
+      "oneOf": [
+        {
+          "description": "In new tabs of the window used last, or of the window they were dropped on.",
+          "type": "string",
+          "const": "new-tab"
+        },
+        {
+          "description": "In a new window of their own.",
+          "type": "string",
+          "const": "new-window"
+        }
+      ]
+    },
+    "RecentFilesConfig": {
+      "description": "The list of recently opened files, the `[recent_files]` table of the configuration file.",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "description": "How many files are remembered, from 1 to 100.",
+          "type": "integer",
+          "format": "uint",
+          "default": 10,
+          "maximum": 100,
+          "minimum": 1
+        },
+        "missing": {
+          "description": "What happens to files that no longer exist.",
+          "$ref": "#/$defs/MissingRecentFiles",
+          "default": "keep"
+        },
+        "remember": {
+          "description": "Whether opened files are remembered at all.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "RotationType": {
+      "description": "When a new log file is started. Days are in UTC.",
+      "oneOf": [
+        {
+          "description": "Each day.",
+          "type": "string",
+          "const": "daily"
+        },
+        {
+          "description": "When the file is full.",
+          "type": "string",
+          "const": "size"
+        },
+        {
+          "description": "Each day, and when the file is full.",
+          "type": "string",
+          "const": "size-and-daily"
+        }
+      ]
+    },
+    "RowDensity": {
+      "description": "How tall log rows are relative to the content font size.",
+      "oneOf": [
+        {
+          "description": "Short rows, so more lines fit.",
+          "type": "string",
+          "const": "compact"
+        },
+        {
+          "description": "The default row height.",
+          "type": "string",
+          "const": "normal"
+        },
+        {
+          "description": "Tall rows, with more space between lines.",
+          "type": "string",
+          "const": "relaxed"
+        }
+      ]
+    },
+    "SearchConfig": {
+      "description": "How a search starts, the `[search]` table of the configuration file.",
+      "type": "object",
+      "properties": {
+        "all_files": {
+          "description": "Whether a window searches all of its files, instead of one, from when its first is opened. A restored window keeps what it had.",
+          "$ref": "#/$defs/Toggle",
+          "default": false
+        },
+        "live": {
+          "description": "Whether lines added to the file are searched as they arrive. Separate from following the tail.",
+          "$ref": "#/$defs/Toggle",
+          "default": false
+        },
+        "regex": {
+          "description": "Whether the query is a regular expression.",
+          "$ref": "#/$defs/Toggle",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionRestore": {
+      "description": "What the application restores when it starts without files to open.",
+      "oneOf": [
+        {
+          "description": "The windows and tabs that were open when it last quit.",
+          "type": "string",
+          "const": "previous-windows"
+        },
+        {
+          "description": "One empty window, which lists the recent files.",
+          "type": "string",
+          "const": "empty-window"
+        }
+      ]
+    },
+    "ShortcutDisplay": {
+      "description": "How keys are written on macOS: `⇧⌘F` or `Shift+Cmd+F`. Other platforms always use text.",
+      "oneOf": [
+        {
+          "description": "The macOS modifier symbols, such as `⇧⌘F`.",
+          "type": "string",
+          "const": "symbols"
+        },
+        {
+          "description": "Modifier names, such as `Shift+Cmd+F`.",
+          "type": "string",
+          "const": "text"
+        }
+      ]
+    },
+    "ShortcutsConfig": {
+      "description": "Keyboard shortcuts, the `[shortcuts]` table of the configuration file: how keys are written, and the shortcuts the user changed in `[shortcuts.keys]`.\n\nEach key of `[shortcuts.keys]` is a shortcut id such as `view.zoom_in`, and each value the list of accelerators that trigger it, such as `[\"Mod+K\"]`. Only shortcuts the user changed are stored: a missing id uses the platform default, and an empty list leaves the shortcut unbound.\n\nValues are kept as text and checked when the shortcuts are applied, so a typo disables one entry rather than the whole file. Unknown ids are kept, so a newer version's shortcuts survive running an older one.",
+      "type": "object",
+      "properties": {
+        "display": {
+          "description": "How the Keyboard shortcuts page and the menus write keys on macOS.",
+          "$ref": "#/$defs/ShortcutDisplay",
+          "default": "symbols"
+        },
+        "keys": {
+          "description": "The changed shortcuts: each id with its list of keys. An empty list removes the shortcut.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "StartupConfig": {
+      "description": "How the application starts, the `[startup]` table of the configuration file.",
+      "type": "object",
+      "properties": {
+        "restore_search": {
+          "description": "Whether restored tabs get back their search: the query, its options, and whether the search pane was shown and the tail followed.",
+          "type": "boolean",
+          "default": true
+        },
+        "session_restore": {
+          "description": "What to restore when no files are given on the command line.",
+          "$ref": "#/$defs/SessionRestore",
+          "default": "previous-windows"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ThemeConfig": {
+      "description": "Which theme the window uses.",
+      "type": "object",
+      "properties": {
+        "dark_theme": {
+          "description": "The theme used when the system appearance is dark.",
+          "type": "string",
+          "default": "Catppuccin Macchiato"
+        },
+        "light_theme": {
+          "description": "The theme used when the system appearance is light.",
+          "type": "string",
+          "default": "Catppuccin Latte"
+        },
+        "mode": {
+          "description": "What decides the theme.",
+          "$ref": "#/$defs/ThemeSource",
+          "default": "desktop"
+        },
+        "theme": {
+          "description": "The theme used when `mode` is `fixed`.",
+          "type": "string",
+          "default": "Catppuccin Macchiato"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ThemeSource": {
+      "description": "What decides the theme the window uses.",
+      "oneOf": [
+        {
+          "description": "The desktop's own colors and fonts. Where it has none to offer, the same as `System`.",
+          "type": "string",
+          "const": "desktop"
+        },
+        {
+          "description": "The light or the dark theme, following the system appearance.",
+          "type": "string",
+          "const": "system"
+        },
+        {
+          "description": "Always the same theme.",
+          "type": "string",
+          "const": "fixed"
+        }
+      ]
+    },
+    "TimestampFormat": {
+      "description": "A strftime format, such as `%H:%M:%S`.",
+      "type": "string"
+    },
+    "Toggle": {
+      "description": "Whether something that can be turned on and off is on. Files store it as `true` or `false`.",
+      "type": "boolean"
+    },
+    "TracingSpan": {
+      "description": "`None`, `All`, or any of the other events joined with `|`, such as `New | Close`.",
+      "type": "string",
+      "pattern": "^(None|All|(New|Enter|Exit|Close)( *\\| *(New|Enter|Exit|Close))*)$"
+    },
+    "WindowsConfig": {
+      "description": "How the main windows behave, the `[windows]` table of the configuration file.",
+      "type": "object",
+      "properties": {
+        "confirm_close": {
+          "description": "When closing more than one tab at once asks first: closing a window, quitting, both or neither.",
+          "$ref": "#/$defs/ConfirmClose",
+          "default": "close-window"
+        },
+        "keep_running": {
+          "description": "Whether the application keeps running once its last window closes. Only macOS does this; elsewhere the application quits.",
+          "type": "boolean",
+          "default": false
+        },
+        "open_files_in": {
+          "description": "Where files from the command line, or dropped on a window, open.",
+          "$ref": "#/$defs/OpenFilesIn",
+          "default": "new-tab"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

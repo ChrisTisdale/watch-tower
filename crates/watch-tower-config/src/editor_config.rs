@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 /// The text editor files open in, the `[editor]` table of the configuration
 /// file.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct EditorConfig {
     /// A program or, on macOS, an application, without arguments. Empty for

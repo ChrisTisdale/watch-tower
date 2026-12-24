@@ -13,10 +13,16 @@ edition = { workspace = true }
 [lints]
 workspace = true
 
+[features]
+default = []
+schema = ["dep:schemars", "dep:serde_json", "watch-tower-text/schema"]
+
 [dependencies]
 bitflags = { workspace = true }
 jiff = { workspace = true }
+schemars = { workspace = true, optional = true }
 serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
 snafu = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }

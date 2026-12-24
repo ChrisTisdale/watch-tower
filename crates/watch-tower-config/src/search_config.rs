@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 /// How a search starts, the `[search]` table of the configuration
 /// file.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct SearchConfig {
     /// Whether lines added to the file are searched as they arrive. Separate

@@ -23,6 +23,7 @@ use std::ops::Range;
 
 /// What to do with ANSI color escape sequences in file content.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum AnsiMode {
     /// Show the colors, mapped to the theme's palette.

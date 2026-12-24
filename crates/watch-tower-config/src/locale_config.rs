@@ -24,8 +24,9 @@ pub const SYSTEM_NUMBER_FORMAT: &str = "system";
 
 /// The display language and how numbers are formatted.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LocaleConfig {
-    /// The display language, such as `de`; `None` follows the system language.
+    /// The display language, such as `de`; absent to follow the system language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
     /// Absent to match the display language, `system` for the system region,

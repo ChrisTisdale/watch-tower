@@ -75,5 +75,19 @@
     "args": ["xtask", "licenses", "--check"],
     "cwd": "$ZED_WORKTREE_ROOT",
     "save": "all"
+  },
+  {
+    "label": "Generate config schema",
+    "command": "cargo",
+    "args": ["xtask", "schema"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all"
+  },
+  {
+    "label": "Check config schema",
+    "command": "cargo",
+    "args": ["xtask", "schema", "--check"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all"
   }
 ]

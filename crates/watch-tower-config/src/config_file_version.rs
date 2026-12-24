@@ -30,6 +30,16 @@ pub enum ConfigFileVersion {
     V1 = 1,
 }
 
+impl ConfigFileVersion {
+    /// Where the JSON schema of this version is published.
+    #[must_use]
+    pub const fn schema_url(self) -> &'static str {
+        match self {
+            Self::V1 => "https://raw.githubusercontent.com/ChrisTisdale/watch-tower/main/docs/config.v1.schema.json",
+        }
+    }
+}
+
 impl Display for ConfigFileVersion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -73,6 +83,21 @@ impl Serialize for ConfigFileVersion {
 impl<'de> Deserialize<'de> for ConfigFileVersion {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(StringOrI64Visitor::<Self>::new(VERSIONS))
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for ConfigFileVersion {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ConfigFileVersion".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "The version of the configuration file format.",
+            "type": "integer",
+            "const": Self::V1,
+        })
     }
 }
 

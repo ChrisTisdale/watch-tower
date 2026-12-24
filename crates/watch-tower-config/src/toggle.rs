@@ -23,6 +23,8 @@ use std::ops::Not;
 /// Whether something that can be turned on and off is on. Files store it as
 /// `true` or `false`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(from = "bool"))]
 pub enum Toggle {
     /// It is turned off.
     #[default]

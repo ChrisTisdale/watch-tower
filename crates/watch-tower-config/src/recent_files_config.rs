@@ -38,11 +38,13 @@ config_enum! {
 /// The list of recently opened files, the `[recent_files]` table of the
 /// configuration file.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct RecentFilesConfig {
     /// Whether opened files are remembered at all.
     pub remember: bool,
     /// How many files are remembered, from 1 to 100.
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = MAX_RECENT_FILES_LIMIT)))]
     pub limit: usize,
     /// What happens to files that no longer exist.
     pub missing: MissingRecentFiles,
