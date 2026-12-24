@@ -133,7 +133,7 @@ fn json_writes_typed_values() {
         ),
         r#""fields":{"message":"bell \u0007","text":"a \"b\"","debug":"Some(1)","yes":true,"ratio":0.5,"#.to_owned(),
         r#""error":"top","error.sources":["cause"]},"#.to_owned(),
-        format!(r#""target":"{TARGET}","filename":"{FILE}","line_number":{line},"#),
+        format!(r#""target":"{TARGET}","filename":{FILE:?},"line_number":{line},"#),
         format!(r#""span":{{"name":"inner"}},"spans":[{outer},{{"name":"inner"}}],"#),
         format!(r#""threadName":"{name}","threadId":"{id:?}"}}"#),
     ];
