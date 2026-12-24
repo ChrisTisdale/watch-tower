@@ -17,9 +17,11 @@
  */
 
 use tracing::error;
+use watch_tower_config::finish_logging;
 
 pub fn exit_with(message: &str) -> ! {
     error!(message, "Can't run");
     eprintln!("{message}");
+    finish_logging();
     std::process::exit(1);
 }

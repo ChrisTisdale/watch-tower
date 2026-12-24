@@ -41,15 +41,16 @@ mod window;
 
 use tracing::{debug, error};
 use watch_tower_cli::CliError;
-use watch_tower_config::error_field;
+use watch_tower_config::{error_field, finish_logging};
 
 #[snafu::report]
 fn main() -> Result<(), CliError> {
-    logging::start_logging();
+    let _logging = logging::start_logging();
     match command::run() {
         Ok(()) => Ok(()),
         Err(CliError::Parse { source }) => {
             debug!(kind = %source.kind(), "Exiting with the command line's help or error");
+            finish_logging();
             source.exit()
         }
         Err(e) => {

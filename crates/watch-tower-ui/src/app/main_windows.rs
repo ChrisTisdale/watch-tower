@@ -885,6 +885,7 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
                     // Without a window there is nothing to show the error in, and on
                     // macOS quitting doesn't return to `main`, so report it and exit.
                     eprintln!("Watch Tower couldn't open its window: {err:#}");
+                    watch_tower_config::finish_logging();
                     std::process::exit(1);
                 }
             }

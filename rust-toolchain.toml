@@ -1,5 +1,5 @@
 [toolchain]
 # Keep in step with `rust-version` in the root Cargo.toml.
-channel = "1.100.1"
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

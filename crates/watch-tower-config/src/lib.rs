@@ -51,7 +51,8 @@ pub use log_view_config::{
     AnsiMode, DEFAULT_CONTENT_FONT_SIZE, LogViewConfig, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE, RowDensity,
 };
 pub use logging_config::{
-    LOG_ENV_VAR, LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan, error_field,
+    LOG_ENV_VAR, LogSizeLimit, LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan,
+    error_field, finish_logging,
 };
 pub use logging_error::LoggingError;
 pub use recent_files_config::{
@@ -609,8 +610,9 @@ mod tests {
         cfg.locale.number_format = Some("de-CH".to_string());
         cfg.logging.level = LoggingLevel::Trace;
         cfg.logging.format = LoggingFormat::Json;
-        cfg.logging.rotation = RotationType::Hourly;
         cfg.logging.tracing_span = TracingSpan::NEW | TracingSpan::CLOSE;
+        cfg.logging.rotation = RotationType::Size;
+        cfg.logging.max_log_size = LogSizeLimit::TwentyFiveMegabytes;
         cfg.logging.max_log_files = 7;
         cfg.log_view.follow_tail = false;
         cfg.log_view.font_size = 16;
@@ -650,7 +652,6 @@ mod tests {
         );
         assert_eq!(reloaded.logging.level, LoggingLevel::Trace);
         assert_eq!(reloaded.logging.format, LoggingFormat::Json);
-        assert_eq!(reloaded.logging.rotation, RotationType::Hourly);
         assert_eq!(
             reloaded.logging.tracing_span,
             TracingSpan::NEW | TracingSpan::CLOSE

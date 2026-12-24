@@ -28,23 +28,25 @@ use serde::{Deserialize, Deserializer, Serialize};
 use snafu::ResultExt;
 use std::env;
 use std::fmt::{self, Display};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use tracing::level_filters::LevelFilter;
 use tracing::{debug, subscriber, warn};
-use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_log::{LogTracer, log};
 use tracing_subscriber::filter::Targets;
-use tracing_subscriber::fmt::FormatEvent;
 use tracing_subscriber::fmt::format::{FmtSpan, Writer};
 use tracing_subscriber::fmt::time::FormatTime;
+use tracing_subscriber::fmt::{FormatEvent, MakeWriter};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{Layer, Registry, reload};
 use watch_tower_directories::AppDirectories;
-use watch_tower_log::{CompactLine, JsonLine, NoFieldText, PrettyLines, ProcessTimer, SpanFields};
+use watch_tower_log::{
+    CompactLine, JsonLine, NoFieldText, NonBlocking, PrettyLines, ProcessTimer, RollingLogFile, Rotation, SpanFields,
+    WorkerGuard, in_background,
+};
 
 const SPANS: &str = "none or new or enter or exit or close or all";
 
@@ -113,9 +115,6 @@ fn most_detailed(filter: &Targets) -> LevelFilter {
 
 const DEFAULT_LOG_FILE: &str = "watchtower.log";
 
-/// Every log file ends in this, so retention never deletes other files.
-const LOG_FILE_SUFFIX: &str = "log";
-
 config_enum! {
     /// The most detailed level of diagnostic messages written.
     pub enum LoggingLevel("log level") {
@@ -126,9 +125,9 @@ config_enum! {
         /// Debugging messages and above.
         Debug = 2 => "debug",
         /// Informational messages and above.
+        #[default]
         Info = 3 => "info",
         /// Warnings and errors.
-        #[default]
         Warn = 4 => "warn",
         /// Errors only.
         Error = 5 => "error",
@@ -304,26 +303,6 @@ impl Display for TracingSpan {
 }
 
 config_enum! {
-    /// How often a new diagnostic log file is started, by UTC.
-    pub enum RotationType("log rotation") {
-        /// A new file each hour.
-        Hourly = 1 => "hourly",
-        /// A new file each day.
-        #[default]
-        Daily = 2 => "daily",
-    }
-}
-
-impl From<RotationType> for Rotation {
-    fn from(value: RotationType) -> Self {
-        match value {
-            RotationType::Hourly => Self::HOURLY,
-            RotationType::Daily => Self::DAILY,
-        }
-    }
-}
-
-config_enum! {
     /// How diagnostic messages are formatted.
     pub enum LoggingFormat("log format") {
         /// One line per message.
@@ -336,37 +315,89 @@ config_enum! {
     }
 }
 
-type LoggingLayer = Box<dyn Layer<Registry> + Send + Sync>;
-type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
-type ReloadHandle = reload::Handle<LoggingLayer, Registry>;
-
-static LOGGER: OnceLock<Mutex<ReloadHandle>> = OnceLock::new();
-
-#[derive(Clone)]
-struct DynamicWriter(SharedWriter);
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for DynamicWriter {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
+config_enum! {
+    /// When a new log file is started. Days are in UTC.
+    pub enum RotationType("log rotation") {
+        /// Each day.
+        Daily = 1 => "daily",
+        /// When the file is full.
+        Size = 2 => "size",
+        /// Each day, and when the file is full.
+        #[default]
+        SizeAndDaily = 3 => "size-and-daily",
     }
 }
 
-impl Write for DynamicWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .map_err(|_| io::Error::other("logging writer poisoned"))?
-            .write(buf)
+impl RotationType {
+    /// Whether [`LoggingConfig::max_log_size`] applies.
+    #[must_use]
+    pub const fn uses_size(self) -> bool {
+        match self {
+            Self::Daily => false,
+            Self::Size | Self::SizeAndDaily => true,
+        }
+    }
+}
+
+config_enum! {
+    /// The size at which a log file is full. As a number, it is in bytes.
+    pub enum LogSizeLimit("log size limit") {
+        /// 1 MB.
+        OneMegabyte = 1_048_576 => "1MB",
+        /// 5 MB.
+        FiveMegabytes = 5_242_880 => "5MB",
+        /// 10 MB.
+        #[default]
+        TenMegabytes = 10_485_760 => "10MB",
+        /// 20 MB.
+        TwentyMegabytes = 20_971_520 => "20MB",
+        /// 25 MB.
+        TwentyFiveMegabytes = 26_214_400 => "25MB",
+        /// 50 MB.
+        FiftyMegabytes = 52_428_800 => "50MB",
+        /// 100 MB.
+        OneHundredMegabytes = 104_857_600 => "100MB",
+    }
+}
+
+impl LogSizeLimit {
+    /// The limit in megabytes.
+    #[must_use]
+    pub const fn megabytes(self) -> u64 {
+        match self {
+            Self::OneMegabyte => 1,
+            Self::FiveMegabytes => 5,
+            Self::TenMegabytes => 10,
+            Self::TwentyMegabytes => 20,
+            Self::TwentyFiveMegabytes => 25,
+            Self::FiftyMegabytes => 50,
+            Self::OneHundredMegabytes => 100,
+        }
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.0
-            .lock()
-            .map_err(|_| io::Error::other("logging writer poisoned"))?
-            .flush()
+    const fn bytes(self) -> u64 {
+        self.megabytes() * 1024 * 1024
     }
+}
+
+type LoggingLayer = Box<dyn Layer<Registry> + Send + Sync>;
+type ReloadHandle = reload::Handle<LoggingLayer, Registry>;
+
+struct Logger {
+    handle: ReloadHandle,
+    guard: Option<WorkerGuard>,
+}
+
+static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
+
+/// Writes out the messages still queued. Call it last before the process ends:
+/// later messages are lost.
+pub fn finish_logging() {
+    // Not `lock`: a panic while the logger is being changed gets here too.
+    let guard = LOGGER
+        .get()
+        .and_then(|logger| logger.try_lock().ok()?.guard.take());
+    drop(guard);
 }
 
 const fn default_max_log_files() -> usize {
@@ -445,9 +476,12 @@ pub struct LoggingConfig {
     /// The most detailed level of message written.
     #[serde(default)]
     pub level: LoggingLevel,
-    /// How often a new log file is started.
+    /// When a new log file is started.
     #[serde(default)]
     pub rotation: RotationType,
+    /// The size at which a log file is full, if the rotation uses it.
+    #[serde(default)]
+    pub max_log_size: LogSizeLimit,
     /// How messages are formatted.
     #[serde(default)]
     pub format: LoggingFormat,
@@ -482,22 +516,22 @@ impl LoggingConfig {
     /// log file can't be opened.
     pub fn setup_logger(&self, app_directories: Option<&AppDirectories>) -> Result<(), LoggingError> {
         let filter = self.filter();
-        let (writer, writer_error) = match app_directories
+        let ((writer, guard), writer_error) = match app_directories
             .ok_or(LoggingError::NoLogDirectory)
             .and_then(|dirs| self.build_writer(dirs, &filter))
         {
             Ok(writer) => (writer, None),
-            Err(err) => {
-                let stderr: Box<dyn Write + Send> = Box::new(io::stderr());
-                (stderr, Some(err))
-            }
+            Err(err) => (in_background(io::stderr()), Some(err)),
         };
         let max_level = most_detailed(&filter);
-        let layer = self.build_layer(filter, DynamicWriter(Arc::new(Mutex::new(writer))));
+        let layer = self.build_layer(filter, writer);
         let (layer, handle) = reload::Layer::new(layer);
         subscriber::set_global_default(Registry::default().with(layer)).context(SetGlobalDefaultSnafu)?;
         LOGGER
-            .set(Mutex::new(handle))
+            .set(Mutex::new(Logger {
+                handle,
+                guard: Some(guard),
+            }))
             .map_err(|_| LoggingError::AlreadyInitialized)?;
         LogTracer::builder()
             .with_max_level(log::LevelFilter::from(LoggingLevel::from(max_level)))
@@ -524,14 +558,16 @@ impl LoggingConfig {
     /// can't be opened, or the logger can't be swapped.
     pub fn reconfigure(&self, app_directories: &AppDirectories) -> Result<(), LoggingError> {
         let logger = LOGGER.get().ok_or(LoggingError::NotInitialized)?;
-        let logger = logger.lock().map_err(|_| LoggingError::ReloadFailed)?;
+        let mut logger = logger.lock().map_err(|_| LoggingError::ReloadFailed)?;
         let filter = self.filter();
         let max_level = most_detailed(&filter);
-        let writer = Arc::new(Mutex::new(self.build_writer(app_directories, &filter)?));
-        let layer = self.build_layer(filter, DynamicWriter(writer));
+        let (writer, guard) = self.build_writer(app_directories, &filter)?;
+        let layer = self.build_layer(filter, writer);
         logger
+            .handle
             .reload(layer)
             .map_err(|_| LoggingError::ReloadFailed)?;
+        logger.guard = Some(guard);
         drop(logger);
         log::set_max_level(log::LevelFilter::from(LoggingLevel::from(max_level)));
         Ok(())
@@ -570,15 +606,18 @@ impl LoggingConfig {
         &self,
         app_directories: &AppDirectories,
         filter: &Targets,
-    ) -> Result<Box<dyn Write + Send>, LoggingError> {
+    ) -> Result<(NonBlocking, WorkerGuard), LoggingError> {
         if most_detailed(filter) == LevelFilter::OFF {
-            Ok(Box::new(io::sink()))
+            Ok(in_background(io::sink()))
         } else {
-            Ok(Box::new(self.rolling_appender(app_directories)?))
+            Ok(in_background(self.open_log_file(app_directories)?))
         }
     }
 
-    fn build_layer(&self, filter: Targets, writer: DynamicWriter) -> LoggingLayer {
+    fn build_layer<W>(&self, filter: Targets, writer: W) -> LoggingLayer
+    where
+        W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+    {
         let time = self.timestamp_format.clone();
         match self.format {
             LoggingFormat::Compact => self.layer_of(CompactLine(ProcessTimer(time)), filter, writer),
@@ -587,9 +626,10 @@ impl LoggingConfig {
         }
     }
 
-    fn layer_of<E>(&self, format: E, filter: Targets, writer: DynamicWriter) -> LoggingLayer
+    fn layer_of<E, W>(&self, format: E, filter: Targets, writer: W) -> LoggingLayer
     where
         E: FormatEvent<Registry, NoFieldText> + Send + Sync + 'static,
+        W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
     {
         filter
             .and_then(SpanFields)
@@ -604,7 +644,7 @@ impl LoggingConfig {
             .boxed()
     }
 
-    fn rolling_appender(&self, app_directories: &AppDirectories) -> Result<RollingFileAppender, LoggingError> {
+    fn open_log_file(&self, app_directories: &AppDirectories) -> Result<RollingLogFile, LoggingError> {
         let log_dir = self
             .logging_path
             .as_ref()
@@ -612,13 +652,22 @@ impl LoggingConfig {
         Self::absolute(log_dir)?;
         let dir = self.log_directory(app_directories);
         Self::create_directory_if_necessary(&dir).context(CreateLogDirectorySnafu { path: &dir })?;
-        RollingFileAppender::builder()
-            .rotation(self.rotation.into())
-            .max_log_files(self.max_log_files)
-            .filename_prefix(Self::log_file_prefix(&self.file))
-            .filename_suffix(LOG_FILE_SUFFIX)
-            .build(&dir)
-            .context(CreateAppenderSnafu { path: dir })
+        RollingLogFile::open(
+            &dir,
+            &Self::log_file_prefix(&self.file),
+            self.file_rotation(),
+            self.max_log_files,
+        )
+        .context(CreateAppenderSnafu { path: dir })
+    }
+
+    const fn file_rotation(&self) -> Rotation {
+        let max_bytes = self.max_log_size.bytes();
+        match self.rotation {
+            RotationType::Daily => Rotation::Daily,
+            RotationType::Size => Rotation::Size(max_bytes),
+            RotationType::SizeAndDaily => Rotation::SizeAndDaily(max_bytes),
+        }
     }
 
     fn log_file_prefix(path: &Path) -> String {
@@ -667,6 +716,7 @@ impl Default for LoggingConfig {
         Self {
             level: LoggingLevel::default(),
             rotation: RotationType::default(),
+            max_log_size: LogSizeLimit::default(),
             format: LoggingFormat::default(),
             file: default_logging_file(),
             timestamp_format: TimestampFormat::default(),
@@ -687,7 +737,8 @@ mod tests {
     fn logging_configuration_roundtrips_and_missing_fields_default() {
         let config = LoggingConfig {
             level: LoggingLevel::Debug,
-            rotation: RotationType::Hourly,
+            rotation: RotationType::Daily,
+            max_log_size: LogSizeLimit::FiftyMegabytes,
             format: LoggingFormat::Json,
             file: PathBuf::from("nested/diagnostics.log"),
             logging_path: Some(PathBuf::from("logs")),
@@ -705,6 +756,49 @@ mod tests {
             LoggingConfig::default()
         );
         assert!(toml::from_str::<LoggingConfig>("level = 'invalid'").is_err());
+    }
+
+    #[rstest]
+    #[case("'20MB'")]
+    #[case("'20mb'")]
+    #[case("20971520")]
+    fn a_log_size_is_read_with_its_unit_or_in_bytes(#[case] size: &str) {
+        let config: LoggingConfig = toml::from_str(&format!("max_log_size = {size}")).unwrap();
+        assert_eq!(config.max_log_size, LogSizeLimit::TwentyMegabytes);
+        assert!(
+            toml::to_string(&config)
+                .unwrap()
+                .contains("max_log_size = \"20MB\"")
+        );
+    }
+
+    #[rstest]
+    #[case("20")]
+    #[case("'20'")]
+    #[case("'21MB'")]
+    #[case("'20GB'")]
+    fn other_log_sizes_are_invalid(#[case] size: &str) {
+        let err = toml::from_str::<LoggingConfig>(&format!("max_log_size = {size}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid log size limit: 2"), "{err}");
+    }
+
+    #[test]
+    fn log_size_names_and_numbers_match_their_sizes() {
+        for &size in LogSizeLimit::ALL {
+            assert_eq!(size.name(), format!("{}MB", size.megabytes()));
+            let bytes = i64::try_from(size.bytes()).unwrap();
+            assert_eq!(LogSizeLimit::try_from(bytes).unwrap(), size);
+        }
+    }
+
+    #[test]
+    fn files_start_each_day_and_at_10_mb_by_default() {
+        assert_eq!(
+            LoggingConfig::default().file_rotation(),
+            Rotation::SizeAndDaily(10 * 1024 * 1024)
+        );
     }
 
     #[test]
@@ -745,7 +839,6 @@ mod tests {
         }
         assert_eq!(LoggingLevel::try_from(0).unwrap(), LoggingLevel::Off);
         assert_eq!(LoggingLevel::try_from(5).unwrap(), LoggingLevel::Error);
-        assert_eq!(RotationType::try_from(1).unwrap(), RotationType::Hourly);
         assert_eq!(LoggingFormat::try_from(3).unwrap(), LoggingFormat::Json);
         assert_eq!(
             "loud".parse::<LoggingLevel>().unwrap_err().to_string(),
@@ -755,14 +848,10 @@ mod tests {
             LoggingFormat::try_from(0).unwrap_err().to_string(),
             "invalid log format: 0 (expected compact or pretty or json)"
         );
-        let config: LoggingConfig = toml::from_str("level = 3\nformat = 'Pretty'\nrotation = 'hourly'").unwrap();
+        let config: LoggingConfig = toml::from_str("level = 3\nformat = 'Pretty'").unwrap();
         assert_eq!(
-            (config.level, config.format, config.rotation),
-            (
-                LoggingLevel::Info,
-                LoggingFormat::Pretty,
-                RotationType::Hourly
-            )
+            (config.level, config.format),
+            (LoggingLevel::Info, LoggingFormat::Pretty)
         );
         assert!(
             toml::to_string(&config)
@@ -776,7 +865,7 @@ mod tests {
     #[case("logs/app.txt", "app")]
     #[case(".b", "b")]
     #[case("", "watchtower")]
-    fn log_files_always_use_a_stem_prefix_and_log_suffix(#[case] file: &str, #[case] prefix: &str) {
+    fn log_files_are_named_after_the_stem(#[case] file: &str, #[case] prefix: &str) {
         assert_eq!(LoggingConfig::log_file_prefix(Path::new(file)), prefix);
     }
 
@@ -967,10 +1056,9 @@ mod tests {
                 format,
                 ..LoggingConfig::default()
             };
-            let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
             config.build_layer(
                 log_filter(config.level, None),
-                DynamicWriter(Arc::new(Mutex::new(writer))),
+                Mutex::new(file.reopen().unwrap()),
             )
         };
         let (reloadable, handle) = reload::Layer::new(layer(from));
@@ -992,8 +1080,7 @@ mod tests {
 
     fn logged_by(config: &LoggingConfig, log: impl FnOnce()) -> String {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
-        let layer = config.build_layer(config.filter(), DynamicWriter(Arc::new(Mutex::new(writer))));
+        let layer = config.build_layer(config.filter(), Mutex::new(file.reopen().unwrap()));
         subscriber::with_default(Registry::default().with(layer), log);
         std::fs::read_to_string(file.path()).unwrap()
     }

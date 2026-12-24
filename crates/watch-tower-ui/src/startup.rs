@@ -28,7 +28,7 @@ use crate::theme;
 use gpui_kit::{App, QuitMode};
 use std::path::PathBuf;
 use tracing::{debug, trace};
-use watch_tower_config::AppConfig;
+use watch_tower_config::{AppConfig, finish_logging};
 use watch_tower_ipc::server::{Requests, Server};
 use watch_tower_localization as localization;
 use watch_tower_platform as app_icon;
@@ -48,6 +48,9 @@ fn on_run(config: AppConfig, mode: Mode, cx: &mut App) {
     theme::init_gpui_kit(cx);
     cx.set_global(AppState::new(config));
     AppState::flush_on_quit(cx);
+    // On macOS, quitting doesn't return to `main`. The future runs after every
+    // quit handler is called, so what those log is still written.
+    cx.on_app_quit(|_| async { finish_logging() }).detach();
 
     theme::init_and_watch(cx);
 

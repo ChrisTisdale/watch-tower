@@ -30,11 +30,14 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Window, div};
 use tracing::debug;
-use watch_tower_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan};
+use watch_tower_config::{
+    LogSizeLimit, LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan,
+};
 use watch_tower_localization::translate;
 
 const LOG_LEVEL: SettingDef = SettingDef::titled("settings-log-level");
 const LOG_ROTATION: SettingDef = SettingDef::titled("settings-log-rotation");
+const LOG_SIZE_LIMIT: SettingDef = SettingDef::titled("settings-log-size-limit");
 const LOG_RETENTION: SettingDef = SettingDef::titled("settings-log-retention");
 const LOG_FORMAT: SettingDef = SettingDef::titled("settings-log-format");
 const TIMESTAMP_FORMAT: SettingDef = SettingDef::new(
@@ -52,8 +55,8 @@ struct TimestampInputHolder {
 }
 
 impl SettingsView {
-    pub(super) fn diagnostics_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingPage {
-        let logging = Self::logging_group(keywords);
+    pub(super) fn diagnostics_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> SettingPage {
+        let logging = Self::logging_group(keywords, cx);
         let advanced = Self::advanced_logging_group(keywords);
         SettingPage::new(translate!("settings-diagnostics"))
             .header_style(&page_header_style())
@@ -61,8 +64,8 @@ impl SettingsView {
             .group(advanced)
     }
 
-    fn logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingGroup {
-        SettingGroup::new()
+    fn logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> SettingGroup {
+        let group = SettingGroup::new()
             .title(translate!("settings-logging"))
             .item(
                 SettingItem::render(|_, _, cx| Self::render_log_level_item(cx)).keywords(keywords(
@@ -82,7 +85,26 @@ impl SettingsView {
                 .keywords(keywords(
                     LOG_ROTATION.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
                 )),
+            );
+        let group = if AppState::config(cx).logging.rotation.uses_size() {
+            group.item(
+                SettingItem::render(|_, _, cx| {
+                    Self::render_logging_choice(
+                        "logging-size-limit",
+                        &LOG_SIZE_LIMIT,
+                        AppState::config(cx).logging.max_log_size,
+                        LogSizeLimit::ALL.to_vec(),
+                        |config, value| config.max_log_size = value,
+                    )
+                })
+                .keywords(keywords(
+                    LOG_SIZE_LIMIT.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
+                )),
             )
+        } else {
+            group
+        };
+        group
             .item(
                 SettingItem::render(|_, _, cx| {
                     let current = AppState::config(cx).logging.max_log_files;
@@ -360,6 +382,30 @@ impl SettingsView {
 mod tests {
     use super::*;
     use gpui_kit::{KeyUpEvent, Keystroke, TestAppContext};
+
+    #[gpui_kit::test]
+    fn the_size_limit_shows_only_when_size_is_used(cx: &TestAppContext) {
+        for &rotation in RotationType::ALL {
+            let mut config = watch_tower_config::AppConfig::default();
+            config.config_mut().logging.rotation = rotation;
+            let titles = std::cell::RefCell::new(Vec::new());
+            cx.update(|cx| {
+                cx.set_global(AppState::new(config));
+                let _page = SettingsView::diagnostics_page(
+                    &|terms| {
+                        titles.borrow_mut().extend(terms);
+                        Vec::new()
+                    },
+                    cx,
+                );
+            });
+            assert!(titles.borrow().contains(&LOG_ROTATION.title()));
+            assert_eq!(
+                titles.borrow().contains(&LOG_SIZE_LIMIT.title()),
+                rotation != RotationType::Daily
+            );
+        }
+    }
 
     struct TestView;
 
