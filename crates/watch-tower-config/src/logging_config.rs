@@ -217,7 +217,7 @@ impl TracingSpan {
 
 impl Default for TracingSpan {
     fn default() -> Self {
-        Self::NONE
+        Self::ENTER | Self::EXIT | Self::CLOSE
     }
 }
 
@@ -845,7 +845,7 @@ mod tests {
         }
         assert_eq!(TracingSpan::NONE.to_string(), "None");
         assert_eq!(TracingSpan::ALL.to_string(), "All");
-        assert_eq!(TracingSpan::default(), TracingSpan::NONE);
+        assert_eq!(TracingSpan::default().to_string(), "Enter | Exit | Close");
         assert_eq!(
             "new | CLOSE".parse::<TracingSpan>().unwrap(),
             TracingSpan::NEW | TracingSpan::CLOSE
