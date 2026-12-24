@@ -41,7 +41,6 @@ enum Value {
     },
 }
 
-/// The fields of an event or a span, in the order they were recorded.
 #[derive(Debug, Clone, Default)]
 pub struct Fields(Vec<(&'static str, Value)>);
 
@@ -196,8 +195,6 @@ impl Display for FieldText<'_> {
     }
 }
 
-/// Text with its terminal control characters escaped, so that a logged
-/// message can't control the terminal it is read in.
 struct Escaped<'a>(&'a str);
 
 impl Display for Escaped<'_> {

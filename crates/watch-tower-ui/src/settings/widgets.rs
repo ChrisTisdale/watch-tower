@@ -71,7 +71,6 @@ impl SettingDef {
         }
     }
 
-    /// A setting whose title and choices say it all.
     pub(super) const fn titled(title_key: &'static str) -> Self {
         Self {
             title_key,
@@ -96,7 +95,7 @@ impl SettingDef {
     }
 }
 
-/// A setting's title beside its control. The description, if any, shows in a card on
+/// A setting's title beside its control. The description shows in a card on
 /// hovering the info button after the title, keeping the rows short. The card,
 /// unlike a tooltip, wraps the description at a set width and stays open while
 /// the pointer is over it.

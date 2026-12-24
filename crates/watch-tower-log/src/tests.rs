@@ -75,7 +75,6 @@ where
     fs::read_to_string(file.path()).unwrap()
 }
 
-/// Logs one event with every kind of value, and returns its line number.
 fn log_everything() -> u32 {
     let outer = tracing::error_span!("outer", number = 1, late = Empty);
     outer.record("late", "yes");

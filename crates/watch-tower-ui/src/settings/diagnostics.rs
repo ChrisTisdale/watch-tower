@@ -344,7 +344,6 @@ impl SettingsView {
         )
     }
 
-    /// Returns whether the settings were applied.
     fn apply_logging(logging: LoggingConfig, window: &mut Window, cx: &mut App) -> bool {
         let result = AppState::set_logging(logging, cx);
         let applied = result.is_ok();
