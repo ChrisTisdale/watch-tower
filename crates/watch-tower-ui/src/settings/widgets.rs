@@ -60,14 +60,21 @@ pub(super) const PREVIEW_SAMPLES: [&str; 4] = [PREVIEW_SAMPLE, PREVIEW_WARNING, 
 #[derive(Clone)]
 pub(super) struct SettingDef {
     title_key: &'static str,
-    description_key: &'static str,
+    description_key: Option<&'static str>,
 }
 
 impl SettingDef {
     pub(super) const fn new(title_key: &'static str, description_key: &'static str) -> Self {
         Self {
             title_key,
-            description_key,
+            description_key: Some(description_key),
+        }
+    }
+
+    pub(super) const fn titled(title_key: &'static str) -> Self {
+        Self {
+            title_key,
+            description_key: None,
         }
     }
 
@@ -75,13 +82,15 @@ impl SettingDef {
         watch_tower_localization::translate(self.title_key, None)
     }
 
-    pub(super) fn description(&self) -> String {
-        watch_tower_localization::translate(self.description_key, None)
+    pub(super) fn description(&self) -> Option<String> {
+        self.description_key
+            .map(|key| watch_tower_localization::translate(key, None))
     }
 
     pub(super) fn terms(&self, context: &[String]) -> Vec<String> {
         let mut terms = context.to_vec();
-        terms.extend([self.title(), self.description()]);
+        terms.push(self.title());
+        terms.extend(self.description());
         terms
     }
 }
@@ -90,22 +99,14 @@ impl SettingDef {
 /// hovering the info button after the title, keeping the rows short. The card,
 /// unlike a tooltip, wraps the description at a set width and stays open while
 /// the pointer is over it.
-pub(super) fn setting_row(title: String, description: String, control: impl IntoElement) -> AnyElement {
-    let info = Button::new(SharedString::from(format!("setting-info-{title}")))
-        .icon(IconName::Info)
-        .ghost()
-        .xsmall()
-        .accessibility_label(description.clone());
-    let details = HoverCard::new(SharedString::from(format!("setting-details-{title}")))
-        .anchor(Anchor::TopLeft)
-        .open_delay(DETAILS_DELAY)
-        .trigger(info)
-        .content(move |_, _, _| {
-            div()
-                .max_w(DETAILS_WIDTH)
-                .text_sm()
-                .child(description.clone())
-        });
+pub(super) fn setting_row(
+    title: String,
+    description: impl Into<Option<String>>,
+    control: impl IntoElement,
+) -> AnyElement {
+    let details = description
+        .into()
+        .map(|description| setting_details(&title, description));
     h_flex()
         .w_full()
         .justify_between()
@@ -118,10 +119,28 @@ pub(super) fn setting_row(title: String, description: String, control: impl Into
                 .gap_1()
                 .items_center()
                 .child(Label::new(title).text_sm())
-                .child(details),
+                .children(details),
         )
         .child(div().flex_shrink_0().child(control))
         .into_any_element()
+}
+
+fn setting_details(title: &str, description: String) -> HoverCard {
+    let info = Button::new(SharedString::from(format!("setting-info-{title}")))
+        .icon(IconName::Info)
+        .ghost()
+        .xsmall()
+        .accessibility_label(description.clone());
+    HoverCard::new(SharedString::from(format!("setting-details-{title}")))
+        .anchor(Anchor::TopLeft)
+        .open_delay(DETAILS_DELAY)
+        .trigger(info)
+        .content(move |_, _, _| {
+            div()
+                .max_w(DETAILS_WIDTH)
+                .text_sm()
+                .child(description.clone())
+        })
 }
 
 /// How long the pointer rests on the info button before the description
@@ -186,7 +205,7 @@ pub(super) fn dropdown(
 pub(super) fn choice_row<T>(
     id: &'static str,
     title: String,
-    description: String,
+    description: impl Into<Option<String>>,
     current: T,
     options: Vec<T>,
     apply: impl Fn(T, &mut Window, &mut App) + 'static,

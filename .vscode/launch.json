@@ -112,6 +112,7 @@
         "watch-tower-directories",
         "watch-tower-ipc",
         "watch-tower-localization",
+        "watch-tower-log",
         "watch-tower-paths",
         "watch-tower-platform",
         "watch-tower-search",

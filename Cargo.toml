@@ -40,7 +40,7 @@ toml = { version = "1.2.3" }
 tracing = { version = "0.1.45" }
 tracing-appender = { version = "0.2.6" }
 tracing-log = { version = "0.2.0" }
-tracing-subscriber = { version = "0.3.24", features = ["json"] }
+tracing-subscriber = { version = "0.3.24" }
 unic-langid = { version = "0.9.6" }
 winapi-util = { version = "0.1.11" }
 windows-sys = { version = "0.101.0" }
@@ -67,6 +67,7 @@ watch-tower-config = { path = "crates/watch-tower-config" }
 watch-tower-directories = { path = "crates/watch-tower-directories" }
 watch-tower-ipc = { path = "crates/watch-tower-ipc" }
 watch-tower-localization = { path = "crates/watch-tower-localization" }
+watch-tower-log = { path = "crates/watch-tower-log" }
 watch-tower-paths = { path = "crates/watch-tower-paths" }
 watch-tower-platform = { path = "crates/watch-tower-platform" }
 watch-tower-search = { path = "crates/watch-tower-search" }

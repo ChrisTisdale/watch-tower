@@ -36,10 +36,7 @@ use tracing::debug;
 use watch_tower_config::{ShortcutDisplay, ShortcutsConfig};
 use watch_tower_localization::translate;
 
-const SHORTCUT_DISPLAY: SettingDef = SettingDef::new(
-    "settings-shortcut-display",
-    "settings-shortcut-display-description",
-);
+const SHORTCUT_DISPLAY: SettingDef = SettingDef::titled("settings-shortcut-display");
 
 #[derive(Debug)]
 pub struct ShortcutsEditor;

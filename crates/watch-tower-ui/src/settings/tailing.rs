@@ -26,7 +26,7 @@ use watch_tower_localization::translate;
 
 const FOLLOW_TAIL: SettingDef = SettingDef::new("settings-follow-tail", "settings-follow-tail-description");
 const LIVE_SEARCH: SettingDef = SettingDef::new("settings-live-search", "settings-live-search-description");
-const REGEX_DEFAULT: SettingDef = SettingDef::new("settings-regex-default", "settings-regex-description");
+const REGEX_DEFAULT: SettingDef = SettingDef::titled("settings-regex-default");
 const ALL_FILES_DEFAULT: SettingDef = SettingDef::new(
     "settings-all-files-default",
     "settings-all-files-default-description",

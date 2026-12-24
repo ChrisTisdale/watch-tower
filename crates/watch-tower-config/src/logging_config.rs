@@ -31,42 +31,30 @@ use std::fmt::{self, Display};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use tracing::level_filters::LevelFilter;
-use tracing::{Event, Subscriber, debug, subscriber, warn};
+use tracing::{debug, subscriber, warn};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_log::{LogTracer, log};
 use tracing_subscriber::filter::Targets;
-use tracing_subscriber::fmt::format::{FmtSpan, Format, Json, Writer};
+use tracing_subscriber::fmt::FormatEvent;
+use tracing_subscriber::fmt::format::{FmtSpan, Writer};
 use tracing_subscriber::fmt::time::FormatTime;
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
 use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{Layer, Registry, reload};
 use watch_tower_directories::AppDirectories;
+use watch_tower_log::{CompactLine, JsonLine, NoFieldText, PrettyLines, ProcessTimer, SpanFields};
 
 const SPANS: &str = "none or new or enter or exit or close or all";
 
 /// The environment variable that overrides the configured level.
 pub const LOG_ENV_VAR: &str = "WATCH_TOWER_LOG";
 
-static PROCESS_ROLE: RwLock<&'static str> = RwLock::new("");
-
-/// Sets the process role written on every log line.
-pub fn set_process_role(role: &'static str) {
-    if let Ok(mut current) = PROCESS_ROLE.write() {
-        *current = role;
-    }
-}
-
 /// An error as a log field, with its sources.
 #[must_use]
 pub fn error_field<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a (dyn std::error::Error + 'static) {
     error
-}
-
-fn process_role() -> &'static str {
-    PROCESS_ROLE.read().map_or("", |role| *role)
 }
 
 #[derive(Debug)]
@@ -90,11 +78,17 @@ fn env_override() -> &'static EnvOverride {
     })
 }
 
-const fn valid_override(value: &EnvOverride) -> Option<&Targets> {
+static OVERRIDE_IGNORED: AtomicBool = AtomicBool::new(false);
+
+const fn valid_override(value: &EnvOverride, ignored: bool) -> Option<&Targets> {
     match value {
-        EnvOverride::Valid(targets) => Some(targets),
-        EnvOverride::Unset | EnvOverride::Invalid { .. } => None,
+        EnvOverride::Valid(targets) if !ignored => Some(targets),
+        _ => None,
     }
+}
+
+fn active_override() -> Option<&'static Targets> {
+    valid_override(env_override(), OVERRIDE_IGNORED.load(Ordering::Relaxed))
 }
 
 fn log_filter(level: LoggingLevel, overrides: Option<&Targets>) -> Targets {
@@ -115,38 +109,6 @@ fn most_detailed(filter: &Targets) -> LevelFilter {
         .chain(filter.default_level())
         .max()
         .unwrap_or(LevelFilter::OFF)
-}
-
-#[derive(Debug, Clone)]
-struct ProcessTimer(TimestampFormat);
-
-impl FormatTime for ProcessTimer {
-    fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
-        self.0.format_time(w)?;
-        write!(w, " {}[{}]", process_role(), std::process::id())
-    }
-}
-
-struct JsonWithProcess(Format<Json, TimestampFormat>);
-
-impl<S, N> FormatEvent<S, N> for JsonWithProcess
-where
-    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
-    N: for<'writer> FormatFields<'writer> + 'static,
-{
-    fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
-        let mut line = String::new();
-        self.0.format_event(ctx, Writer::new(&mut line), event)?;
-        match line.strip_prefix('{') {
-            Some(rest) => write!(
-                writer,
-                "{{\"pid\":{},\"role\":\"{}\",{rest}",
-                std::process::id(),
-                process_role()
-            ),
-            None => writer.write_str(&line),
-        }
-    }
 }
 
 const DEFAULT_LOG_FILE: &str = "watchtower.log";
@@ -591,11 +553,17 @@ impl LoggingConfig {
     /// Whether [`LOG_ENV_VAR`] overrides the configured level.
     #[must_use]
     pub fn level_is_overridden() -> bool {
-        valid_override(env_override()).is_some()
+        active_override().is_some()
+    }
+
+    /// Sets whether [`LOG_ENV_VAR`] is ignored for the rest of this run, from
+    /// the next [`Self::reconfigure`] on. Returns whether it was before.
+    pub fn ignore_level_override(ignore: bool) -> bool {
+        OVERRIDE_IGNORED.swap(ignore, Ordering::Relaxed)
     }
 
     fn filter(&self) -> Targets {
-        log_filter(self.level, valid_override(env_override()))
+        log_filter(self.level, active_override())
     }
 
     fn build_writer(
@@ -611,50 +579,29 @@ impl LoggingConfig {
     }
 
     fn build_layer(&self, filter: Targets, writer: DynamicWriter) -> LoggingLayer {
-        let span = self.tracing_span.into();
-        macro_rules! layer {
-            ($format:ident) => {
-                filter
-                    .and_then(
-                        tracing_subscriber::fmt::layer()
-                            .$format()
-                            .with_timer(ProcessTimer(self.timestamp_format.clone()))
-                            .with_ansi(false)
-                            .with_writer(writer)
-                            .with_file(true)
-                            .with_line_number(true)
-                            .with_thread_ids(true)
-                            .with_thread_names(true)
-                            .with_target(true)
-                            .with_span_events(span),
-                    )
-                    .boxed()
-            };
-        }
+        let time = self.timestamp_format.clone();
         match self.format {
-            LoggingFormat::Compact => layer!(compact),
-            LoggingFormat::Pretty => layer!(pretty),
-            LoggingFormat::Json => {
-                let format = tracing_subscriber::fmt::format()
-                    .json()
-                    .with_timer(self.timestamp_format.clone())
-                    .with_ansi(false)
-                    .with_file(true)
-                    .with_line_number(true)
-                    .with_thread_ids(true)
-                    .with_thread_names(true)
-                    .with_target(true);
-                filter
-                    .and_then(
-                        tracing_subscriber::fmt::layer()
-                            .json()
-                            .with_span_events(span)
-                            .event_format(JsonWithProcess(format))
-                            .with_writer(writer),
-                    )
-                    .boxed()
-            }
+            LoggingFormat::Compact => self.layer_of(CompactLine(ProcessTimer(time)), filter, writer),
+            LoggingFormat::Pretty => self.layer_of(PrettyLines(ProcessTimer(time)), filter, writer),
+            LoggingFormat::Json => self.layer_of(JsonLine(time), filter, writer),
         }
+    }
+
+    fn layer_of<E>(&self, format: E, filter: Targets, writer: DynamicWriter) -> LoggingLayer
+    where
+        E: FormatEvent<Registry, NoFieldText> + Send + Sync + 'static,
+    {
+        filter
+            .and_then(SpanFields)
+            .and_then(
+                tracing_subscriber::fmt::layer()
+                    .with_span_events(self.tracing_span.into())
+                    .fmt_fields(NoFieldText)
+                    .event_format(format)
+                    .with_ansi(false)
+                    .with_writer(writer),
+            )
+            .boxed()
     }
 
     fn rolling_appender(&self, app_directories: &AppDirectories) -> Result<RollingFileAppender, LoggingError> {
@@ -734,6 +681,7 @@ impl Default for LoggingConfig {
 mod tests {
     use super::*;
     use rstest::rstest;
+    use watch_tower_log::set_process_role;
 
     #[test]
     fn logging_configuration_roundtrips_and_missing_fields_default() {
@@ -995,13 +943,58 @@ mod tests {
         assert!(output.contains("\"timestamp\""), "{output}");
     }
 
+    #[test]
+    fn picking_a_level_ends_the_environment_override() {
+        let value = EnvOverride::Valid(Box::new("trace".parse().unwrap()));
+        let level = |ignored| {
+            most_detailed(&log_filter(
+                LoggingLevel::Warn,
+                valid_override(&value, ignored),
+            ))
+        };
+        assert_eq!(level(false), LevelFilter::TRACE);
+        assert_eq!(level(true), LevelFilter::WARN);
+    }
+
+    #[rstest]
+    fn changing_the_format_keeps_open_spans(
+        #[values(LoggingFormat::Compact, LoggingFormat::Pretty, LoggingFormat::Json)] from: LoggingFormat,
+        #[values(LoggingFormat::Compact, LoggingFormat::Pretty, LoggingFormat::Json)] to: LoggingFormat,
+    ) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let layer = |format| {
+            let config = LoggingConfig {
+                format,
+                ..LoggingConfig::default()
+            };
+            let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
+            config.build_layer(
+                log_filter(config.level, None),
+                DynamicWriter(Arc::new(Mutex::new(writer))),
+            )
+        };
+        let (reloadable, handle) = reload::Layer::new(layer(from));
+        subscriber::with_default(Registry::default().with(reloadable), || {
+            let _span = tracing::error_span!("connection", number = 7).entered();
+            handle.reload(layer(to)).unwrap();
+            tracing::warn!("hello");
+        });
+        let output = std::fs::read_to_string(file.path()).unwrap();
+        assert!(output.contains("hello"), "{output}");
+        assert!(output.contains("connection"), "{output}");
+        assert!(output.contains("number"), "{output}");
+        assert!(output.ends_with('\n'), "{output}");
+    }
+
     fn logged(config: &LoggingConfig) -> String {
+        logged_by(config, || tracing::warn!("hello"))
+    }
+
+    fn logged_by(config: &LoggingConfig, log: impl FnOnce()) -> String {
         let file = tempfile::NamedTempFile::new().unwrap();
         let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
         let layer = config.build_layer(config.filter(), DynamicWriter(Arc::new(Mutex::new(writer))));
-        subscriber::with_default(Registry::default().with(layer), || {
-            tracing::warn!("hello");
-        });
+        subscriber::with_default(Registry::default().with(layer), log);
         std::fs::read_to_string(file.path()).unwrap()
     }
 }
