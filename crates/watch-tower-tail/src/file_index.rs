@@ -27,7 +27,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use tracing::{debug, info, trace};
+use tracing::{debug, trace};
 
 const LINES_PER_PAGE: usize = 64;
 const MAX_CACHED_PAGES: usize = 32;
@@ -447,7 +447,7 @@ impl PagedFileIndex {
         let fresh;
         let base = if rewritten {
             if cursor.indexed_bytes > 0 {
-                info!(path = %path.display(), old_bytes = cursor.indexed_bytes, new_bytes = file_len, "File truncated or replaced; indexing it again");
+                debug!(path = %path.display(), old_bytes = cursor.indexed_bytes, new_bytes = file_len, "File truncated or replaced; indexing it again");
             }
             let generation = cursor.generation + u64::from(cursor.indexed_bytes > 0);
             fresh = ScanCursor::start_of(path.clone(), generation, cursor.scans);

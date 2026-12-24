@@ -15,8 +15,7 @@ version = 1
 group_line_numbers = false
 
 [logging]
-level = "warn"
-rotation = "daily"
+level = "info"
 format = "compact"
 file = "watchtower.log"
 timestamp_format = "%Y-%m-%dT%H:%M:%S%.6f%:z"
@@ -105,18 +104,16 @@ These go at the top of the file, before any `[section]`.
 
 These control Watch Tower's own logs, not the files you open.
 
-- `level`: The lowest severity to log (default: `"warn"`)
+- `level`: The lowest severity to log (default: `"info"`). At `"info"` and more detailed levels, the logs include the paths of the files you open, so check them before you share them.
   - Possible values: `"off"`, `"error"`, `"warn"`, `"info"`, `"debug"`, `"trace"`
-- `rotation`: How often a new log file is started (default: `"daily"`)
-  - Possible values: `"daily"`, `"hourly"`
 - `format`: The log format (default: `"compact"`)
   - Possible values: `"compact"`, `"pretty"`, `"json"`
-- `file`: The name of the log file (default: `"watchtower.log"`). The date is added to the name.
+- `file`: The name of the log file (default: `"watchtower.log"`). A number is added to the name, such as `watchtower.1.log`, and the highest number is the newest. A new file is started when the current one reaches about 10 MB.
 - `logging_path`: The folder for log files (default: see [File locations](#file-locations)). A relative path starts from the folder `config.toml` is in.
 - `timestamp_format`: How times are written, using strftime codes (default: `"%Y-%m-%dT%H:%M:%S%.6f%:z"`)
 - `tracing_span`: Extra detail about internal operations, for troubleshooting (default: `"None"`)
   - Possible values: `"None"`, `"All"`, or any of `"New"`, `"Enter"`, `"Exit"` and `"Close"` joined with `|`, such as `"New | Close"`
-- `max_log_files`: How many log files to keep (default: `5`)
+- `max_log_files`: How many log files to keep (default: `5`). Logs named by date, from earlier versions, are not counted or deleted.
 
 ### Theme (`[appearance.theme]`)
 

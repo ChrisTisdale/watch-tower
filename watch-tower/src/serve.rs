@@ -19,7 +19,7 @@
 use crate::window::{open_standalone, open_window};
 use std::path::PathBuf;
 use tracing::{error, info};
-use watch_tower_config::error_field;
+use watch_tower_config::{error_field, finish_logging};
 use watch_tower_ipc::scope::Scope;
 use watch_tower_ipc::server::{self, Bind, Endpoint};
 use watch_tower_ui::Mode;
@@ -57,6 +57,7 @@ pub fn serve(scope: &Scope) {
         Err(err) => {
             error!(error = error_field(&err), "Couldn't create the endpoint");
             eprintln!("Watch Tower couldn't create its endpoint: {err}");
+            finish_logging();
             std::process::exit(1);
         }
     }

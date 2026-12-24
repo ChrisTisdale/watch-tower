@@ -19,11 +19,22 @@
 use crate::panic_hook;
 use std::sync::OnceLock;
 use tracing::{error, warn};
-use watch_tower_config::{AppConfig, LoggingConfig, LoggingError, error_field};
+use watch_tower_config::{AppConfig, LoggingConfig, LoggingError, error_field, finish_logging};
 
 static STARTUP_LOGGING: OnceLock<LoggingConfig> = OnceLock::new();
 
-pub fn start_logging() {
+/// Finishes logging when `main` returns. Exiting the process and aborting on a
+/// panic don't drop it, so those call [`finish_logging`] themselves.
+#[must_use]
+pub struct LoggingGuard;
+
+impl Drop for LoggingGuard {
+    fn drop(&mut self) {
+        finish_logging();
+    }
+}
+
+pub fn start_logging() -> LoggingGuard {
     let logging = AppConfig::load_logging_config();
     let directories = watch_tower_directories::app_dirs();
     match logging.setup_logger(directories.as_ref().ok().copied()) {
@@ -52,6 +63,7 @@ pub fn start_logging() {
             "Can't find the application's folders; settings and session state won't be saved"
         );
     }
+    LoggingGuard
 }
 
 pub fn startup_logging() -> Option<&'static LoggingConfig> {

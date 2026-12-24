@@ -87,6 +87,7 @@ pub fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: boo
             if let Err(err) = waiting.wait() {
                 error!(error = error_field(&err), "Stopped waiting for the files");
                 eprintln!("{err}");
+                watch_tower_config::finish_logging();
                 std::process::exit(1);
             }
             info!("The files' tabs closed");

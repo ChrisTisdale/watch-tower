@@ -17,8 +17,8 @@
  */
 
 use watch_tower_config::{
-    AnsiMode, ConfirmClose, LoggingFormat, LoggingLevel, MissingRecentFiles, OpenFilesIn, RotationType, RowDensity,
-    SessionRestore, ShortcutDisplay, ThemeSource,
+    AnsiMode, ConfirmClose, LoggingFormat, LoggingLevel, MissingRecentFiles, OpenFilesIn, RowDensity, SessionRestore,
+    ShortcutDisplay, ThemeSource,
 };
 use watch_tower_localization::translate;
 
@@ -45,15 +45,6 @@ impl Choice for LoggingFormat {
             Self::Compact => translate!("settings-log-format-compact"),
             Self::Pretty => translate!("settings-log-format-pretty"),
             Self::Json => translate!("settings-log-format-json"),
-        }
-    }
-}
-
-impl Choice for RotationType {
-    fn label(self) -> String {
-        match self {
-            Self::Hourly => translate!("settings-log-rotation-hourly"),
-            Self::Daily => translate!("settings-log-rotation-daily"),
         }
     }
 }

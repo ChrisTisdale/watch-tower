@@ -30,12 +30,14 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Window, div};
 use tracing::debug;
-use watch_tower_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan};
+use watch_tower_config::{LoggingConfig, LoggingFormat, LoggingLevel, TimestampFormat, TracingSpan};
 use watch_tower_localization::translate;
 
 const LOG_LEVEL: SettingDef = SettingDef::titled("settings-log-level");
-const LOG_ROTATION: SettingDef = SettingDef::titled("settings-log-rotation");
-const LOG_RETENTION: SettingDef = SettingDef::titled("settings-log-retention");
+const LOG_RETENTION: SettingDef = SettingDef::new(
+    "settings-log-retention",
+    "settings-log-retention-description",
+);
 const LOG_FORMAT: SettingDef = SettingDef::titled("settings-log-format");
 const TIMESTAMP_FORMAT: SettingDef = SettingDef::new(
     "settings-log-timestamp-format",
@@ -67,20 +69,6 @@ impl SettingsView {
             .item(
                 SettingItem::render(|_, _, cx| Self::render_log_level_item(cx)).keywords(keywords(
                     LOG_LEVEL.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
-                )),
-            )
-            .item(
-                SettingItem::render(|_, _, cx| {
-                    Self::render_logging_choice(
-                        "logging-rotation",
-                        &LOG_ROTATION,
-                        AppState::config(cx).logging.rotation,
-                        RotationType::ALL.to_vec(),
-                        |config, value| config.rotation = value,
-                    )
-                })
-                .keywords(keywords(
-                    LOG_ROTATION.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
                 )),
             )
             .item(

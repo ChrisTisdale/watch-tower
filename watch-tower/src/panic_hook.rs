@@ -17,6 +17,7 @@
  */
 
 use tracing::error;
+use watch_tower_config::finish_logging;
 
 pub fn install() {
     let previous = std::panic::take_hook();
@@ -34,6 +35,7 @@ pub fn install() {
             backtrace = %std::backtrace::Backtrace::force_capture(),
             "Panicked"
         );
+        finish_logging();
         previous(info);
     }));
 }

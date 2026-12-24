@@ -20,6 +20,7 @@ use crate::config_enum::config_enum;
 use crate::logging_error::{
     CreateAppenderSnafu, CreateLogDirectorySnafu, ResolveLogDirectorySnafu, SetGlobalDefaultSnafu, SetLoggerSnafu,
 };
+use crate::rolling_log_file::RollingLogFile;
 use crate::{InvalidValue, LoggingError, StringOrI64Visitor};
 use bitflags::bitflags;
 use jiff::ZonedDateTime;
@@ -35,7 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::level_filters::LevelFilter;
 use tracing::{debug, subscriber, warn};
-use tracing_appender::rolling::{RollingFileAppender, Rotation};
+use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
 use tracing_log::{LogTracer, log};
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::FormatEvent;
@@ -113,8 +114,7 @@ fn most_detailed(filter: &Targets) -> LevelFilter {
 
 const DEFAULT_LOG_FILE: &str = "watchtower.log";
 
-/// Every log file ends in this, so retention never deletes other files.
-const LOG_FILE_SUFFIX: &str = "log";
+const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
 config_enum! {
     /// The most detailed level of diagnostic messages written.
@@ -126,9 +126,9 @@ config_enum! {
         /// Debugging messages and above.
         Debug = 2 => "debug",
         /// Informational messages and above.
+        #[default]
         Info = 3 => "info",
         /// Warnings and errors.
-        #[default]
         Warn = 4 => "warn",
         /// Errors only.
         Error = 5 => "error",
@@ -304,26 +304,6 @@ impl Display for TracingSpan {
 }
 
 config_enum! {
-    /// How often a new diagnostic log file is started, by UTC.
-    pub enum RotationType("log rotation") {
-        /// A new file each hour.
-        Hourly = 1 => "hourly",
-        /// A new file each day.
-        #[default]
-        Daily = 2 => "daily",
-    }
-}
-
-impl From<RotationType> for Rotation {
-    fn from(value: RotationType) -> Self {
-        match value {
-            RotationType::Hourly => Self::HOURLY,
-            RotationType::Daily => Self::DAILY,
-        }
-    }
-}
-
-config_enum! {
     /// How diagnostic messages are formatted.
     pub enum LoggingFormat("log format") {
         /// One line per message.
@@ -337,10 +317,75 @@ config_enum! {
 }
 
 type LoggingLayer = Box<dyn Layer<Registry> + Send + Sync>;
-type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
+type SharedWriter = Arc<Mutex<LogWriter>>;
 type ReloadHandle = reload::Handle<LoggingLayer, Registry>;
 
-static LOGGER: OnceLock<Mutex<ReloadHandle>> = OnceLock::new();
+struct Logger {
+    handle: ReloadHandle,
+    writer: SharedWriter,
+}
+
+static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
+
+/// Writes out the messages still queued. Later ones are written directly, so
+/// none are lost when the process ends.
+pub fn finish_logging() {
+    // Not `lock`: a panic while the logger is being changed gets here too.
+    let Some(Ok(writer)) = LOGGER
+        .get()
+        .map(|logger| logger.try_lock().map(|logger| Arc::clone(&logger.writer)))
+    else {
+        return;
+    };
+    if let Ok(mut writer) = writer.lock() {
+        writer.finish();
+    }
+}
+
+struct LogWriter {
+    background: Option<(NonBlocking, WorkerGuard)>,
+    direct: Box<dyn Write + Send>,
+}
+
+impl LogWriter {
+    fn direct(writer: impl Write + Send + 'static) -> Self {
+        Self {
+            background: None,
+            direct: Box::new(writer),
+        }
+    }
+
+    /// Writes to `background` on a thread of its own, and to `direct`, which
+    /// is the same log, once finished.
+    fn in_background(background: impl Write + Send + 'static, direct: impl Write + Send + 'static) -> Self {
+        Self {
+            background: Some(
+                NonBlockingBuilder::default()
+                    .lossy(false)
+                    .finish(background),
+            ),
+            direct: Box::new(direct),
+        }
+    }
+
+    fn finish(&mut self) {
+        // Dropping the guard waits for the queue to be written.
+        self.background = None;
+    }
+}
+
+impl Write for LogWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match &mut self.background {
+            Some((background, _)) => background.write(buf),
+            None => self.direct.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.direct.flush()
+    }
+}
 
 #[derive(Clone)]
 struct DynamicWriter(SharedWriter);
@@ -445,9 +490,6 @@ pub struct LoggingConfig {
     /// The most detailed level of message written.
     #[serde(default)]
     pub level: LoggingLevel,
-    /// How often a new log file is started.
-    #[serde(default)]
-    pub rotation: RotationType,
     /// How messages are formatted.
     #[serde(default)]
     pub format: LoggingFormat,
@@ -487,17 +529,15 @@ impl LoggingConfig {
             .and_then(|dirs| self.build_writer(dirs, &filter))
         {
             Ok(writer) => (writer, None),
-            Err(err) => {
-                let stderr: Box<dyn Write + Send> = Box::new(io::stderr());
-                (stderr, Some(err))
-            }
+            Err(err) => (LogWriter::direct(io::stderr()), Some(err)),
         };
         let max_level = most_detailed(&filter);
-        let layer = self.build_layer(filter, DynamicWriter(Arc::new(Mutex::new(writer))));
+        let writer = Arc::new(Mutex::new(writer));
+        let layer = self.build_layer(filter, DynamicWriter(Arc::clone(&writer)));
         let (layer, handle) = reload::Layer::new(layer);
         subscriber::set_global_default(Registry::default().with(layer)).context(SetGlobalDefaultSnafu)?;
         LOGGER
-            .set(Mutex::new(handle))
+            .set(Mutex::new(Logger { handle, writer }))
             .map_err(|_| LoggingError::AlreadyInitialized)?;
         LogTracer::builder()
             .with_max_level(log::LevelFilter::from(LoggingLevel::from(max_level)))
@@ -524,14 +564,16 @@ impl LoggingConfig {
     /// can't be opened, or the logger can't be swapped.
     pub fn reconfigure(&self, app_directories: &AppDirectories) -> Result<(), LoggingError> {
         let logger = LOGGER.get().ok_or(LoggingError::NotInitialized)?;
-        let logger = logger.lock().map_err(|_| LoggingError::ReloadFailed)?;
+        let mut logger = logger.lock().map_err(|_| LoggingError::ReloadFailed)?;
         let filter = self.filter();
         let max_level = most_detailed(&filter);
         let writer = Arc::new(Mutex::new(self.build_writer(app_directories, &filter)?));
-        let layer = self.build_layer(filter, DynamicWriter(writer));
+        let layer = self.build_layer(filter, DynamicWriter(Arc::clone(&writer)));
         logger
+            .handle
             .reload(layer)
             .map_err(|_| LoggingError::ReloadFailed)?;
+        logger.writer = writer;
         drop(logger);
         log::set_max_level(log::LevelFilter::from(LoggingLevel::from(max_level)));
         Ok(())
@@ -566,15 +608,14 @@ impl LoggingConfig {
         log_filter(self.level, active_override())
     }
 
-    fn build_writer(
-        &self,
-        app_directories: &AppDirectories,
-        filter: &Targets,
-    ) -> Result<Box<dyn Write + Send>, LoggingError> {
+    fn build_writer(&self, app_directories: &AppDirectories, filter: &Targets) -> Result<LogWriter, LoggingError> {
         if most_detailed(filter) == LevelFilter::OFF {
-            Ok(Box::new(io::sink()))
+            Ok(LogWriter::direct(io::sink()))
         } else {
-            Ok(Box::new(self.rolling_appender(app_directories)?))
+            Ok(LogWriter::in_background(
+                self.open_log_file(app_directories)?,
+                self.open_log_file(app_directories)?,
+            ))
         }
     }
 
@@ -604,7 +645,7 @@ impl LoggingConfig {
             .boxed()
     }
 
-    fn rolling_appender(&self, app_directories: &AppDirectories) -> Result<RollingFileAppender, LoggingError> {
+    fn open_log_file(&self, app_directories: &AppDirectories) -> Result<RollingLogFile, LoggingError> {
         let log_dir = self
             .logging_path
             .as_ref()
@@ -612,13 +653,13 @@ impl LoggingConfig {
         Self::absolute(log_dir)?;
         let dir = self.log_directory(app_directories);
         Self::create_directory_if_necessary(&dir).context(CreateLogDirectorySnafu { path: &dir })?;
-        RollingFileAppender::builder()
-            .rotation(self.rotation.into())
-            .max_log_files(self.max_log_files)
-            .filename_prefix(Self::log_file_prefix(&self.file))
-            .filename_suffix(LOG_FILE_SUFFIX)
-            .build(&dir)
-            .context(CreateAppenderSnafu { path: dir })
+        RollingLogFile::open(
+            &dir,
+            &Self::log_file_prefix(&self.file),
+            MAX_LOG_FILE_BYTES,
+            self.max_log_files,
+        )
+        .context(CreateAppenderSnafu { path: dir })
     }
 
     fn log_file_prefix(path: &Path) -> String {
@@ -666,7 +707,6 @@ impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
             level: LoggingLevel::default(),
-            rotation: RotationType::default(),
             format: LoggingFormat::default(),
             file: default_logging_file(),
             timestamp_format: TimestampFormat::default(),
@@ -687,7 +727,6 @@ mod tests {
     fn logging_configuration_roundtrips_and_missing_fields_default() {
         let config = LoggingConfig {
             level: LoggingLevel::Debug,
-            rotation: RotationType::Hourly,
             format: LoggingFormat::Json,
             file: PathBuf::from("nested/diagnostics.log"),
             logging_path: Some(PathBuf::from("logs")),
@@ -705,6 +744,14 @@ mod tests {
             LoggingConfig::default()
         );
         assert!(toml::from_str::<LoggingConfig>("level = 'invalid'").is_err());
+    }
+
+    #[test]
+    fn a_rotation_from_an_earlier_version_is_ignored() {
+        assert_eq!(
+            toml::from_str::<LoggingConfig>("rotation = 'hourly'").unwrap(),
+            LoggingConfig::default()
+        );
     }
 
     #[test]
@@ -745,7 +792,6 @@ mod tests {
         }
         assert_eq!(LoggingLevel::try_from(0).unwrap(), LoggingLevel::Off);
         assert_eq!(LoggingLevel::try_from(5).unwrap(), LoggingLevel::Error);
-        assert_eq!(RotationType::try_from(1).unwrap(), RotationType::Hourly);
         assert_eq!(LoggingFormat::try_from(3).unwrap(), LoggingFormat::Json);
         assert_eq!(
             "loud".parse::<LoggingLevel>().unwrap_err().to_string(),
@@ -755,14 +801,10 @@ mod tests {
             LoggingFormat::try_from(0).unwrap_err().to_string(),
             "invalid log format: 0 (expected compact or pretty or json)"
         );
-        let config: LoggingConfig = toml::from_str("level = 3\nformat = 'Pretty'\nrotation = 'hourly'").unwrap();
+        let config: LoggingConfig = toml::from_str("level = 3\nformat = 'Pretty'").unwrap();
         assert_eq!(
-            (config.level, config.format, config.rotation),
-            (
-                LoggingLevel::Info,
-                LoggingFormat::Pretty,
-                RotationType::Hourly
-            )
+            (config.level, config.format),
+            (LoggingLevel::Info, LoggingFormat::Pretty)
         );
         assert!(
             toml::to_string(&config)
@@ -776,7 +818,7 @@ mod tests {
     #[case("logs/app.txt", "app")]
     #[case(".b", "b")]
     #[case("", "watchtower")]
-    fn log_files_always_use_a_stem_prefix_and_log_suffix(#[case] file: &str, #[case] prefix: &str) {
+    fn log_files_are_named_after_the_stem(#[case] file: &str, #[case] prefix: &str) {
         assert_eq!(LoggingConfig::log_file_prefix(Path::new(file)), prefix);
     }
 
@@ -967,7 +1009,7 @@ mod tests {
                 format,
                 ..LoggingConfig::default()
             };
-            let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
+            let writer = LogWriter::direct(file.reopen().unwrap());
             config.build_layer(
                 log_filter(config.level, None),
                 DynamicWriter(Arc::new(Mutex::new(writer))),
@@ -986,13 +1028,34 @@ mod tests {
         assert!(output.ends_with('\n'), "{output}");
     }
 
+    #[test]
+    fn finishing_writes_the_queue_and_later_messages_directly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let open = || RollingLogFile::open(tmp.path(), "app", 1000, 100).unwrap();
+        let mut writer = LogWriter::in_background(open(), open());
+        let mut expected = String::new();
+        for number in 0..500 {
+            let line = format!("queued {number}\n");
+            writer.write_all(line.as_bytes()).unwrap();
+            expected.push_str(&line);
+        }
+        writer.finish();
+        writer.write_all(b"direct\n").unwrap();
+        writer.finish();
+        expected.push_str("direct\n");
+        let written: String = (1..)
+            .map_while(|number| std::fs::read_to_string(tmp.path().join(format!("app.{number}.log"))).ok())
+            .collect();
+        assert_eq!(written, expected);
+    }
+
     fn logged(config: &LoggingConfig) -> String {
         logged_by(config, || tracing::warn!("hello"))
     }
 
     fn logged_by(config: &LoggingConfig, log: impl FnOnce()) -> String {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
+        let writer = LogWriter::direct(file.reopen().unwrap());
         let layer = config.build_layer(config.filter(), DynamicWriter(Arc::new(Mutex::new(writer))));
         subscriber::with_default(Registry::default().with(layer), log);
         std::fs::read_to_string(file.path()).unwrap()
