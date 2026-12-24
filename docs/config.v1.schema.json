@@ -90,7 +90,7 @@
         "max_log_size": "10MB",
         "rotation": "size-and-daily",
         "timestamp_format": "%Y-%m-%dT%H:%M:%S%.6f%:z",
-        "tracing_span": "None"
+        "tracing_span": "Enter | Exit | Close"
       }
     },
     "number_format": {
@@ -450,7 +450,7 @@
         "tracing_span": {
           "description": "Which span events are logged.",
           "$ref": "#/$defs/TracingSpan",
-          "default": "None"
+          "default": "Enter | Exit | Close"
         }
       },
       "additionalProperties": false

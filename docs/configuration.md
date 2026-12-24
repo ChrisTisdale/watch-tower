@@ -23,7 +23,7 @@ max_log_size = "10MB"
 format = "compact"
 file = "watchtower.log"
 timestamp_format = "%Y-%m-%dT%H:%M:%S%.6f%:z"
-tracing_span = "None"
+tracing_span = "Enter | Exit | Close"
 max_log_files = 5
 
 [appearance.theme]
@@ -123,7 +123,7 @@ These control Watch Tower's own logs, not the files you open.
 - `file`: The name of the log file (default: `"watchtower.log"`). The UTC date the file was started is added to the name, such as `watchtower.2026-12-24.log`. More files on the same date are numbered, such as `watchtower.2026-12-24.1.log`, and the highest number is the newest.
 - `logging_path`: The folder for log files (default: see [File locations](#file-locations)). A relative path starts from the folder `config.toml` is in.
 - `timestamp_format`: How times are written, using strftime codes (default: `"%Y-%m-%dT%H:%M:%S%.6f%:z"`)
-- `tracing_span`: Extra detail about internal operations, for troubleshooting (default: `"None"`)
+- `tracing_span`: Extra detail about internal operations, for troubleshooting (default: `"Enter | Exit | Close"`)
   - Possible values: `"None"`, `"All"`, or any of `"New"`, `"Enter"`, `"Exit"` and `"Close"` joined with `|`, such as `"New | Close"`
 - `max_log_files`: How many log files to keep (default: `5`). Several files can be from the same day.
 
