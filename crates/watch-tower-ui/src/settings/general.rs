@@ -29,10 +29,7 @@ use tracing::debug;
 use watch_tower_config::{Config, ConfirmClose, MissingRecentFiles, OpenFilesIn, SessionRestore};
 use watch_tower_localization::translate;
 
-const SESSION_RESTORE: SettingDef = SettingDef::new(
-    "settings-session-restore",
-    "settings-session-restore-description",
-);
+const SESSION_RESTORE: SettingDef = SettingDef::titled("settings-session-restore");
 const RESTORE_SEARCH: SettingDef = SettingDef::new(
     "settings-restore-search",
     "settings-restore-search-description",
@@ -41,7 +38,7 @@ const REMEMBER_RECENT: SettingDef = SettingDef::new(
     "settings-remember-recent",
     "settings-remember-recent-description",
 );
-const RECENT_LIMIT: SettingDef = SettingDef::new("settings-recent-limit", "settings-recent-limit-description");
+const RECENT_LIMIT: SettingDef = SettingDef::titled("settings-recent-limit");
 const MISSING_RECENT: SettingDef = SettingDef::new(
     "settings-missing-recent",
     "settings-missing-recent-description",

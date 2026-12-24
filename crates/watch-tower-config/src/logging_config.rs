@@ -31,17 +31,20 @@ use std::fmt::{self, Display};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::thread;
 use tracing::level_filters::LevelFilter;
+use tracing::span::{Attributes, Id};
 use tracing::{Event, Subscriber, debug, subscriber, warn};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
-use tracing_log::{LogTracer, log};
+use tracing_log::{LogTracer, NormalizeEvent as _, log};
 use tracing_subscriber::filter::Targets;
-use tracing_subscriber::fmt::format::{FmtSpan, Format, Json, Writer};
+use tracing_subscriber::fmt::format::{DefaultFields, FmtSpan, Format, Json, JsonFields, Pretty, Writer};
 use tracing_subscriber::fmt::time::FormatTime;
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, FormattedFields};
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::registry::{ExtensionsMut, LookupSpan, Scope};
 use tracing_subscriber::{Layer, Registry, reload};
 use watch_tower_directories::AppDirectories;
 
@@ -90,11 +93,17 @@ fn env_override() -> &'static EnvOverride {
     })
 }
 
-const fn valid_override(value: &EnvOverride) -> Option<&Targets> {
+static OVERRIDE_IGNORED: AtomicBool = AtomicBool::new(false);
+
+const fn valid_override(value: &EnvOverride, ignored: bool) -> Option<&Targets> {
     match value {
-        EnvOverride::Valid(targets) => Some(targets),
-        EnvOverride::Unset | EnvOverride::Invalid { .. } => None,
+        EnvOverride::Valid(targets) if !ignored => Some(targets),
+        _ => None,
     }
+}
+
+fn active_override() -> Option<&'static Targets> {
+    valid_override(env_override(), OVERRIDE_IGNORED.load(Ordering::Relaxed))
 }
 
 fn log_filter(level: LoggingLevel, overrides: Option<&Targets>) -> Targets {
@@ -124,6 +133,82 @@ impl FormatTime for ProcessTimer {
     fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
         self.0.format_time(w)?;
         write!(w, " {}[{}]", process_role(), std::process::id())
+    }
+}
+
+/// The compact format of `tracing-subscriber`, except that it pads every thread
+/// name to the longest one seen, so one long name indents all later lines.
+struct CompactLine<T: FormatTime>(T);
+
+impl<S, N, T> FormatEvent<S, N> for CompactLine<T>
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+    N: for<'writer> FormatFields<'writer> + 'static,
+    T: FormatTime,
+{
+    fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
+        let normalized = event.normalized_metadata();
+        let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
+        self.0.format_time(&mut writer)?;
+        write!(writer, " {:>5} ", metadata.level())?;
+        let thread = thread::current();
+        if let Some(name) = thread.name() {
+            write!(writer, "{name} ")?;
+        }
+        write!(writer, "{:0>2?} ", thread.id())?;
+        let mut in_span = false;
+        for span in ctx.event_scope().into_iter().flat_map(Scope::from_root) {
+            in_span = true;
+            write!(writer, "{}:", span.name())?;
+        }
+        if in_span {
+            writer.write_char(' ')?;
+        }
+        write!(writer, "{}: ", metadata.target())?;
+        if let Some(file) = metadata.file() {
+            write!(writer, "{file}:")?;
+        }
+        if let Some(line) = metadata.line() {
+            write!(writer, "{line}:")?;
+        }
+        if metadata.file().is_some() || metadata.line().is_some() {
+            writer.write_char(' ')?;
+        }
+        ctx.format_fields(writer.by_ref(), event)?;
+        for span in ctx.event_scope().into_iter().flat_map(Scope::from_root) {
+            if let Some(fields) = span.extensions().get::<FormattedFields<N>>()
+                && !fields.is_empty()
+            {
+                write!(writer, " {fields}")?;
+            }
+        }
+        writeln!(writer)
+    }
+}
+
+struct SpanFields;
+
+impl<S> Layer<S> for SpanFields
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+{
+    fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
+        if let Some(span) = ctx.span(id) {
+            let mut extensions = span.extensions_mut();
+            store_fields(&DefaultFields::new(), attributes, &mut extensions);
+            store_fields(&Pretty::default(), attributes, &mut extensions);
+            store_fields(&JsonFields::new(), attributes, &mut extensions);
+        }
+    }
+}
+
+fn store_fields<F>(format: &F, attributes: &Attributes<'_>, extensions: &mut ExtensionsMut<'_>)
+where
+    F: for<'writer> FormatFields<'writer> + 'static,
+{
+    let mut fields = FormattedFields::<F>::new(String::new());
+    if format.format_fields(fields.as_writer(), attributes).is_ok() {
+        extensions.replace(fields);
     }
 }
 
@@ -591,11 +676,17 @@ impl LoggingConfig {
     /// Whether [`LOG_ENV_VAR`] overrides the configured level.
     #[must_use]
     pub fn level_is_overridden() -> bool {
-        valid_override(env_override()).is_some()
+        active_override().is_some()
+    }
+
+    /// Sets whether [`LOG_ENV_VAR`] is ignored for the rest of this run, from
+    /// the next [`Self::reconfigure`] on. Returns whether it was before.
+    pub fn ignore_level_override(ignore: bool) -> bool {
+        OVERRIDE_IGNORED.swap(ignore, Ordering::Relaxed)
     }
 
     fn filter(&self) -> Targets {
-        log_filter(self.level, valid_override(env_override()))
+        log_filter(self.level, active_override())
     }
 
     fn build_writer(
@@ -612,28 +703,33 @@ impl LoggingConfig {
 
     fn build_layer(&self, filter: Targets, writer: DynamicWriter) -> LoggingLayer {
         let span = self.tracing_span.into();
-        macro_rules! layer {
-            ($format:ident) => {
-                filter
-                    .and_then(
-                        tracing_subscriber::fmt::layer()
-                            .$format()
-                            .with_timer(ProcessTimer(self.timestamp_format.clone()))
-                            .with_ansi(false)
-                            .with_writer(writer)
-                            .with_file(true)
-                            .with_line_number(true)
-                            .with_thread_ids(true)
-                            .with_thread_names(true)
-                            .with_target(true)
-                            .with_span_events(span),
-                    )
-                    .boxed()
-            };
-        }
+        let filter = filter.and_then(SpanFields);
+        let timer = ProcessTimer(self.timestamp_format.clone());
         match self.format {
-            LoggingFormat::Compact => layer!(compact),
-            LoggingFormat::Pretty => layer!(pretty),
+            LoggingFormat::Compact => filter
+                .and_then(
+                    tracing_subscriber::fmt::layer()
+                        .with_span_events(span)
+                        .event_format(CompactLine(timer))
+                        .with_ansi(false)
+                        .with_writer(writer),
+                )
+                .boxed(),
+            LoggingFormat::Pretty => filter
+                .and_then(
+                    tracing_subscriber::fmt::layer()
+                        .pretty()
+                        .with_timer(timer)
+                        .with_ansi(false)
+                        .with_writer(writer)
+                        .with_file(true)
+                        .with_line_number(true)
+                        .with_thread_ids(true)
+                        .with_thread_names(true)
+                        .with_target(true)
+                        .with_span_events(span),
+                )
+                .boxed(),
             LoggingFormat::Json => {
                 let format = tracing_subscriber::fmt::format()
                     .json()
@@ -995,13 +1091,97 @@ mod tests {
         assert!(output.contains("\"timestamp\""), "{output}");
     }
 
+    #[test]
+    fn picking_a_level_ends_the_environment_override() {
+        let value = EnvOverride::Valid(Box::new("trace".parse().unwrap()));
+        let level = |ignored| {
+            most_detailed(&log_filter(
+                LoggingLevel::Warn,
+                valid_override(&value, ignored),
+            ))
+        };
+        assert_eq!(level(false), LevelFilter::TRACE);
+        assert_eq!(level(true), LevelFilter::WARN);
+    }
+
+    #[test]
+    fn a_long_thread_name_does_not_indent_other_compact_lines() {
+        let output = logged_by(&LoggingConfig::default(), || {
+            for name in ["a thread with a long name", "short"] {
+                thread::Builder::new()
+                    .name(name.to_owned())
+                    .spawn({
+                        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+                        move || tracing::dispatcher::with_default(&dispatch, || tracing::warn!("hello"))
+                    })
+                    .unwrap()
+                    .join()
+                    .unwrap();
+            }
+        });
+        assert!(
+            output.contains("  WARN a thread with a long name ThreadId("),
+            "{output}"
+        );
+        assert!(output.contains("  WARN short ThreadId("), "{output}");
+    }
+
+    #[test]
+    fn compact_lines_show_the_source_and_the_open_spans() {
+        let output = logged_by(&LoggingConfig::default(), || {
+            let _outer = tracing::error_span!("outer", number = 1).entered();
+            let _inner = tracing::error_span!("inner").entered();
+            tracing::warn!(key = "value", "hello");
+        });
+        assert!(
+            output.contains(&format!(" outer:inner: {}: {}:", module_path!(), file!())),
+            "{output}"
+        );
+        assert!(
+            output.ends_with(": hello key=\"value\" number=1\n"),
+            "{output}"
+        );
+    }
+
+    #[rstest]
+    fn changing_the_format_keeps_open_spans(
+        #[values(LoggingFormat::Compact, LoggingFormat::Pretty, LoggingFormat::Json)] from: LoggingFormat,
+        #[values(LoggingFormat::Compact, LoggingFormat::Pretty, LoggingFormat::Json)] to: LoggingFormat,
+    ) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let layer = |format| {
+            let config = LoggingConfig {
+                format,
+                ..LoggingConfig::default()
+            };
+            let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
+            config.build_layer(
+                log_filter(config.level, None),
+                DynamicWriter(Arc::new(Mutex::new(writer))),
+            )
+        };
+        let (reloadable, handle) = reload::Layer::new(layer(from));
+        subscriber::with_default(Registry::default().with(reloadable), || {
+            let _span = tracing::error_span!("connection", number = 7).entered();
+            handle.reload(layer(to)).unwrap();
+            tracing::warn!("hello");
+        });
+        let output = std::fs::read_to_string(file.path()).unwrap();
+        assert!(output.contains("hello"), "{output}");
+        assert!(output.contains("connection"), "{output}");
+        assert!(output.contains("number"), "{output}");
+        assert!(output.ends_with('\n'), "{output}");
+    }
+
     fn logged(config: &LoggingConfig) -> String {
+        logged_by(config, || tracing::warn!("hello"))
+    }
+
+    fn logged_by(config: &LoggingConfig, log: impl FnOnce()) -> String {
         let file = tempfile::NamedTempFile::new().unwrap();
         let writer: Box<dyn Write + Send> = Box::new(file.reopen().unwrap());
         let layer = config.build_layer(config.filter(), DynamicWriter(Arc::new(Mutex::new(writer))));
-        subscriber::with_default(Registry::default().with(layer), || {
-            tracing::warn!("hello");
-        });
+        subscriber::with_default(Registry::default().with(layer), log);
         std::fs::read_to_string(file.path()).unwrap()
     }
 }

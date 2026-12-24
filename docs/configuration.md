@@ -240,4 +240,4 @@ If `WATCH_TOWER_STATE_DIR` is set, logs go to `%WATCH_TOWER_STATE_DIR%\logs`. Ot
 
 - `WATCH_TOWER_CONFIG_DIR`: The folder to read `config.toml` from
 - `WATCH_TOWER_STATE_DIR`: The folder to keep the session state in, with logs in its `logs` folder
-- `WATCH_TOWER_LOG`: Overrides the log level for one run, such as `debug`
+- `WATCH_TOWER_LOG`: Overrides the log level for one run, such as `debug`, until a level is picked in Settings > Diagnostics

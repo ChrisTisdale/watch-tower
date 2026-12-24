@@ -36,7 +36,7 @@ use gpui_kit::{Anchor, AnyElement, App, Entity, SharedString, Window, div};
 use watch_tower_config::{AnsiMode, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE, RowDensity, ThemeSource};
 use watch_tower_localization::translate;
 
-const THEME_SOURCE: SettingDef = SettingDef::new("settings-theme-source", "settings-theme-source-description");
+const THEME_SOURCE: SettingDef = SettingDef::titled("settings-theme-source");
 const SHOW_WHITESPACE: SettingDef = SettingDef::new(
     "settings-show-whitespace",
     "settings-show-whitespace-description",
@@ -45,8 +45,8 @@ const CONTENT_FONT_SIZE: SettingDef = SettingDef::new(
     "settings-content-font-size",
     "settings-content-font-size-description",
 );
-const ROW_DENSITY: SettingDef = SettingDef::new("settings-row-density", "settings-row-density-description");
-const TAB_WIDTH: SettingDef = SettingDef::new("settings-tab-width", "settings-tab-width-description");
+const ROW_DENSITY: SettingDef = SettingDef::titled("settings-row-density");
+const TAB_WIDTH: SettingDef = SettingDef::titled("settings-tab-width");
 const ANSI: SettingDef = SettingDef::new("settings-ansi", "settings-ansi-description");
 
 struct FontInputHolder {
@@ -63,14 +63,9 @@ enum ThemeSelection {
 
 impl SettingsView {
     pub(super) fn appearance_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> SettingPage {
-        let theme_item = |selection: ThemeSelection, title: String, description: String| {
+        let theme_item = |selection: ThemeSelection, title: String| {
             SettingItem::render(move |_opts, _window, cx| Self::render_theme_item(cx, selection)).keywords(keywords(
-                vec![
-                    translate!("settings-appearance"),
-                    translate!("settings-theme"),
-                    title,
-                    description,
-                ],
+                vec![translate!("settings-appearance"), translate!("settings-theme"), title],
             ))
         };
         let themes = SettingGroup::new()
@@ -86,17 +81,14 @@ impl SettingsView {
                 .item(theme_item(
                     ThemeSelection::Light,
                     translate!("settings-light-theme"),
-                    translate!("settings-light-theme-description"),
                 ))
                 .item(theme_item(
                     ThemeSelection::Dark,
                     translate!("settings-dark-theme"),
-                    translate!("settings-dark-theme-description"),
                 )),
             ThemeSource::Fixed => themes.item(theme_item(
                 ThemeSelection::Fixed,
                 translate!("settings-color-theme"),
-                translate!("settings-color-theme-description"),
             )),
         };
         SettingPage::new(translate!("settings-appearance"))
@@ -127,23 +119,20 @@ impl SettingsView {
     fn render_theme_item(cx: &App, selection: ThemeSelection) -> AnyElement {
         let theme_options = theme::available_themes(cx);
         let appearance = &AppState::config(cx).appearance.theme;
-        let (id, title, description, current_theme) = match selection {
+        let (id, title, current_theme) = match selection {
             ThemeSelection::Fixed => (
                 "theme-fixed-dropdown-btn",
                 translate!("settings-color-theme"),
-                translate!("settings-color-theme-description"),
                 appearance.theme.clone(),
             ),
             ThemeSelection::Light => (
                 "theme-light-dropdown-btn",
                 translate!("settings-light-theme"),
-                translate!("settings-light-theme-description"),
                 appearance.light_theme.clone(),
             ),
             ThemeSelection::Dark => (
                 "theme-dark-dropdown-btn",
                 translate!("settings-dark-theme"),
-                translate!("settings-dark-theme-description"),
                 appearance.dark_theme.clone(),
             ),
         };
@@ -157,7 +146,7 @@ impl SettingsView {
 
         setting_row(
             title.clone(),
-            description,
+            None,
             MenuButton::new(
                 Button::new(id)
                     .w(CONTROL_WIDTH)
@@ -247,20 +236,21 @@ impl SettingsView {
     }
 
     fn log_text_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingGroup {
-        let terms = |title: String, description: String| {
-            keywords(vec![
+        let terms = |title: String, description: Option<String>| {
+            let mut terms = vec![
                 translate!("settings-appearance"),
                 translate!("settings-log-text"),
                 title,
-                description,
-            ])
+            ];
+            terms.extend(description);
+            keywords(terms)
         };
         SettingGroup::new()
             .title(translate!("settings-log-text"))
             .item(
                 SettingItem::render(|_, window, cx| Self::render_content_font_item(window, cx)).keywords(terms(
                     translate!("settings-content-font"),
-                    translate!("settings-content-font-description", { "fallback" => String::new() }),
+                    Some(translate!("settings-content-font-description", { "fallback" => String::new() })),
                 )),
             )
             .item(
@@ -309,7 +299,7 @@ impl SettingsView {
                 SHOW_WHITESPACE.title(),
                 SHOW_WHITESPACE.description(),
             )))
-            .item(Self::preview_item().keywords(terms(translate!("settings-preview"), String::new())))
+            .item(Self::preview_item().keywords(terms(translate!("settings-preview"), None)))
     }
 
     fn render_content_font_item(window: &mut Window, cx: &mut App) -> AnyElement {

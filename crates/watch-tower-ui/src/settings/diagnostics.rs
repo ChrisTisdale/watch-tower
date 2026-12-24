@@ -33,13 +33,10 @@ use tracing::debug;
 use watch_tower_config::{LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan};
 use watch_tower_localization::translate;
 
-const LOG_LEVEL: SettingDef = SettingDef::new("settings-log-level", "settings-log-level-description");
-const LOG_ROTATION: SettingDef = SettingDef::new("settings-log-rotation", "settings-log-rotation-description");
-const LOG_RETENTION: SettingDef = SettingDef::new(
-    "settings-log-retention",
-    "settings-log-retention-description",
-);
-const LOG_FORMAT: SettingDef = SettingDef::new("settings-log-format", "settings-log-format-description");
+const LOG_LEVEL: SettingDef = SettingDef::titled("settings-log-level");
+const LOG_ROTATION: SettingDef = SettingDef::titled("settings-log-rotation");
+const LOG_RETENTION: SettingDef = SettingDef::titled("settings-log-retention");
+const LOG_FORMAT: SettingDef = SettingDef::titled("settings-log-format");
 const TIMESTAMP_FORMAT: SettingDef = SettingDef::new(
     "settings-log-timestamp-format",
     "settings-log-timestamp-format-description",
@@ -68,23 +65,7 @@ impl SettingsView {
         SettingGroup::new()
             .title(translate!("settings-logging"))
             .item(
-                SettingItem::render(|_, _, cx| {
-                    Self::render_logging_choice(
-                        "logging-level",
-                        &LOG_LEVEL,
-                        AppState::config(cx).logging.level,
-                        vec![
-                            LoggingLevel::Off,
-                            LoggingLevel::Error,
-                            LoggingLevel::Warn,
-                            LoggingLevel::Info,
-                            LoggingLevel::Debug,
-                            LoggingLevel::Trace,
-                        ],
-                        |config, value| config.level = value,
-                    )
-                })
-                .keywords(keywords(
+                SettingItem::render(|_, _, cx| Self::render_log_level_item(cx)).keywords(keywords(
                     LOG_LEVEL.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
                 )),
             )
@@ -129,6 +110,32 @@ impl SettingsView {
             )
     }
 
+    fn render_log_level_item(cx: &App) -> AnyElement {
+        let description = LoggingConfig::level_is_overridden().then(|| translate!("settings-log-level-overridden"));
+        choice_row(
+            "logging-level",
+            LOG_LEVEL.title(),
+            description,
+            AppState::config(cx).logging.level,
+            vec![
+                LoggingLevel::Off,
+                LoggingLevel::Error,
+                LoggingLevel::Warn,
+                LoggingLevel::Info,
+                LoggingLevel::Debug,
+                LoggingLevel::Trace,
+            ],
+            |level, window, cx| {
+                let mut logging = AppState::config(cx).logging.clone();
+                logging.level = level;
+                let ignored = LoggingConfig::ignore_level_override(true);
+                if !Self::apply_logging(logging, window, cx) {
+                    LoggingConfig::ignore_level_override(ignored);
+                }
+            },
+        )
+    }
+
     fn render_log_folder_item(cx: &App) -> AnyElement {
         let folder = AppState::log_folder(cx);
         let muted = cx.theme().muted_foreground;
@@ -143,14 +150,6 @@ impl SettingsView {
                 .w(CONTROL_WIDTH)
                 .gap_1()
                 .child(div().text_xs().text_color(muted).child(shown))
-                .when(LoggingConfig::level_is_overridden(), |column| {
-                    column.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(translate!("settings-log-level-overridden")),
-                    )
-                })
                 .when_some(folder, |column, folder| {
                     column.child(
                         h_flex().child(
@@ -345,12 +344,16 @@ impl SettingsView {
         )
     }
 
-    fn apply_logging(logging: LoggingConfig, window: &mut Window, cx: &mut App) {
-        if let Err(err) = AppState::set_logging(logging, cx) {
+    /// Returns whether the settings were applied.
+    fn apply_logging(logging: LoggingConfig, window: &mut Window, cx: &mut App) -> bool {
+        let result = AppState::set_logging(logging, cx);
+        let applied = result.is_ok();
+        if let Err(err) = result {
             let error = snafu::Report::from_error(err).to_string();
             let message = translate!("settings-logging-failed", { "error" => error });
             Notice::error(message).show(window, cx);
         }
+        applied
     }
 }
 
