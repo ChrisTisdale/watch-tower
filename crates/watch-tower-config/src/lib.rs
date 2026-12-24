@@ -52,7 +52,6 @@ pub use log_view_config::{
 };
 pub use logging_config::{
     LOG_ENV_VAR, LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan, error_field,
-    set_process_role,
 };
 pub use logging_error::LoggingError;
 pub use recent_files_config::{
@@ -71,6 +70,7 @@ use toml::de::DeTable;
 use tracing::{debug, info, trace, warn};
 pub use visitor::StringOrI64Visitor;
 use watch_tower_directories::{AppDirectories, app_dirs};
+pub use watch_tower_log::set_process_role;
 pub use watch_tower_paths::ResolveError;
 pub use windows_config::{ConfirmClose, OpenFilesIn, WindowsConfig};
 

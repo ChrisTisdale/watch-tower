@@ -32,44 +32,29 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::thread;
+use std::sync::{Arc, Mutex, OnceLock};
 use tracing::level_filters::LevelFilter;
-use tracing::span::{Attributes, Id};
-use tracing::{Event, Subscriber, debug, subscriber, warn};
+use tracing::{debug, subscriber, warn};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
-use tracing_log::{LogTracer, NormalizeEvent as _, log};
+use tracing_log::{LogTracer, log};
 use tracing_subscriber::filter::Targets;
-use tracing_subscriber::fmt::format::{DefaultFields, FmtSpan, Format, Json, JsonFields, Pretty, Writer};
+use tracing_subscriber::fmt::FormatEvent;
+use tracing_subscriber::fmt::format::{FmtSpan, Writer};
 use tracing_subscriber::fmt::time::FormatTime;
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, FormattedFields};
-use tracing_subscriber::layer::{Context, SubscriberExt};
-use tracing_subscriber::registry::{ExtensionsMut, LookupSpan, Scope};
+use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{Layer, Registry, reload};
 use watch_tower_directories::AppDirectories;
+use watch_tower_log::{CompactLine, JsonLine, NoFieldText, PrettyLines, ProcessTimer, SpanFields};
 
 const SPANS: &str = "none or new or enter or exit or close or all";
 
 /// The environment variable that overrides the configured level.
 pub const LOG_ENV_VAR: &str = "WATCH_TOWER_LOG";
 
-static PROCESS_ROLE: RwLock<&'static str> = RwLock::new("");
-
-/// Sets the process role written on every log line.
-pub fn set_process_role(role: &'static str) {
-    if let Ok(mut current) = PROCESS_ROLE.write() {
-        *current = role;
-    }
-}
-
 /// An error as a log field, with its sources.
 #[must_use]
 pub fn error_field<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a (dyn std::error::Error + 'static) {
     error
-}
-
-fn process_role() -> &'static str {
-    PROCESS_ROLE.read().map_or("", |role| *role)
 }
 
 #[derive(Debug)]
@@ -124,114 +109,6 @@ fn most_detailed(filter: &Targets) -> LevelFilter {
         .chain(filter.default_level())
         .max()
         .unwrap_or(LevelFilter::OFF)
-}
-
-#[derive(Debug, Clone)]
-struct ProcessTimer(TimestampFormat);
-
-impl FormatTime for ProcessTimer {
-    fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
-        self.0.format_time(w)?;
-        write!(w, " {}[{}]", process_role(), std::process::id())
-    }
-}
-
-/// The compact format of `tracing-subscriber`, except that it pads every thread
-/// name to the longest one seen, so one long name indents all later lines.
-struct CompactLine<T: FormatTime>(T);
-
-impl<S, N, T> FormatEvent<S, N> for CompactLine<T>
-where
-    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
-    N: for<'writer> FormatFields<'writer> + 'static,
-    T: FormatTime,
-{
-    fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
-        let normalized = event.normalized_metadata();
-        let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
-        self.0.format_time(&mut writer)?;
-        write!(writer, " {:>5} ", metadata.level())?;
-        let thread = thread::current();
-        if let Some(name) = thread.name() {
-            write!(writer, "{name} ")?;
-        }
-        write!(writer, "{:0>2?} ", thread.id())?;
-        let mut in_span = false;
-        for span in ctx.event_scope().into_iter().flat_map(Scope::from_root) {
-            in_span = true;
-            write!(writer, "{}:", span.name())?;
-        }
-        if in_span {
-            writer.write_char(' ')?;
-        }
-        write!(writer, "{}: ", metadata.target())?;
-        if let Some(file) = metadata.file() {
-            write!(writer, "{file}:")?;
-        }
-        if let Some(line) = metadata.line() {
-            write!(writer, "{line}:")?;
-        }
-        if metadata.file().is_some() || metadata.line().is_some() {
-            writer.write_char(' ')?;
-        }
-        ctx.format_fields(writer.by_ref(), event)?;
-        for span in ctx.event_scope().into_iter().flat_map(Scope::from_root) {
-            if let Some(fields) = span.extensions().get::<FormattedFields<N>>()
-                && !fields.is_empty()
-            {
-                write!(writer, " {fields}")?;
-            }
-        }
-        writeln!(writer)
-    }
-}
-
-struct SpanFields;
-
-impl<S> Layer<S> for SpanFields
-where
-    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
-{
-    fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
-        if let Some(span) = ctx.span(id) {
-            let mut extensions = span.extensions_mut();
-            store_fields(&DefaultFields::new(), attributes, &mut extensions);
-            store_fields(&Pretty::default(), attributes, &mut extensions);
-            store_fields(&JsonFields::new(), attributes, &mut extensions);
-        }
-    }
-}
-
-fn store_fields<F>(format: &F, attributes: &Attributes<'_>, extensions: &mut ExtensionsMut<'_>)
-where
-    F: for<'writer> FormatFields<'writer> + 'static,
-{
-    let mut fields = FormattedFields::<F>::new(String::new());
-    if format.format_fields(fields.as_writer(), attributes).is_ok() {
-        extensions.replace(fields);
-    }
-}
-
-struct JsonWithProcess(Format<Json, TimestampFormat>);
-
-impl<S, N> FormatEvent<S, N> for JsonWithProcess
-where
-    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
-    N: for<'writer> FormatFields<'writer> + 'static,
-{
-    fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
-        let mut line = String::new();
-        self.0.format_event(ctx, Writer::new(&mut line), event)?;
-        match line.strip_prefix('{') {
-            Some(rest) => write!(
-                writer,
-                "{{\"pid\":{},\"role\":\"{}\",{rest}",
-                std::process::id(),
-                process_role()
-            ),
-            None => writer.write_str(&line),
-        }
-    }
 }
 
 const DEFAULT_LOG_FILE: &str = "watchtower.log";
@@ -702,55 +579,29 @@ impl LoggingConfig {
     }
 
     fn build_layer(&self, filter: Targets, writer: DynamicWriter) -> LoggingLayer {
-        let span = self.tracing_span.into();
-        let filter = filter.and_then(SpanFields);
-        let timer = ProcessTimer(self.timestamp_format.clone());
+        let time = self.timestamp_format.clone();
         match self.format {
-            LoggingFormat::Compact => filter
-                .and_then(
-                    tracing_subscriber::fmt::layer()
-                        .with_span_events(span)
-                        .event_format(CompactLine(timer))
-                        .with_ansi(false)
-                        .with_writer(writer),
-                )
-                .boxed(),
-            LoggingFormat::Pretty => filter
-                .and_then(
-                    tracing_subscriber::fmt::layer()
-                        .pretty()
-                        .with_timer(timer)
-                        .with_ansi(false)
-                        .with_writer(writer)
-                        .with_file(true)
-                        .with_line_number(true)
-                        .with_thread_ids(true)
-                        .with_thread_names(true)
-                        .with_target(true)
-                        .with_span_events(span),
-                )
-                .boxed(),
-            LoggingFormat::Json => {
-                let format = tracing_subscriber::fmt::format()
-                    .json()
-                    .with_timer(self.timestamp_format.clone())
-                    .with_ansi(false)
-                    .with_file(true)
-                    .with_line_number(true)
-                    .with_thread_ids(true)
-                    .with_thread_names(true)
-                    .with_target(true);
-                filter
-                    .and_then(
-                        tracing_subscriber::fmt::layer()
-                            .json()
-                            .with_span_events(span)
-                            .event_format(JsonWithProcess(format))
-                            .with_writer(writer),
-                    )
-                    .boxed()
-            }
+            LoggingFormat::Compact => self.layer_of(CompactLine(ProcessTimer(time)), filter, writer),
+            LoggingFormat::Pretty => self.layer_of(PrettyLines(ProcessTimer(time)), filter, writer),
+            LoggingFormat::Json => self.layer_of(JsonLine(time), filter, writer),
         }
+    }
+
+    fn layer_of<E>(&self, format: E, filter: Targets, writer: DynamicWriter) -> LoggingLayer
+    where
+        E: FormatEvent<Registry, NoFieldText> + Send + Sync + 'static,
+    {
+        filter
+            .and_then(SpanFields)
+            .and_then(
+                tracing_subscriber::fmt::layer()
+                    .with_span_events(self.tracing_span.into())
+                    .fmt_fields(NoFieldText)
+                    .event_format(format)
+                    .with_ansi(false)
+                    .with_writer(writer),
+            )
+            .boxed()
     }
 
     fn rolling_appender(&self, app_directories: &AppDirectories) -> Result<RollingFileAppender, LoggingError> {
@@ -830,6 +681,7 @@ impl Default for LoggingConfig {
 mod tests {
     use super::*;
     use rstest::rstest;
+    use watch_tower_log::set_process_role;
 
     #[test]
     fn logging_configuration_roundtrips_and_missing_fields_default() {
@@ -1102,45 +954,6 @@ mod tests {
         };
         assert_eq!(level(false), LevelFilter::TRACE);
         assert_eq!(level(true), LevelFilter::WARN);
-    }
-
-    #[test]
-    fn a_long_thread_name_does_not_indent_other_compact_lines() {
-        let output = logged_by(&LoggingConfig::default(), || {
-            for name in ["a thread with a long name", "short"] {
-                thread::Builder::new()
-                    .name(name.to_owned())
-                    .spawn({
-                        let dispatch = tracing::dispatcher::get_default(Clone::clone);
-                        move || tracing::dispatcher::with_default(&dispatch, || tracing::warn!("hello"))
-                    })
-                    .unwrap()
-                    .join()
-                    .unwrap();
-            }
-        });
-        assert!(
-            output.contains("  WARN a thread with a long name ThreadId("),
-            "{output}"
-        );
-        assert!(output.contains("  WARN short ThreadId("), "{output}");
-    }
-
-    #[test]
-    fn compact_lines_show_the_source_and_the_open_spans() {
-        let output = logged_by(&LoggingConfig::default(), || {
-            let _outer = tracing::error_span!("outer", number = 1).entered();
-            let _inner = tracing::error_span!("inner").entered();
-            tracing::warn!(key = "value", "hello");
-        });
-        assert!(
-            output.contains(&format!(" outer:inner: {}: {}:", module_path!(), file!())),
-            "{output}"
-        );
-        assert!(
-            output.ends_with(": hello key=\"value\" number=1\n"),
-            "{output}"
-        );
     }
 
     #[rstest]
