@@ -269,6 +269,22 @@ impl<'de> Deserialize<'de> for TracingSpan {
     }
 }
 
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for TracingSpan {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TracingSpan".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let names = Self::NAMED.map(|(_, name)| name).join("|");
+        schemars::json_schema!({
+            "description": "`None`, `All`, or any of the other events joined with `|`, such as `New | Close`.",
+            "type": "string",
+            "pattern": format!(r"^(None|All|({names})( *\| *({names}))*)$"),
+        })
+    }
+}
+
 impl From<TracingSpan> for FmtSpan {
     fn from(value: TracingSpan) -> Self {
         [
@@ -341,6 +357,7 @@ impl RotationType {
 
 config_enum! {
     /// The size at which a log file is full. As a number, it is in bytes.
+    #[cfg_attr(feature = "schema", schemars(transform = Self::allow_bytes))]
     pub enum LogSizeLimit("log size limit") {
         /// 1 MB.
         OneMegabyte = 1_048_576 => "1MB",
@@ -378,6 +395,22 @@ impl LogSizeLimit {
     const fn bytes(self) -> u64 {
         self.megabytes() * 1024 * 1024
     }
+
+    #[cfg(feature = "schema")]
+    fn allow_bytes(schema: &mut schemars::Schema) {
+        let bytes: Vec<_> = Self::ALL.iter().map(|size| size.bytes()).collect();
+        let bytes = schemars::json_schema!({
+            "description": "One of these sizes in bytes.",
+            "type": "integer",
+            "enum": bytes,
+        });
+        if let Some(sizes) = schema
+            .get_mut("oneOf")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            sizes.push(bytes.into());
+        }
+    }
 }
 
 type LoggingLayer = Box<dyn Layer<Registry> + Send + Sync>;
@@ -408,8 +441,9 @@ fn default_logging_file() -> PathBuf {
     PathBuf::from(DEFAULT_LOG_FILE)
 }
 
-/// A valid [`jiff::fmt::strtime`] format.
+/// A strftime format, such as `%H:%M:%S`.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub struct TimestampFormat(String);
 
@@ -472,6 +506,7 @@ impl From<TimestampFormat> for String {
 
 /// Where and how diagnostic messages are logged.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LoggingConfig {
     /// The most detailed level of message written.
     #[serde(default)]
@@ -491,7 +526,7 @@ pub struct LoggingConfig {
     /// How the time of each message is written.
     #[serde(default)]
     pub timestamp_format: TimestampFormat,
-    /// Where logs are written; `None` means the application's log directory.
+    /// Where logs are written; absent for the application's log folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logging_path: Option<PathBuf>,
     /// Which span events are logged.

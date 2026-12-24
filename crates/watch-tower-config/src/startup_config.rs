@@ -33,6 +33,7 @@ config_enum! {
 /// How the application starts, the `[startup]` table of the configuration
 /// file.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct StartupConfig {
     /// What to restore when no files are given on the command line.

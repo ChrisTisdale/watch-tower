@@ -14,6 +14,7 @@ edition = { workspace = true }
 workspace = true
 
 [features]
+default = []
 # `FluentArg` for GPUI's `SharedString`, so UI text can be passed to `translate!`.
 gpui = ["dep:gpui-kit"]
 

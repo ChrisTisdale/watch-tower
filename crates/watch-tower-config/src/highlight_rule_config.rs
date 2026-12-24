@@ -26,6 +26,7 @@ const fn default_true() -> bool {
 
 /// How a pattern matches text.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MatchOptions {
     /// The pattern is a regular expression rather than plain text.
     #[serde(default)]
@@ -53,6 +54,7 @@ impl std::fmt::Display for MatchOptions {
 
 /// What a highlight rule styles.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum HighlightScope {
     /// The whole row: tint, level stripe and text color, with the matched
@@ -67,6 +69,7 @@ pub enum HighlightScope {
 /// A rule that styles log rows, or the text in them, that match a pattern;
 /// one `[[highlight_rules]]` entry of the configuration file.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct HighlightRuleConfig {
     /// A stable identifier, unique among the rules.
     pub id: String,
@@ -85,10 +88,10 @@ pub struct HighlightRuleConfig {
     /// Whether the rule is applied.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// The text color, as a color or a theme color; `None` keeps the current color.
+    /// The text color, as a color or a theme color; absent to keep the current color.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground: Option<String>,
-    /// The background color, as a color or a theme color; `None` keeps the current background.
+    /// The background color, as a color or a theme color; absent to keep the current background.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
     /// Whether the styled text is bold.

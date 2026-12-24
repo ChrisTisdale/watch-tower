@@ -30,6 +30,8 @@ mod log_view_config;
 mod logging_config;
 mod logging_error;
 mod recent_files_config;
+#[cfg(feature = "schema")]
+mod schema;
 mod search_config;
 mod shortcuts_config;
 mod startup_config;
@@ -58,6 +60,8 @@ pub use logging_error::LoggingError;
 pub use recent_files_config::{
     DEFAULT_RECENT_FILES_LIMIT, MAX_RECENT_FILES_LIMIT, MissingRecentFiles, RecentFilesConfig,
 };
+#[cfg(feature = "schema")]
+pub use schema::config_schema;
 pub use search_config::SearchConfig;
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
@@ -83,6 +87,7 @@ pub const DEFAULT_CONFIG_FILE: &str = ".watch-tower.toml";
 
 /// The contents of a configuration file.
 #[derive(Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Config {
     /// The file format version.
     #[serde(default)]
@@ -431,12 +436,14 @@ impl Config {
         Ok(())
     }
 
-    /// Writes the configuration as pretty TOML to `file_path`.
+    /// Writes the configuration as pretty TOML to `file_path`, after a line
+    /// that tells editors where its schema is.
     ///
     /// # Errors
     /// Returns [`ConfigError`] if serialization or writing fails.
     pub fn save_to_path(&self, file_path: &Path) -> Result<(), ConfigError> {
-        let content = toml::to_string_pretty(self).context(SerializeSnafu)?;
+        let settings = toml::to_string_pretty(self).context(SerializeSnafu)?;
+        let content = format!("#:schema {}\n\n{settings}", self.version.schema_url());
         Self::write_atomically(file_path, content.as_bytes()).with_context(|_| WriteSnafu { path: file_path })?;
         debug!(path = %file_path.display(), bytes = content.len(), "Saved the configuration");
         Ok(())
@@ -658,6 +665,23 @@ mod tests {
         );
         assert_eq!(reloaded.logging.max_log_files, 7);
         assert_eq!(reloaded, cfg);
+    }
+
+    #[test]
+    fn a_saved_file_starts_with_its_schema() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        Config::default().save_to_path(&path).unwrap();
+        let first = format!("#:schema {}", ConfigFileVersion::V1.schema_url());
+        for _ in 0..2 {
+            let text = fs::read_to_string(&path).unwrap();
+            assert_eq!(text.lines().next(), Some(first.as_str()));
+            assert_eq!(text.matches("#:schema").count(), 1);
+            Config::from_file(Some(&path), &test_directories(tmp.path()))
+                .unwrap()
+                .save_to_path(&path)
+                .unwrap();
+        }
     }
 
     #[test]

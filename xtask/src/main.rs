@@ -21,6 +21,7 @@
 mod dev_profile;
 mod icons;
 mod licenses;
+mod schema;
 
 use clap::{Parser, Subcommand};
 use snafu::{ResultExt, Snafu};
@@ -46,6 +47,12 @@ enum Task {
         #[arg(long)]
         check: bool,
     },
+    /// Generate the JSON schema of the configuration file.
+    Schema {
+        /// Fail if the schema is out of date, without writing.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Debug, Snafu)]
@@ -58,6 +65,8 @@ enum XtaskError {
     Icons { source: icons::IconError },
     #[snafu(display("Failed to collect the licenses"))]
     Licenses { source: licenses::LicenseError },
+    #[snafu(display("Failed to generate the configuration schema"))]
+    Schema { source: schema::SchemaError },
 }
 
 #[snafu::report]
@@ -66,5 +75,6 @@ fn main() -> Result<(), XtaskError> {
         Task::ClearDevProfile => dev_profile::clear().context(ClearDevProfileSnafu),
         Task::Icons => icons::run().context(IconsSnafu),
         Task::Licenses { check } => licenses::run(check).context(LicensesSnafu),
+        Task::Schema { check } => schema::run(check).context(SchemaSnafu),
     }
 }

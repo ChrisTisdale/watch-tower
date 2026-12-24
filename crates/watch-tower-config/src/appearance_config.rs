@@ -36,6 +36,7 @@ fn default_dark_theme_name() -> String {
 
 /// How the window looks.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct AppearanceConfig {
     /// The theme, or the light and dark themes that follow the system appearance.
@@ -50,6 +51,7 @@ impl std::fmt::Display for AppearanceConfig {
 
 /// What decides the theme the window uses.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeSource {
     /// The desktop's own colors and fonts. Where it has none to offer, the
@@ -85,6 +87,7 @@ impl ThemeSource {
 
 /// Which theme the window uses.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct ThemeConfig {
     /// What decides the theme.

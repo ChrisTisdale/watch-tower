@@ -30,6 +30,7 @@ const MAX_TAB_WIDTH: u8 = 16;
 
 /// How tall log rows are relative to the content font size.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum RowDensity {
     /// Short rows, so more lines fit.
@@ -56,11 +57,13 @@ impl RowDensity {
 /// How file content is shown and followed, the `[log_view]` table of the
 /// configuration file.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct LogViewConfig {
     /// Whether a new tab scrolls to new lines as the file grows.
     pub follow_tail: bool,
     /// Font size of file content in pixels, from 11 to 20.
+    #[cfg_attr(feature = "schema", schemars(range(min = MIN_CONTENT_FONT_SIZE, max = MAX_CONTENT_FONT_SIZE)))]
     pub font_size: u8,
     /// Font of file content; absent to use the theme's monospace font.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,6 +71,7 @@ pub struct LogViewConfig {
     /// How tall log rows are.
     pub row_density: RowDensity,
     /// Columns between tab stops when tabs in file content are expanded.
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = MAX_TAB_WIDTH)))]
     pub tab_width: u8,
     /// What to do with ANSI color escape sequences in file content.
     pub ansi: AnsiMode,

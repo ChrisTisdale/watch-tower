@@ -2,7 +2,7 @@
 
 Watch Tower reads its settings from a `config.toml` file in [TOML](https://toml.io) format. You don't need to create one: anything you leave out uses its default, and most options can also be changed in the Settings window.
 
-If you edit the file by hand, close Watch Tower first. The file is only read at startup, and changing something in Settings rewrites it, which removes any comments.
+If you edit the file by hand, close Watch Tower first. The file is only read at startup, and changing something in Settings rewrites it, which removes any comments you added.
 
 If the file has a mistake in it, Watch Tower renames it to `config.toml.bak`, replacing any earlier backup, and starts with the defaults. A notice tells you when this happens and shows the full path of the backup. It closes after 30 seconds, or when you dismiss it.
 
@@ -11,6 +11,8 @@ If the file has a mistake in it, Watch Tower renames it to `config.toml.bak`, re
 These are the defaults:
 
 ```toml
+#:schema https://raw.githubusercontent.com/ChrisTisdale/watch-tower/main/docs/config.v1.schema.json
+
 version = 1
 group_line_numbers = false
 
@@ -89,6 +91,8 @@ background = "theme:warning/8"
 bold = false
 scope = "row"
 ```
+
+The `#:schema` line tells editors that support it, such as VS Code with the Even Better TOML extension, where to find the [schema](config.v1.schema.json), so they can suggest settings and point out mistakes. Watch Tower adds it when it saves the file.
 
 ## Options
 

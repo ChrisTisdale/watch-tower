@@ -26,10 +26,11 @@ macro_rules! config_enum {
             $($(#[$vmeta:meta])* $variant:ident = $number:literal => $text:literal),+ $(,)?
         }
     ) => {
-        $(#[$meta])*
         #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+        #[cfg_attr(feature = "schema", derive(::schemars::JsonSchema))]
+        $(#[$meta])*
         $vis enum $name {
-            $($(#[$vmeta])* $variant),+
+            $($(#[$vmeta])* #[cfg_attr(feature = "schema", schemars(rename = $text))] $variant),+
         }
 
         impl $name {

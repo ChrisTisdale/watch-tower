@@ -80,6 +80,7 @@ impl ConfirmClose {
 /// How the main windows behave, the `[windows]` table of the configuration
 /// file.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct WindowsConfig {
     /// When closing more than one tab at once asks first: closing a window,
