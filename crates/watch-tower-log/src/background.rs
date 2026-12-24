@@ -31,13 +31,14 @@ pub fn in_background(writer: impl Write + Send + 'static) -> (NonBlocking, Worke
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RollingLogFile;
+    use crate::{RollingLogFile, Rotation};
     use std::fs;
 
     #[test]
     fn dropping_the_guard_writes_the_queue() {
         let tmp = tempfile::tempdir().unwrap();
-        let (mut writer, guard) = in_background(RollingLogFile::open(tmp.path(), "app", 1000, 100).unwrap());
+        let (mut writer, guard) =
+            in_background(RollingLogFile::open(tmp.path(), "app", Rotation::Size(1000), 100).unwrap());
         let mut expected = String::new();
         for number in 0..500 {
             let line = format!("queued {number}\n");
@@ -45,9 +46,12 @@ mod tests {
             expected.push_str(&line);
         }
         drop(guard);
-        let written: String = (1..)
-            .map_while(|number| fs::read_to_string(tmp.path().join(format!("app.{number}.log"))).ok())
+        let mut files: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
             .collect();
-        assert_eq!(written, expected);
+        assert!(files.len() > 1);
+        files.sort_by_key(|text| expected.find(text.as_str()));
+        assert_eq!(files.concat(), expected);
     }
 }

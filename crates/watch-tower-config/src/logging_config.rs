@@ -44,8 +44,8 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{Layer, Registry, reload};
 use watch_tower_directories::AppDirectories;
 use watch_tower_log::{
-    CompactLine, JsonLine, MAX_LOG_FILE_BYTES, NoFieldText, NonBlocking, PrettyLines, ProcessTimer, RollingLogFile,
-    SpanFields, WorkerGuard, in_background,
+    CompactLine, JsonLine, NoFieldText, NonBlocking, PrettyLines, ProcessTimer, RollingLogFile, Rotation, SpanFields,
+    WorkerGuard, in_background,
 };
 
 const SPANS: &str = "none or new or enter or exit or close or all";
@@ -315,6 +315,71 @@ config_enum! {
     }
 }
 
+config_enum! {
+    /// When a new log file is started. Days are in UTC.
+    pub enum RotationType("log rotation") {
+        /// Each day.
+        Daily = 1 => "daily",
+        /// When the file is full.
+        Size = 2 => "size",
+        /// Each day, and when the file is full.
+        #[default]
+        SizeAndDaily = 3 => "size-and-daily",
+    }
+}
+
+impl RotationType {
+    /// Whether [`LoggingConfig::max_log_size`] applies.
+    #[must_use]
+    pub const fn uses_size(self) -> bool {
+        match self {
+            Self::Daily => false,
+            Self::Size | Self::SizeAndDaily => true,
+        }
+    }
+}
+
+config_enum! {
+    /// The size at which a log file is full. As a number, it is in bytes.
+    pub enum LogSizeLimit("log size limit") {
+        /// 1 MB.
+        OneMegabyte = 1_048_576 => "1MB",
+        /// 5 MB.
+        FiveMegabytes = 5_242_880 => "5MB",
+        /// 10 MB.
+        #[default]
+        TenMegabytes = 10_485_760 => "10MB",
+        /// 20 MB.
+        TwentyMegabytes = 20_971_520 => "20MB",
+        /// 25 MB.
+        TwentyFiveMegabytes = 26_214_400 => "25MB",
+        /// 50 MB.
+        FiftyMegabytes = 52_428_800 => "50MB",
+        /// 100 MB.
+        OneHundredMegabytes = 104_857_600 => "100MB",
+    }
+}
+
+impl LogSizeLimit {
+    /// The limit in megabytes.
+    #[must_use]
+    pub const fn megabytes(self) -> u64 {
+        match self {
+            Self::OneMegabyte => 1,
+            Self::FiveMegabytes => 5,
+            Self::TenMegabytes => 10,
+            Self::TwentyMegabytes => 20,
+            Self::TwentyFiveMegabytes => 25,
+            Self::FiftyMegabytes => 50,
+            Self::OneHundredMegabytes => 100,
+        }
+    }
+
+    const fn bytes(self) -> u64 {
+        self.megabytes() * 1024 * 1024
+    }
+}
+
 type LoggingLayer = Box<dyn Layer<Registry> + Send + Sync>;
 type ReloadHandle = reload::Handle<LoggingLayer, Registry>;
 
@@ -411,6 +476,12 @@ pub struct LoggingConfig {
     /// The most detailed level of message written.
     #[serde(default)]
     pub level: LoggingLevel,
+    /// When a new log file is started.
+    #[serde(default)]
+    pub rotation: RotationType,
+    /// The size at which a log file is full, if the rotation uses it.
+    #[serde(default)]
+    pub max_log_size: LogSizeLimit,
     /// How messages are formatted.
     #[serde(default)]
     pub format: LoggingFormat,
@@ -584,10 +655,19 @@ impl LoggingConfig {
         RollingLogFile::open(
             &dir,
             &Self::log_file_prefix(&self.file),
-            MAX_LOG_FILE_BYTES,
+            self.file_rotation(),
             self.max_log_files,
         )
         .context(CreateAppenderSnafu { path: dir })
+    }
+
+    const fn file_rotation(&self) -> Rotation {
+        let max_bytes = self.max_log_size.bytes();
+        match self.rotation {
+            RotationType::Daily => Rotation::Daily,
+            RotationType::Size => Rotation::Size(max_bytes),
+            RotationType::SizeAndDaily => Rotation::SizeAndDaily(max_bytes),
+        }
     }
 
     fn log_file_prefix(path: &Path) -> String {
@@ -635,6 +715,8 @@ impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
             level: LoggingLevel::default(),
+            rotation: RotationType::default(),
+            max_log_size: LogSizeLimit::default(),
             format: LoggingFormat::default(),
             file: default_logging_file(),
             timestamp_format: TimestampFormat::default(),
@@ -655,6 +737,8 @@ mod tests {
     fn logging_configuration_roundtrips_and_missing_fields_default() {
         let config = LoggingConfig {
             level: LoggingLevel::Debug,
+            rotation: RotationType::Daily,
+            max_log_size: LogSizeLimit::FiftyMegabytes,
             format: LoggingFormat::Json,
             file: PathBuf::from("nested/diagnostics.log"),
             logging_path: Some(PathBuf::from("logs")),
@@ -674,11 +758,46 @@ mod tests {
         assert!(toml::from_str::<LoggingConfig>("level = 'invalid'").is_err());
     }
 
+    #[rstest]
+    #[case("'20MB'")]
+    #[case("'20mb'")]
+    #[case("20971520")]
+    fn a_log_size_is_read_with_its_unit_or_in_bytes(#[case] size: &str) {
+        let config: LoggingConfig = toml::from_str(&format!("max_log_size = {size}")).unwrap();
+        assert_eq!(config.max_log_size, LogSizeLimit::TwentyMegabytes);
+        assert!(
+            toml::to_string(&config)
+                .unwrap()
+                .contains("max_log_size = \"20MB\"")
+        );
+    }
+
+    #[rstest]
+    #[case("20")]
+    #[case("'20'")]
+    #[case("'21MB'")]
+    #[case("'20GB'")]
+    fn other_log_sizes_are_invalid(#[case] size: &str) {
+        let err = toml::from_str::<LoggingConfig>(&format!("max_log_size = {size}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid log size limit: 2"), "{err}");
+    }
+
     #[test]
-    fn a_rotation_from_an_earlier_version_is_ignored() {
+    fn log_size_names_and_numbers_match_their_sizes() {
+        for &size in LogSizeLimit::ALL {
+            assert_eq!(size.name(), format!("{}MB", size.megabytes()));
+            let bytes = i64::try_from(size.bytes()).unwrap();
+            assert_eq!(LogSizeLimit::try_from(bytes).unwrap(), size);
+        }
+    }
+
+    #[test]
+    fn files_start_each_day_and_at_10_mb_by_default() {
         assert_eq!(
-            toml::from_str::<LoggingConfig>("rotation = 'hourly'").unwrap(),
-            LoggingConfig::default()
+            LoggingConfig::default().file_rotation(),
+            Rotation::SizeAndDaily(10 * 1024 * 1024)
         );
     }
 

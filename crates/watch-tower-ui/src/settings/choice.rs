@@ -17,8 +17,8 @@
  */
 
 use watch_tower_config::{
-    AnsiMode, ConfirmClose, LoggingFormat, LoggingLevel, MissingRecentFiles, OpenFilesIn, RowDensity, SessionRestore,
-    ShortcutDisplay, ThemeSource,
+    AnsiMode, ConfirmClose, LogSizeLimit, LoggingFormat, LoggingLevel, MissingRecentFiles, OpenFilesIn, RotationType,
+    RowDensity, SessionRestore, ShortcutDisplay, ThemeSource,
 };
 use watch_tower_localization::translate;
 
@@ -36,6 +36,22 @@ impl Choice for LoggingLevel {
             Self::Warn => translate!("settings-log-level-warn"),
             Self::Error => translate!("settings-log-level-error"),
         }
+    }
+}
+
+impl Choice for RotationType {
+    fn label(self) -> String {
+        match self {
+            Self::Daily => translate!("settings-log-rotation-daily"),
+            Self::Size => translate!("settings-log-rotation-size"),
+            Self::SizeAndDaily => translate!("settings-log-rotation-size-and-daily"),
+        }
+    }
+}
+
+impl Choice for LogSizeLimit {
+    fn label(self) -> String {
+        translate!("settings-log-size-megabytes", { "megabytes" => self.megabytes() })
     }
 }
 

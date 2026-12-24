@@ -16,6 +16,8 @@ group_line_numbers = false
 
 [logging]
 level = "info"
+rotation = "size-and-daily"
+max_log_size = "10MB"
 format = "compact"
 file = "watchtower.log"
 timestamp_format = "%Y-%m-%dT%H:%M:%S%.6f%:z"
@@ -106,14 +108,20 @@ These control Watch Tower's own logs, not the files you open.
 
 - `level`: The lowest severity to log (default: `"info"`). At `"info"` and more detailed levels, the logs include the paths of the files you open, so check them before you share them.
   - Possible values: `"off"`, `"error"`, `"warn"`, `"info"`, `"debug"`, `"trace"`
+- `rotation`: When a new log file is started (default: `"size-and-daily"`)
+  - `"daily"`: Each day at midnight UTC, whatever the size
+  - `"size"`: When the file reaches `max_log_size`
+  - `"size-and-daily"`: Each day, and when the file reaches `max_log_size`
+- `max_log_size`: The size at which a log file is full (default: `"10MB"`). Not used when `rotation` is `"daily"`.
+  - Possible values: `"1MB"`, `"5MB"`, `"10MB"`, `"20MB"`, `"25MB"`, `"50MB"`, `"100MB"`, or one of these sizes as a number of bytes, such as `10485760`
 - `format`: The log format (default: `"compact"`)
   - Possible values: `"compact"`, `"pretty"`, `"json"`
-- `file`: The name of the log file (default: `"watchtower.log"`). A number is added to the name, such as `watchtower.1.log`, and the highest number is the newest. A new file is started when the current one reaches about 10 MB.
+- `file`: The name of the log file (default: `"watchtower.log"`). The UTC date the file was started is added to the name, such as `watchtower.2026-12-24.log`. More files on the same date are numbered, such as `watchtower.2026-12-24.1.log`, and the highest number is the newest.
 - `logging_path`: The folder for log files (default: see [File locations](#file-locations)). A relative path starts from the folder `config.toml` is in.
 - `timestamp_format`: How times are written, using strftime codes (default: `"%Y-%m-%dT%H:%M:%S%.6f%:z"`)
 - `tracing_span`: Extra detail about internal operations, for troubleshooting (default: `"None"`)
   - Possible values: `"None"`, `"All"`, or any of `"New"`, `"Enter"`, `"Exit"` and `"Close"` joined with `|`, such as `"New | Close"`
-- `max_log_files`: How many log files to keep (default: `5`). Logs named by date, from earlier versions, are not counted or deleted.
+- `max_log_files`: How many log files to keep (default: `5`). Several files can be from the same day.
 
 ### Theme (`[appearance.theme]`)
 

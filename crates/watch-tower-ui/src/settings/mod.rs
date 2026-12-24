@@ -363,7 +363,7 @@ impl Render for SettingsView {
                     .page(Self::language_page(&keywords))
                     .page(Self::highlighting_page(&keywords))
                     .page(ShortcutsEditor::page(&keywords, cx))
-                    .page(Self::diagnostics_page(&keywords)),
+                    .page(Self::diagnostics_page(&keywords, cx)),
             )
             // The sidebar's own search field can't do fuzzy, localized matching,
             // so this field covers it exactly: same inset as the sidebar header,

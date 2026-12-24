@@ -36,7 +36,7 @@ pub use fields::{NoFieldText, SpanFields};
 pub use json::JsonLine;
 pub use pretty::PrettyLines;
 pub use process::{ProcessTimer, set_process_role};
-pub use rolling_log_file::{MAX_LOG_FILE_BYTES, RollingLogFile};
+pub use rolling_log_file::{RollingLogFile, Rotation};
 pub use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 
 #[cfg(test)]
