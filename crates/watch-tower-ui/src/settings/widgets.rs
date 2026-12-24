@@ -17,16 +17,17 @@
  */
 
 use super::choice::Choice;
-use super::choice_button::ChoiceButton;
+use super::menu_button::MenuButton;
 use crate::controls::readable;
 use crate::highlight_engine::CompiledHighlightRule;
 use crate::session::line_gutter::gutter_width;
 use crate::session::log_row::{HorizontalScroll, RowContext, RowSpec, render_row};
 use crate::state::{AppState, Changed};
-use crate::style::ContentMetrics;
+use crate::style::{CONTROL_WIDTH, ContentMetrics};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::setting::{SettingGroup, SettingItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
@@ -35,6 +36,23 @@ use gpui_kit::{Anchor, AnyElement, App, Entity, Role, SharedString, TestSupportE
 use std::sync::Arc;
 use watch_tower_config::LogViewConfig;
 use watch_tower_localization::translate;
+
+pub(super) fn choice_menu(menu: PopupMenu) -> PopupMenu {
+    menu.min_w(CONTROL_WIDTH)
+        .max_w(CONTROL_WIDTH)
+        .scrollable(true)
+}
+
+pub(super) fn choice_item(label: impl Into<SharedString>, current: bool) -> PopupMenuItem {
+    // Not `checked`: on macOS that gives the item a yes or no value, and
+    // `VoiceOver` stops at it.
+    let item = PopupMenuItem::new(label);
+    if current {
+        item.icon(IconName::Check)
+    } else {
+        item
+    }
+}
 
 pub(super) const PREVIEW_BEFORE: &str = "2026-12-04T09:00:30Z INFO  [api] GET /health 200 2ms";
 pub(super) const PREVIEW_SAMPLE: &str = "2026-12-04T09:00:31Z ERROR [api] request failed status=500";
@@ -283,13 +301,30 @@ pub(super) fn choice_row<T>(
 where
     T: Choice,
 {
-    let labels = options.iter().map(|value| value.label()).collect();
-    let selected = options.iter().position(|value| *value == current);
-    let button = ChoiceButton::new(id, &title, labels, selected, move |ix, window, cx| {
-        apply(options[ix], window, cx);
-    })
-    .with_fallback_label(current.label());
-    setting_row(title, description, button)
+    let apply = std::rc::Rc::new(apply);
+    let spoken = format!("{title}: {}", current.label());
+    setting_row(
+        title,
+        description,
+        MenuButton::new(
+            Button::new(id)
+                .w(CONTROL_WIDTH)
+                .label(current.label())
+                .accessibility_label(spoken)
+                .dropdown_caret(true)
+                .outline(),
+            Anchor::TopRight,
+            move |menu, _, _| {
+                options.iter().fold(choice_menu(menu), |menu, &value| {
+                    let apply = std::rc::Rc::clone(&apply);
+                    menu.item(
+                        choice_item(value.label(), value == current)
+                            .on_click(move |_, window, cx| apply(value, window, cx)),
+                    )
+                })
+            },
+        ),
+    )
 }
 
 pub(super) fn render_log_view_choice<T>(

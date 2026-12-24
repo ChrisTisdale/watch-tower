@@ -20,13 +20,16 @@ use super::{SEARCH_FIELD_SPACE, SIDEBAR_INSET, SIDEBAR_WIDTH};
 use gpui_kit::component::setting::{SelectIndex, SettingsState};
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Entity, FocusHandle, KeyDownEvent, Orientation, Role, TestSupportExt as _, Window, div};
+use gpui_kit::{
+    AnyElement, App, Entity, FocusHandle, KeyDownEvent, Orientation, Role, TestSupportExt as _, Window, div,
+};
 use watch_tower_localization::translate;
 
 /// The pages, as a list of tabs in place of the sidebar. The sidebar is a tree,
 /// and `VoiceOver` can't move past its second row.
 #[derive(IntoElement)]
 pub(super) struct PageList {
+    pub(super) search: AnyElement,
     /// Each page the search finds, with its place among all of them.
     pub(super) pages: Vec<(usize, String)>,
     pub(super) settings: Entity<SettingsState>,
@@ -36,6 +39,7 @@ pub(super) struct PageList {
 impl RenderOnce for PageList {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
+            search,
             pages,
             settings,
             focus,
@@ -95,6 +99,7 @@ impl RenderOnce for PageList {
             .pt(SEARCH_FIELD_SPACE)
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
+            .child(search)
             .child(
                 div().flex_1().min_h_0().child(
                     v_flex()

@@ -515,7 +515,7 @@ mod tests {
         let offered: Vec<String> = cx.update(|window, cx| {
             window.render_frame(cx);
             window
-                .find_all_by_role(gpui_kit::Role::ListBoxOption)
+                .find_all_by_role(gpui_kit::Role::MenuItem)
                 .iter()
                 .filter_map(|item| item.label().map(str::to_owned))
                 .collect()

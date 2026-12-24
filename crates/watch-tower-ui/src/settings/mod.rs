@@ -18,7 +18,6 @@
 
 mod appearance;
 mod choice;
-mod choice_button;
 mod diagnostics;
 mod general;
 mod highlighting;
@@ -441,16 +440,32 @@ impl Render for SettingsView {
             }
             shown.push(page);
         }
-        let page_list = flat.then(|| PageList {
-            pages: listed,
-            settings: self.settings.clone(),
-            focus: self.page_list_focus.clone(),
-        });
+        // The sidebar's own search field can't do fuzzy, localized matching, so
+        // this field covers it exactly: same inset as the sidebar header, same
+        // width as the navigation items.
+        let search = div()
+            .absolute()
+            .top(SIDEBAR_INSET)
+            .left(SIDEBAR_INSET)
+            .w(SIDEBAR_WIDTH - SIDEBAR_INSET * 2.0)
+            .child(Input::new(&self.search).prefix(Icon::new(IconName::Search).small()));
+        let (page_list, search) = if flat {
+            let list = PageList {
+                search: search.into_any_element(),
+                pages: listed,
+                settings: self.settings.clone(),
+                focus: self.page_list_focus.clone(),
+            };
+            (Some(list), None)
+        } else {
+            (None, Some(search))
+        };
 
         div()
             .relative()
             .size_full()
             .child(pointer_exit::hide_tooltips_on_exit())
+            .children(page_list)
             .child(
                 Settings::new("watch-tower-settings")
                     .state(&self.settings)
@@ -468,18 +483,7 @@ impl Render for SettingsView {
                     .sidebar_size_range(SIDEBAR_WIDTH..SIDEBAR_WIDTH)
                     .pages(shown),
             )
-            .children(page_list)
-            // The sidebar's own search field can't do fuzzy, localized matching,
-            // so this field covers it exactly: same inset as the sidebar header,
-            // same width as the navigation items.
-            .child(
-                div()
-                    .absolute()
-                    .top(SIDEBAR_INSET)
-                    .left(SIDEBAR_INSET)
-                    .w(SIDEBAR_WIDTH - SIDEBAR_INSET * 2.0)
-                    .child(Input::new(&self.search).prefix(Icon::new(IconName::Search).small())),
-            )
+            .children(search)
     }
 }
 
@@ -552,6 +556,8 @@ mod window_tests {
     use crate::state::AppState;
     use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{ElementId, Modifiers, Role, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
+
+    const MENU_BUTTON: &str = "watch_tower_ui::settings::menu_button::MenuButton";
 
     fn open_settings<'a>(cx: &'a mut TestAppContext, state_dir: &std::path::Path) -> &'a mut VisualTestContext {
         let cx = settings_window(cx, state_dir);
@@ -640,18 +646,11 @@ mod window_tests {
     fn is_menu_item(element: &ElementSnapshot) -> bool {
         matches!(
             element.role(),
-            Some(Role::ListBoxOption | Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio)
+            Some(Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio)
         )
     }
 
-    fn let_closed_lists_go(cx: &VisualTestContext) {
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(200));
-        cx.run_until_parked();
-    }
-
     fn open_menu(cx: &mut VisualTestContext, id: &ElementId) -> Vec<String> {
-        let_closed_lists_go(cx);
         cx.update(|window, cx| window.click(id.clone(), cx));
         cx.run_until_parked();
         snapshot(cx)
@@ -666,7 +665,7 @@ mod window_tests {
         let elements = snapshot(cx);
         let menu = elements
             .iter()
-            .find(|element| matches!(element.role(), Some(Role::ListBox | Role::Menu)))
+            .find(|element| element.role() == Some(Role::Menu))
             .expect("the dropdown is open");
         let item = elements
             .iter()
@@ -711,10 +710,12 @@ mod window_tests {
     /// Picks every choice from each dropdown, then the one it had. Returns
     /// how many dropdowns it tried.
     fn choices_change_their_setting_and_back(cx: &mut VisualTestContext, page: &str) -> usize {
+        // Choices are named "Setting: choice"; action menus aren't choices.
         // The logging choices reconfigure the process's own logging, which
         // tests leave alone.
         let menus = controls(cx, |element| {
-            element.role() == Some(Role::ComboBox)
+            element.role() == Some(Role::Button)
+                && element.path().contains(&ElementId::from(MENU_BUTTON))
                 && element.label().is_some_and(|label| label.contains(": "))
                 && element
                     .path()
@@ -780,9 +781,7 @@ mod window_tests {
     /// Searches for and picks the choices each searchable dropdown shows when
     /// it opens, then the one it had. Returns how many dropdowns it tried.
     fn searches_change_their_setting_and_back(cx: &mut VisualTestContext, page: &str) -> usize {
-        let dropdowns = controls(cx, |element| {
-            element.role() == Some(Role::ComboBox) && element.value().is_some()
-        });
+        let dropdowns = controls(cx, |element| element.role() == Some(Role::ComboBox));
         for id in &dropdowns {
             let before = config(cx);
             let current = chosen(cx, id);
@@ -1111,124 +1110,55 @@ mod window_tests {
             .collect()
     }
 
-    /// What a screen reader is told has the focus.
-    fn announced(cx: &mut VisualTestContext) -> Option<(String, String)> {
-        snapshot(cx);
-        let tree = cx.update(|window, _| window.debug_a11y_tree_json())?;
+    #[gpui_kit::test]
+    fn a_dropdown_offers_plain_items(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        let offered = open_menu(cx, &ElementId::from("recent-limit"));
+        assert!(offered.len() > 1);
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the accessibility tree");
         let tree: serde_json::Value = serde_json::from_str(&tree).expect("read the accessibility tree");
-        let focus = tree["active_descendant_focus"]
-            .as_str()
-            .or_else(|| tree["gpui_focus"].as_str())?;
-        let aria = &tree["nodes"][focus]["aria"];
-        Some((
-            aria["role"].as_str()?.to_owned(),
-            aria["label"].as_str()?.to_owned(),
-        ))
+        let items: Vec<_> = tree["nodes"]
+            .as_object()
+            .expect("the nodes")
+            .values()
+            .map(|node| &node["aria"])
+            .filter(|aria| aria["role"] == "MenuItem")
+            .collect();
+        assert_eq!(items.len(), offered.len());
+        for item in items {
+            assert!(item["label"].is_string(), "{item}");
+            assert!(item["toggled"].is_null(), "{item}");
+        }
     }
 
     #[gpui_kit::test]
-    fn a_choice_list_announces_each_option_it_moves_to(cx: &mut TestAppContext) {
+    fn a_screen_reader_reads_the_search_then_the_pages_then_the_settings(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let cx = open_settings(cx, tmp.path());
-        let id = ElementId::from("recent-limit");
-        let option = |label: &str| Some(("ListBoxOption".to_owned(), label.to_owned()));
-        let button = |cx: &mut VisualTestContext| Some(("ComboBox".to_owned(), shown(cx, &id)));
-        let offered = open_menu(cx, &id);
-        let title = translate!("settings-recent-limit");
-        let current = shown(cx, &id)
-            .strip_prefix(&format!("{title}: "))
-            .expect("the button names its setting")
-            .to_owned();
-        let ix = offered
+        snapshot(cx);
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("read the accessibility tree");
+        let root = tree["root"].as_str().expect("the root");
+        let order: Vec<_> = tree["nodes"][root]["children"]
+            .as_array()
+            .expect("the root's children")
             .iter()
-            .position(|label| *label == current)
-            .expect("the current choice is offered");
-        assert_eq!(
-            announced(cx),
-            option(&current),
-            "it opens on the current choice"
-        );
-        let elements = snapshot(cx);
-        let button_element = elements
-            .iter()
-            .find(|element| element.path().last() == Some(&id))
-            .expect("the button");
-        let list = elements
-            .iter()
-            .find(|element| element.role() == Some(Role::ListBox))
-            .expect("the list");
-        assert!(
-            !list.path().starts_with(button_element.path()),
-            "`VoiceOver` can't reach anything inside a button"
-        );
-        assert_eq!(list.bounds().right(), button_element.bounds().right());
-        assert_eq!(
-            list.bounds().top(),
-            button_element.bounds().bottom() + px(4.0)
-        );
-
-        press(cx, "home");
-        for label in &offered {
-            assert_eq!(announced(cx), option(label));
-            press(cx, "down");
-        }
-        assert_eq!(announced(cx), option(&offered[0]), "it wraps around");
-        press(cx, "up");
-        assert_eq!(announced(cx), option(&offered[offered.len() - 1]));
-
-        let before = config(cx);
-        press(cx, "escape");
-        assert_eq!(announced(cx), button(cx), "the focus is back on the button");
-        let lists = |cx: &mut VisualTestContext| {
-            snapshot(cx)
+            .filter_map(|id| tree["nodes"][id.as_str()?]["aria"]["role"].as_str())
+            .collect();
+        let place = |role: &str| {
+            order
                 .iter()
-                .filter(|element| element.role() == Some(Role::ListBox))
-                .count()
+                .position(|found| *found == role)
+                .unwrap_or_else(|| panic!("no {role} in {order:?}"))
         };
-        assert_eq!(lists(cx), 1, "the list outlasts the focus leaving it");
-        let_closed_lists_go(cx);
-        assert_eq!(lists(cx), 0);
-        assert_eq!(config(cx), before);
-
-        let next = (ix + 1) % offered.len();
-        for (open, pick) in [("down", "enter"), ("enter", "space")] {
-            press(cx, open);
-            press(cx, "home");
-            for _ in 0..next {
-                press(cx, "down");
-            }
-            press(cx, pick);
-            assert_eq!(announced(cx), button(cx));
-            assert!(shown(cx, &id).ends_with(&format!(": {}", offered[next])));
-        }
-        assert_ne!(config(cx), before);
-    }
-
-    #[gpui_kit::test]
-    fn a_choice_list_closes_when_its_button_is_pressed_or_the_focus_leaves(cx: &mut TestAppContext) {
-        let tmp = tempfile::tempdir().expect("create temporary folder");
-        let cx = open_settings(cx, tmp.path());
-        let id = ElementId::from("recent-limit");
-        let is_open = |cx: &mut VisualTestContext| {
-            let_closed_lists_go(cx);
-            snapshot(cx)
-                .iter()
-                .any(|element| element.role() == Some(Role::ListBox))
-        };
-        for _ in 0..2 {
-            open_menu(cx, &id);
-            assert!(is_open(cx));
-            let button = snapshot(cx)
-                .into_iter()
-                .find(|element| element.path().last() == Some(&id))
-                .expect("the button");
-            click_at(cx, &button);
-            assert!(!is_open(cx));
-        }
-        open_menu(cx, &id);
-        cx.update(Window::blur);
-        cx.run_until_parked();
-        assert!(!is_open(cx));
+        assert!(place("TextInput") < place("TabList"), "{order:?}");
+        assert!(place("TabList") < place("Heading"), "{order:?}");
+        assert!(place("TabList") < place("Button"), "{order:?}");
     }
 
     #[gpui_kit::test]
