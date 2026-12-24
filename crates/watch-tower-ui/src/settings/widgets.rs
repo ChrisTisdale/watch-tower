@@ -18,6 +18,8 @@
 
 use super::choice::Choice;
 use super::menu_button::MenuButton;
+use super::page_header_style;
+use super::reveal::revealed_text;
 use crate::controls::readable;
 use crate::highlight_engine::CompiledHighlightRule;
 use crate::session::line_gutter::gutter_width;
@@ -28,7 +30,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::setting::{SettingGroup, SettingItem};
+use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -62,18 +64,81 @@ pub(super) const PREVIEW_FORMATTED: &str =
     "2026-12-04T09:00:33Z INFO  [job]\tstatus=\u{1b}[32mok\u{1b}[0m\tduration=\u{1b}[1;33m42ms\u{1b}[0m";
 pub(super) const PREVIEW_SAMPLES: [&str; 4] = [PREVIEW_SAMPLE, PREVIEW_WARNING, PREVIEW_BEFORE, PREVIEW_AFTER];
 
-pub(super) struct TitledGroup {
-    title: String,
+/// Builds a page from its groups.
+///
+/// The page is a list that only has the groups in view, and the sidebar lists
+/// the titled ones below the page. Neither works with assistive technology: it
+/// can't reach what isn't there, and it deselects the page's row on moving to a
+/// group, which arrives as a click that folds the page. A `flat` page is one
+/// group, with each title drawn as an item.
+pub(super) struct PageBuilder {
+    page: SettingPage,
+    flat: bool,
+    items: Vec<SettingItem>,
+}
+
+impl PageBuilder {
+    pub(super) fn new(title: String, flat: bool) -> Self {
+        Self {
+            page: SettingPage::new(title).header_style(&page_header_style()),
+            flat,
+            items: Vec::new(),
+        }
+    }
+
+    pub(super) fn with_group(mut self, group: PageGroup) -> Self {
+        let PageGroup {
+            title,
+            description,
+            items,
+        } = group;
+        if !self.flat {
+            let mut group = SettingGroup::new().items(items);
+            if let Some(title) = title {
+                group = group.title(title);
+            }
+            if let Some(description) = description {
+                group = group.description(description);
+            }
+            self.page = self.page.group(group);
+            return self;
+        }
+        if let Some(title) = title {
+            let mut keywords: Vec<SharedString> = Vec::new();
+            for item in &items {
+                if let SettingItem::Element { keywords: own, .. } = item {
+                    keywords.extend(own.iter().cloned());
+                }
+            }
+            let first = self.items.is_empty();
+            let heading = SettingItem::render(move |_, _, cx| group_heading(&title, description.clone(), first, cx));
+            self.items.push(heading.keywords(keywords));
+        }
+        self.items.extend(items);
+        self
+    }
+
+    pub(super) fn build(self) -> SettingPage {
+        if self.flat {
+            self.page.group(SettingGroup::new().items(self.items))
+        } else {
+            self.page
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PageGroup {
+    title: Option<String>,
     description: Option<String>,
     items: Vec<SettingItem>,
 }
 
-impl TitledGroup {
-    pub(super) const fn new(title: String) -> Self {
+impl PageGroup {
+    pub(super) fn new(title: String) -> Self {
         Self {
-            title,
-            description: None,
-            items: Vec::new(),
+            title: Some(title),
+            ..Self::default()
         }
     }
 
@@ -86,51 +151,19 @@ impl TitledGroup {
         self.items.push(item);
         self
     }
-
-    /// The sidebar lists a page's titled groups below it. Assistive technology
-    /// deselects the page's row on moving to one of them, which arrives as a
-    /// click that folds the page. A `flat` group keeps its title off the
-    /// sidebar by drawing it as an item.
-    pub(super) fn build(self, flat: bool) -> SettingGroup {
-        let Self {
-            title,
-            description,
-            items,
-        } = self;
-        if !flat {
-            let group = SettingGroup::new().title(title).items(items);
-            return match description {
-                Some(description) => group.description(description),
-                None => group,
-            };
-        }
-        let mut keywords: Vec<SharedString> = Vec::new();
-        for item in &items {
-            if let SettingItem::Element { keywords: own, .. } = item {
-                keywords.extend(own.iter().cloned());
-            }
-        }
-        let heading = SettingItem::render(move |_, _, cx| group_heading(&title, description.clone(), cx));
-        SettingGroup::new()
-            .item(heading.keywords(keywords))
-            .items(items)
-    }
 }
 
-fn group_heading(title: &str, description: Option<String>, cx: &App) -> AnyElement {
+fn group_heading(title: &str, description: Option<String>, first: bool, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     v_flex()
         .gap_1()
+        .when(!first, Styled::pt_4)
         .text_color(muted)
         .line_height(relative(1.25))
         .child(
-            div()
-                .id("group-heading")
-                .role(Role::Heading)
+            revealed_text("group-heading", Role::Heading, title.to_owned())
                 .aria_level(2)
-                .aria_label(title.to_owned())
-                .test_support()
-                .child(title.to_owned()),
+                .test_support(),
         )
         .children(description.map(|description| Label::new(description).text_sm().text_color(muted)))
         .into_any_element()
@@ -240,7 +273,7 @@ fn setting_header(title: String, details: Option<HoverCard>, control: AnyElement
                 .min_w_0()
                 .gap_1()
                 .items_center()
-                .child(Label::new(title).text_sm())
+                .child(revealed_text("setting-title", Role::Label, title).text_sm())
                 .children(details),
         )
         .child(div().flex_shrink_0().child(control))

@@ -16,8 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use super::widgets::{SettingDef, TitledGroup, switch_row};
-use super::{SettingsView, page_header_style};
+use super::SettingsView;
+use super::widgets::{PageBuilder, PageGroup, SettingDef, switch_row};
 use crate::state::{AppState, Changed};
 use gpui_kit::component::setting::{SettingItem, SettingPage};
 use gpui_kit::{AnyElement, App};
@@ -34,10 +34,9 @@ const ALL_FILES_DEFAULT: SettingDef = SettingDef::new(
 
 impl SettingsView {
     pub(super) fn tailing_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, flat: bool) -> SettingPage {
-        SettingPage::new(translate!("settings-tailing-search"))
-            .header_style(&page_header_style())
-            .group(
-                TitledGroup::new(translate!("settings-defaults"))
+        PageBuilder::new(translate!("settings-tailing-search"), flat)
+            .with_group(
+                PageGroup::new(translate!("settings-defaults"))
                     .with_item(
                         SettingItem::render(|_opts, _window, cx| Self::render_follow_tail_item(cx)).keywords(keywords(
                             FOLLOW_TAIL.terms(&[translate!("settings-tailing-search")]),
@@ -57,9 +56,9 @@ impl SettingsView {
                         SettingItem::render(|_opts, _window, cx| Self::render_all_files_item(cx)).keywords(keywords(
                             ALL_FILES_DEFAULT.terms(&[translate!("settings-tailing-search")]),
                         )),
-                    )
-                    .build(flat),
+                    ),
             )
+            .build()
     }
 
     fn render_follow_tail_item(cx: &App) -> AnyElement {

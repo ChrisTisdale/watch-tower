@@ -16,8 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use super::page_header_style;
-use super::widgets::{SettingDef, TitledGroup, choice_row};
+use super::reveal::revealed_text;
+use super::widgets::{PageBuilder, PageGroup, SettingDef, choice_row};
 use crate::commands::accelerator::ShortcutOs;
 use crate::commands::conflicts::{BlockReason, Warning};
 use crate::commands::recorder::{CaptureMode, Feedback, ShortcutRecorder};
@@ -28,9 +28,8 @@ use crate::press_focus::FocusButton;
 use crate::state::{AppState, Changed};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::label::Label;
 use gpui_kit::component::live_region::LiveRegion;
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::setting::{SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Hsla, Role, SharedString, Window, div, text};
@@ -97,17 +96,15 @@ impl ShortcutsEditor {
                 })
         };
         let page_title = translate!("settings-shortcuts");
-        let mut page = SettingPage::new(page_title.clone())
-            .header_style(&page_header_style())
-            .group(SettingGroup::new().item(
-                SettingItem::render(|_, _, cx| Self::render_intro(cx)).keywords(keywords(vec![
-                    page_title.clone(),
-                    translate!("shortcuts-intro"),
-                    translate!("shortcuts-reset-all"),
-                ])),
-            ));
+        let mut page = PageBuilder::new(page_title.clone(), flat).with_group(PageGroup::default().with_item(
+            SettingItem::render(|_, _, cx| Self::render_intro(cx)).keywords(keywords(vec![
+                page_title.clone(),
+                translate!("shortcuts-intro"),
+                translate!("shortcuts-reset-all"),
+            ])),
+        ));
         if os == ShortcutOs::Mac {
-            page = page.group(SettingGroup::new().item(
+            page = page.with_group(PageGroup::default().with_item(
                 SettingItem::render(|_, _, cx| render_shortcut_display_item(cx)).keywords(keywords(
                     SHORTCUT_DISPLAY.terms(std::slice::from_ref(&page_title)),
                 )),
@@ -119,7 +116,7 @@ impl ShortcutsEditor {
                 continue;
             }
             let group_title = translate!(group.label_key());
-            let mut setting_group = TitledGroup::new(group_title.clone());
+            let mut setting_group = PageGroup::new(group_title.clone());
             if let Some(key) = group.description_key() {
                 setting_group = setting_group.with_description(translate!(key));
             }
@@ -130,11 +127,11 @@ impl ShortcutsEditor {
                     SettingItem::render(move |_, _, cx| Self::render_row(def, cx)).keywords(keywords(terms)),
                 );
             }
-            page = page.group(setting_group.build(flat));
+            page = page.with_group(setting_group);
         }
         let system_title = translate!("shortcuts-group-system");
         let mut system =
-            TitledGroup::new(system_title.clone()).with_description(translate!("shortcuts-group-system-description"));
+            PageGroup::new(system_title.clone()).with_description(translate!("shortcuts-group-system-description"));
         for def in fixed_on(os) {
             let mut terms = vec![page_title.clone(), system_title.clone(), translate!(&def.label_key())];
             terms.extend(keys_of(def));
@@ -142,7 +139,7 @@ impl ShortcutsEditor {
                 SettingItem::render(move |_, _, cx| Self::render_fixed_row(def, cx)).keywords(keywords(terms)),
             );
         }
-        page.group(system.build(flat))
+        page.with_group(system).build()
     }
 
     fn render_intro(cx: &App) -> AnyElement {
@@ -208,7 +205,14 @@ impl ShortcutsEditor {
             .min_w_0()
             .gap_2()
             .items_center()
-            .child(Label::new(translate!(&def.label_key())).text_sm())
+            .child(
+                revealed_text(
+                    SharedString::from(format!("shortcut-title-{}", def.id)),
+                    Role::Label,
+                    translate!(&def.label_key()),
+                )
+                .text_sm(),
+            )
             .when(changed, |title| {
                 title.child(
                     div()
@@ -429,9 +433,13 @@ impl ShortcutsEditor {
             .items_center()
             .gap_3()
             .child(
-                Label::new(translate!(&def.label_key()))
-                    .text_sm()
-                    .text_color(readable(cx.theme().muted_foreground, cx)),
+                revealed_text(
+                    SharedString::from(format!("shortcut-title-{}", def.id)),
+                    Role::Label,
+                    translate!(&def.label_key()),
+                )
+                .text_sm()
+                .text_color(readable(cx.theme().muted_foreground, cx)),
             )
             .child(
                 h_flex()

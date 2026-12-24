@@ -16,9 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use super::SettingsView;
 use super::searchable_dropdown::SearchableDropdown;
-use super::widgets::{SettingDef, TitledGroup, setting_row, switch_row};
-use super::{SettingsView, page_header_style};
+use super::widgets::{PageBuilder, PageGroup, SettingDef, setting_row, switch_row};
 use crate::state::{AppState, Changed};
 use gpui_kit::component::setting::{SettingItem, SettingPage};
 use gpui_kit::{AnyElement, App};
@@ -32,10 +32,9 @@ const GROUP_LINE_NUMBERS: SettingDef = SettingDef::new(
 
 impl SettingsView {
     pub(super) fn language_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, flat: bool) -> SettingPage {
-        SettingPage::new(translate!("settings-language-region"))
-            .header_style(&page_header_style())
-            .group(
-                TitledGroup::new(translate!("settings-language"))
+        PageBuilder::new(translate!("settings-language-region"), flat)
+            .with_group(
+                PageGroup::new(translate!("settings-language"))
                     .with_item(
                         SettingItem::render(|_opts, _window, cx| Self::render_locale_item(cx)).keywords(keywords(
                             vec![
@@ -44,9 +43,9 @@ impl SettingsView {
                                 translate!("settings-locale-description", { "language" => watch_tower_localization::current_language_name() }),
                             ],
                         )),
-                    ).build(flat),)
-            .group(
-                TitledGroup::new(translate!("settings-numbers"))
+                    ),)
+            .with_group(
+                PageGroup::new(translate!("settings-numbers"))
                     .with_item(
                         SettingItem::render(|_opts, _window, cx| Self::render_number_format_item(cx)).keywords(
                             keywords(vec![
@@ -61,7 +60,7 @@ impl SettingsView {
                             keywords(GROUP_LINE_NUMBERS.terms(&[translate!("settings-language-region"),
                                 translate!("settings-numbers")])),
                         ),
-                    ).build(flat),)
+                    ),).build()
     }
 
     fn locale_config(cx: &App) -> &LocaleConfig {

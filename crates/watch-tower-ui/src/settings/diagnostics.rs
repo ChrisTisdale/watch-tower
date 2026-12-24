@@ -16,9 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use super::SettingsView;
 use super::choice::Choice;
-use super::widgets::{SettingDef, TitledGroup, choice_row, setting_row};
-use super::{SettingsView, page_header_style};
+use super::widgets::{PageBuilder, PageGroup, SettingDef, choice_row, setting_row};
 use crate::controls::readable;
 use crate::notice::Notice;
 use crate::state::AppState;
@@ -64,14 +64,14 @@ impl SettingsView {
     ) -> SettingPage {
         let logging = Self::logging_group(keywords, cx);
         let advanced = Self::advanced_logging_group(keywords);
-        SettingPage::new(translate!("settings-diagnostics"))
-            .header_style(&page_header_style())
-            .group(logging.build(flat))
-            .group(advanced.build(flat))
+        PageBuilder::new(translate!("settings-diagnostics"), flat)
+            .with_group(logging)
+            .with_group(advanced)
+            .build()
     }
 
-    fn logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> TitledGroup {
-        let group = TitledGroup::new(translate!("settings-logging"))
+    fn logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> PageGroup {
+        let group = PageGroup::new(translate!("settings-logging"))
             .with_item(
                 SettingItem::render(|_, _, cx| Self::render_log_level_item(cx)).keywords(keywords(
                     LOG_LEVEL.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
@@ -194,8 +194,8 @@ impl SettingsView {
         )
     }
 
-    fn advanced_logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> TitledGroup {
-        TitledGroup::new(translate!("settings-advanced"))
+    fn advanced_logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> PageGroup {
+        PageGroup::new(translate!("settings-advanced"))
             .with_description(translate!("settings-advanced-description"))
             .with_item(
                 SettingItem::render(|_, _, cx| {

@@ -16,10 +16,10 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use super::SettingsView;
 use super::menu_button::MenuButton;
 use super::number_stepper::NumberStepper;
-use super::widgets::{PREVIEW_SAMPLES, TitledGroup, render_preview};
-use super::{SettingsView, page_header_style};
+use super::widgets::{PREVIEW_SAMPLES, PageBuilder, PageGroup, render_preview};
 use crate::controls::{readable, toggle_button};
 use crate::highlight_engine::{CompiledHighlightRule, PatternError};
 use crate::notice::{Notice, NoticeTimeout};
@@ -976,10 +976,9 @@ impl HighlightRulesEditor {
 
 impl SettingsView {
     pub(super) fn highlighting_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, flat: bool) -> SettingPage {
-        SettingPage::new(translate!("settings-highlighting"))
-            .header_style(&page_header_style())
-            .group(
-                TitledGroup::new(translate!("settings-highlight-rules"))
+        PageBuilder::new(translate!("settings-highlighting"), flat)
+            .with_group(
+                PageGroup::new(translate!("settings-highlight-rules"))
                     .with_description(translate!("settings-highlight-description"))
                     .with_item(
                         SettingItem::render(|_opts, window, cx| {
@@ -993,9 +992,9 @@ impl SettingsView {
                             translate!("settings-rule-foreground"),
                             translate!("settings-rule-background"),
                         ])),
-                    )
-                    .build(flat),
+                    ),
             )
+            .build()
     }
 }
 

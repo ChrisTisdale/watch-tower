@@ -16,8 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use super::widgets::{SettingDef, TitledGroup, choice_row, setting_row, switch_row};
-use super::{SettingsView, page_header_style};
+use super::SettingsView;
+use super::widgets::{PageBuilder, PageGroup, SettingDef, choice_row, setting_row, switch_row};
 use crate::session_state::SessionStore;
 use crate::state::{AppState, Changed};
 use crate::style::CONTROL_WIDTH;
@@ -83,7 +83,7 @@ impl SettingsView {
                 def.terms(&[translate!("settings-general"), translate!(group)]),
             ))
         };
-        let mut windows = TitledGroup::new(translate!("settings-windows"))
+        let mut windows = PageGroup::new(translate!("settings-windows"))
             .with_item(item(
                 &CONFIRM_CLOSE,
                 "settings-windows",
@@ -102,10 +102,9 @@ impl SettingsView {
                 Self::render_keep_running,
             ));
         }
-        SettingPage::new(translate!("settings-general"))
-            .header_style(&page_header_style())
-            .group(
-                TitledGroup::new(translate!("settings-startup"))
+        PageBuilder::new(translate!("settings-general"), flat)
+            .with_group(
+                PageGroup::new(translate!("settings-startup"))
                     .with_item(item(
                         &SESSION_RESTORE,
                         "settings-startup",
@@ -115,11 +114,10 @@ impl SettingsView {
                         &RESTORE_SEARCH,
                         "settings-startup",
                         Self::render_restore_search,
-                    ))
-                    .build(flat),
+                    )),
             )
-            .group(
-                TitledGroup::new(translate!("settings-recent-files"))
+            .with_group(
+                PageGroup::new(translate!("settings-recent-files"))
                     .with_item(item(
                         &REMEMBER_RECENT,
                         "settings-recent-files",
@@ -134,19 +132,15 @@ impl SettingsView {
                         &MISSING_RECENT,
                         "settings-recent-files",
                         Self::render_missing_recent,
-                    ))
-                    .build(flat),
+                    )),
             )
-            .group(windows.build(flat))
-            .group(
-                TitledGroup::new(translate!("settings-files"))
-                    .with_item(
-                        SettingItem::render(|_, window, cx| Self::render_text_editor(window, cx)).keywords(keywords(
-                            TEXT_EDITOR.terms(&[translate!("settings-general"), translate!("settings-files")]),
-                        )),
-                    )
-                    .build(flat),
-            )
+            .with_group(windows)
+            .with_group(PageGroup::new(translate!("settings-files")).with_item(
+                SettingItem::render(|_, window, cx| Self::render_text_editor(window, cx)).keywords(keywords(
+                    TEXT_EDITOR.terms(&[translate!("settings-general"), translate!("settings-files")]),
+                )),
+            ))
+            .build()
     }
 
     fn render_session_restore(cx: &App) -> AnyElement {

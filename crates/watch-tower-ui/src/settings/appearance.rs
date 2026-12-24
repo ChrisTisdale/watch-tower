@@ -16,14 +16,14 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use super::SettingsView;
 use super::choice::TabWidth;
 use super::number_stepper::NumberStepper;
 use super::searchable_dropdown::SearchableDropdown;
 use super::widgets::{
-    PREVIEW_AFTER, PREVIEW_BEFORE, PREVIEW_FORMATTED, PREVIEW_SAMPLE, PREVIEW_WARNING, SettingDef, TitledGroup,
-    choice_row, render_log_view_choice, render_preview, setting_row, switch_row,
+    PREVIEW_AFTER, PREVIEW_BEFORE, PREVIEW_FORMATTED, PREVIEW_SAMPLE, PREVIEW_WARNING, PageBuilder, PageGroup,
+    SettingDef, choice_row, render_log_view_choice, render_preview, setting_row, switch_row,
 };
-use super::{SettingsView, page_header_style};
 use crate::state::{AppState, Changed};
 use crate::style::{installed_font_families, match_installed_font};
 use crate::theme;
@@ -66,7 +66,7 @@ impl SettingsView {
                 vec![translate!("settings-appearance"), translate!("settings-theme"), title],
             ))
         };
-        let themes = TitledGroup::new(translate!("settings-theme")).with_item(
+        let themes = PageGroup::new(translate!("settings-theme")).with_item(
             SettingItem::render(|_, _, cx| Self::render_theme_source_item(cx)).keywords(keywords(
                 THEME_SOURCE.terms(&[translate!("settings-appearance"), translate!("settings-theme")]),
             )),
@@ -87,10 +87,10 @@ impl SettingsView {
                 translate!("settings-color-theme"),
             )),
         };
-        SettingPage::new(translate!("settings-appearance"))
-            .header_style(&page_header_style())
-            .group(themes.build(flat))
-            .group(Self::log_text_group(keywords).build(flat))
+        PageBuilder::new(translate!("settings-appearance"), flat)
+            .with_group(themes)
+            .with_group(Self::log_text_group(keywords))
+            .build()
     }
 
     fn render_theme_source_item(cx: &App) -> AnyElement {
@@ -212,7 +212,7 @@ impl SettingsView {
         })
     }
 
-    fn log_text_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> TitledGroup {
+    fn log_text_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> PageGroup {
         let terms = |title: String, description: Option<String>| {
             let mut terms = vec![
                 translate!("settings-appearance"),
@@ -222,7 +222,7 @@ impl SettingsView {
             terms.extend(description);
             keywords(terms)
         };
-        TitledGroup::new(translate!("settings-log-text"))
+        PageGroup::new(translate!("settings-log-text"))
             .with_item(
                 SettingItem::render(|_, _, cx| Self::render_content_font_item(cx)).keywords(terms(
                     translate!("settings-content-font"),

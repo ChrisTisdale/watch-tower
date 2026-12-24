@@ -25,6 +25,7 @@ mod language;
 mod menu_button;
 mod number_stepper;
 mod page_list;
+mod reveal;
 mod searchable_dropdown;
 mod shortcuts;
 mod tailing;
@@ -1159,6 +1160,65 @@ mod window_tests {
         assert!(place("TextInput") < place("TabList"), "{order:?}");
         assert!(place("TabList") < place("Heading"), "{order:?}");
         assert!(place("TabList") < place("Button"), "{order:?}");
+    }
+
+    #[gpui_kit::test]
+    fn assistive_technology_gets_every_setting_of_a_page(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        cx.simulate_resize(size(px(850.0), px(300.0)));
+        by_label(cx, Role::Heading, &translate!("settings-startup"));
+        let last = by_label(cx, Role::Heading, &translate!("settings-files"));
+        assert!(last.bounds().top() > px(300.0), "it is out of view");
+
+        for title in ["settings-files", "settings-startup", "settings-recent-files"] {
+            let title = translate(title, None);
+            let heading = by_label(cx, Role::Heading, &title).bounds();
+            cx.update(|window, cx| reveal::bring_into_view(heading, window, cx));
+            cx.run_until_parked();
+            let heading = by_label(cx, Role::Heading, &title).bounds();
+            assert!(
+                heading.top() > px(50.0) && heading.bottom() < px(240.0),
+                "{title}: {heading:?}"
+            );
+        }
+        for _ in 0..3 {
+            let heading = by_label(cx, Role::Heading, &translate!("settings-recent-files")).bounds();
+            cx.update(|window, cx| reveal::bring_into_view(heading, window, cx));
+            cx.run_until_parked();
+            assert_eq!(
+                by_label(cx, Role::Heading, &translate!("settings-recent-files")).bounds(),
+                heading,
+                "what is in view stays put"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn headings_and_setting_titles_can_be_scrolled_to(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        for name in page_names(cx) {
+            let page = by_label(cx, Role::Tab, &name);
+            click_at(cx, &page);
+            snapshot(cx);
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .expect("the accessibility tree");
+            let tree: serde_json::Value = serde_json::from_str(&tree).expect("read the accessibility tree");
+            let headings: Vec<_> = tree["nodes"]
+                .as_object()
+                .expect("the nodes")
+                .values()
+                .map(|node| &node["aria"])
+                .filter(|aria| aria["role"] == "Heading")
+                .collect();
+            assert!(!headings.is_empty(), "{name}");
+            for heading in headings {
+                let actions = heading["on_action"].as_array().expect("the actions");
+                assert!(actions.contains(&"ScrollIntoView".into()), "{heading}");
+            }
+        }
     }
 
     #[gpui_kit::test]
