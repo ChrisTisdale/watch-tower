@@ -21,11 +21,12 @@ use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, BringAllToFront, CloseActiveTab, CloseSettings, CloseWindow, CopyAllResults,
     CopySelection, DismissSearch, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
-    ExtendSelectionUp, FocusSearch, JumpToBottom, JumpToTop, MinimizeWindow, MoveTabToNewWindow, NewWindow, NextMatch,
-    NextTab, OpenFile, OpenInTextEditor, OpenSelectedResult, OpenSettings, PreviousMatch, PreviousTab, Quit, ResetZoom,
-    SearchAllFiles, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage,
-    SelectPreviousRow, ToggleCaseSensitive, ToggleFullScreen, ToggleLiveSearch, ToggleRegex, ToggleSearchPane,
-    ToggleTailFollow, ZoomIn, ZoomOut, ZoomWindow,
+    ExtendSelectionUp, FocusSearch, JumpToBottom, JumpToTop, MinimizeWindow, MoveTabLeft, MoveTabRight,
+    MoveTabToNewWindow, NewWindow, NextMatch, NextTab, OpenFile, OpenInTextEditor, OpenSelectedResult, OpenSettings,
+    PreviousMatch, PreviousTab, Quit, ResetZoom, ScrollLeft, ScrollRight, SearchAllFiles, SelectAllRows,
+    SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow,
+    ToggleCaseSensitive, ToggleFullScreen, ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow, ZoomIn,
+    ZoomOut, ZoomWindow,
 };
 use crate::commands::conflicts::{self, Verdict};
 use crate::commands::placement::{EmptySlot, MenuName, MenuSlot};
@@ -598,6 +599,14 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         Rows,
         All(&["Shift+PageDown"])
     ),
+    shortcut!("rows.scroll_left", ScrollLeft, Lists, Rows, All(&["Left"])),
+    shortcut!(
+        "rows.scroll_right",
+        ScrollRight,
+        Lists,
+        Rows,
+        All(&["Right"])
+    ),
     shortcut!(
         "tabs.next",
         NextTab,
@@ -611,6 +620,20 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         Global,
         Tabs,
         All(&["Mod+Shift+[", "Ctrl+Shift+Tab"])
+    ),
+    shortcut!(
+        "tabs.move_left",
+        MoveTabLeft,
+        Global,
+        Tabs,
+        All(&["Mod+Shift+PageUp"])
+    ),
+    shortcut!(
+        "tabs.move_right",
+        MoveTabRight,
+        Global,
+        Tabs,
+        All(&["Mod+Shift+PageDown"])
     ),
     shortcut!("tabs.go_to_1", ActivateTab1, Global, Tabs, All(&["Mod+1"])),
     shortcut!("tabs.go_to_2", ActivateTab2, Global, Tabs, All(&["Mod+2"])),

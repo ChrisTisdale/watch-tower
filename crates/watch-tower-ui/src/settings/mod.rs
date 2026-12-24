@@ -18,12 +18,14 @@
 
 mod appearance;
 mod choice;
+mod choice_button;
 mod diagnostics;
 mod general;
 mod highlighting;
 mod language;
 mod menu_button;
 mod number_stepper;
+mod page_list;
 mod searchable_dropdown;
 mod shortcuts;
 mod tailing;
@@ -38,14 +40,16 @@ use crate::pointer_exit;
 use crate::window_frame::draws_window_buttons;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::setting::{Settings, SettingsState};
+use gpui_kit::component::setting::{SelectIndex, Settings, SettingsState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, DisplayId, Entity, Pixels, Size, TitlebarOptions, Window, WindowBounds, WindowKind,
-    WindowOptions, div, point, px, size,
+    AnyWindowHandle, App, Bounds, DisplayId, Entity, FocusHandle, Focusable as _, Pixels, Size, TitlebarOptions,
+    Window, WindowBounds, WindowKind, WindowOptions, div, point, px, size, text,
 };
+use page_list::PageList;
 use shortcuts::ShortcutsEditor;
+use std::cell::Cell;
 use tracing::{debug, warn};
 use watch_tower_config::error_field;
 use watch_tower_localization::translate;
@@ -118,7 +122,7 @@ impl Render for SettingsWindow {
                                 theme.background,
                                 MIN_TEXT_CONTRAST,
                             ))
-                            .child(translate!("settings-auto-save")),
+                            .child(text!(translate!("settings-auto-save"))),
                     )
                     .child(
                         Button::new("settings-done")
@@ -207,7 +211,8 @@ fn centered_over(parent: Bounds<Pixels>, size: Size<Pixels>, visible: Option<Bou
 pub struct SettingsView {
     search: Entity<InputState>,
     settings: Entity<SettingsState>,
-    _subscription: gpui_kit::Subscription,
+    page_list_focus: FocusHandle,
+    _subscriptions: [gpui_kit::Subscription; 2],
 }
 
 impl SettingsView {
@@ -275,7 +280,7 @@ impl SettingsView {
         };
         let opening = gpui_kit::open_window(options, cx, |window, cx| {
             let view = Self::build(window, cx);
-            let search_focus = gpui_kit::Focusable::focus_handle(view.read(cx).search.read(cx), cx);
+            let search_focus = view.read(cx).search.read(cx).focus_handle(cx);
             // Focus the search field, so no other control shows a focus ring on open.
             window.defer(cx, move |window, cx| window.focus(&search_focus, cx));
             crate::window_frame::close_when_asked(window, cx, |_, _| true);
@@ -329,25 +334,118 @@ impl SettingsView {
                     }
                 },
             );
+            let mut shown = (0, None);
+            let selection = cx.observe_in(&settings, window, move |_, settings, window, cx| {
+                let selected = settings.read(cx).selected_index();
+                let selected = (selected.page_ix, selected.group_ix);
+                if shown != selected {
+                    shown = selected;
+                    let (page, group) = selected;
+                    debug!(
+                        page,
+                        group,
+                        assistive_technology = window.is_a11y_active(),
+                        "Showing a settings page"
+                    );
+                }
+            });
             Self {
                 search,
                 settings,
-                _subscription: subscription,
+                page_list_focus: cx.focus_handle(),
+                _subscriptions: [subscription, selection],
             }
         })
+    }
+
+    /// Moves the selection and focus over when the sidebar and the page list
+    /// swap places.
+    fn match_navigation(&self, flat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.settings.read(cx).selected_index();
+        if flat && selected.group_ix.is_some() {
+            let page = SelectIndex {
+                page_ix: selected.page_ix,
+                group_ix: None,
+            };
+            self.settings
+                .update(cx, |settings, cx| settings.set_selected_index(page, cx));
+        }
+        let sidebar_focus = self.settings.read(cx).focus_handle(cx);
+        let (from, to) = if flat {
+            (&sidebar_focus, &self.page_list_focus)
+        } else {
+            (&self.page_list_focus, &sidebar_focus)
+        };
+        if from.is_focused(window) {
+            window.focus(to, cx);
+        }
     }
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let flat = window.is_a11y_active();
+        self.match_navigation(flat, window, cx);
         let query = self.search.read(cx).value().to_string();
+        let found = Cell::new(false);
         let keywords = |terms: Vec<String>| {
             if fuzzy_matches(&query, &terms) {
+                found.set(true);
                 vec!["__fuzzy_match__"]
             } else {
                 vec![]
             }
         };
+        let pages = [
+            (
+                translate!("settings-general"),
+                Self::general_page(&keywords, flat),
+                found.take(),
+            ),
+            (
+                translate!("settings-tailing-search"),
+                Self::tailing_page(&keywords, flat),
+                found.take(),
+            ),
+            (
+                translate!("settings-appearance"),
+                Self::appearance_page(&keywords, flat, cx),
+                found.take(),
+            ),
+            (
+                translate!("settings-language-region"),
+                Self::language_page(&keywords, flat),
+                found.take(),
+            ),
+            (
+                translate!("settings-highlighting"),
+                Self::highlighting_page(&keywords, flat),
+                found.take(),
+            ),
+            (
+                translate!("settings-shortcuts"),
+                ShortcutsEditor::page(&keywords, flat, cx),
+                found.take(),
+            ),
+            (
+                translate!("settings-diagnostics"),
+                Self::diagnostics_page(&keywords, flat, cx),
+                found.take(),
+            ),
+        ];
+        let mut listed = Vec::new();
+        let mut shown = Vec::new();
+        for (ix, (title, page, found)) in pages.into_iter().enumerate() {
+            if found {
+                listed.push((ix, title));
+            }
+            shown.push(page);
+        }
+        let page_list = flat.then(|| PageList {
+            pages: listed,
+            settings: self.settings.clone(),
+            focus: self.page_list_focus.clone(),
+        });
 
         div()
             .relative()
@@ -356,17 +454,21 @@ impl Render for SettingsView {
             .child(
                 Settings::new("watch-tower-settings")
                     .state(&self.settings)
-                    .header_style(&div().invisible().style().clone())
+                    .searchable(false)
+                    // The sidebar discards padding.
+                    .sidebar_style(
+                        &div()
+                            .border_t(SEARCH_FIELD_SPACE)
+                            .border_color(cx.theme().sidebar)
+                            .when(flat, Styled::hidden)
+                            .style()
+                            .clone(),
+                    )
                     .sidebar_width(SIDEBAR_WIDTH)
                     .sidebar_size_range(SIDEBAR_WIDTH..SIDEBAR_WIDTH)
-                    .page(Self::general_page(&keywords))
-                    .page(Self::tailing_page(&keywords))
-                    .page(Self::appearance_page(&keywords, cx))
-                    .page(Self::language_page(&keywords))
-                    .page(Self::highlighting_page(&keywords))
-                    .page(ShortcutsEditor::page(&keywords, cx))
-                    .page(Self::diagnostics_page(&keywords, cx)),
+                    .pages(shown),
             )
+            .children(page_list)
             // The sidebar's own search field can't do fuzzy, localized matching,
             // so this field covers it exactly: same inset as the sidebar header,
             // same width as the navigation items.
@@ -383,6 +485,7 @@ impl Render for SettingsView {
 
 const SIDEBAR_WIDTH: Pixels = px(200.0);
 const SIDEBAR_INSET: Pixels = px(12.0);
+const SEARCH_FIELD_SPACE: Pixels = px(44.0);
 
 pub fn page_header_style() -> gpui_kit::StyleRefinement {
     div()
@@ -450,9 +553,13 @@ mod window_tests {
     use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{ElementId, Modifiers, Role, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
 
-    const MENU_BUTTON: &str = "watch_tower_ui::settings::menu_button::MenuButton";
-
     fn open_settings<'a>(cx: &'a mut TestAppContext, state_dir: &std::path::Path) -> &'a mut VisualTestContext {
+        let cx = settings_window(cx, state_dir);
+        cx.simulate_accessibility_activation();
+        cx
+    }
+
+    fn settings_window<'a>(cx: &'a mut TestAppContext, state_dir: &std::path::Path) -> &'a mut VisualTestContext {
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(state_dir));
@@ -500,9 +607,8 @@ mod window_tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             window
-                .find_all_by_role(Role::TreeItem)
+                .find_all_by_role(Role::Tab)
                 .iter()
-                .filter(|item| item.path().last() == Some(&ElementId::from("sidebar-item")))
                 .filter_map(|item| item.label().map(str::to_owned))
                 .collect()
         })
@@ -531,12 +637,26 @@ mod window_tests {
         switches.len()
     }
 
+    fn is_menu_item(element: &ElementSnapshot) -> bool {
+        matches!(
+            element.role(),
+            Some(Role::ListBoxOption | Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio)
+        )
+    }
+
+    fn let_closed_lists_go(cx: &VisualTestContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+    }
+
     fn open_menu(cx: &mut VisualTestContext, id: &ElementId) -> Vec<String> {
+        let_closed_lists_go(cx);
         cx.update(|window, cx| window.click(id.clone(), cx));
         cx.run_until_parked();
         snapshot(cx)
             .iter()
-            .filter(|element| element.role() == Some(Role::MenuItem))
+            .filter(|element| is_menu_item(element))
             .filter_map(|element| element.label().map(str::to_owned))
             .collect()
     }
@@ -546,11 +666,11 @@ mod window_tests {
         let elements = snapshot(cx);
         let menu = elements
             .iter()
-            .find(|element| element.role() == Some(Role::Menu))
+            .find(|element| matches!(element.role(), Some(Role::ListBox | Role::Menu)))
             .expect("the dropdown is open");
         let item = elements
             .iter()
-            .find(|element| element.role() == Some(Role::MenuItem) && element.label() == Some(label))
+            .find(|element| is_menu_item(element) && element.label() == Some(label))
             .unwrap_or_else(|| panic!("the dropdown offers {label:?}"));
         (menu.bounds(), item.bounds())
     }
@@ -591,12 +711,10 @@ mod window_tests {
     /// Picks every choice from each dropdown, then the one it had. Returns
     /// how many dropdowns it tried.
     fn choices_change_their_setting_and_back(cx: &mut VisualTestContext, page: &str) -> usize {
-        // Choices are named "Setting: choice"; action menus aren't choices.
         // The logging choices reconfigure the process's own logging, which
         // tests leave alone.
         let menus = controls(cx, |element| {
-            element.role() == Some(Role::Button)
-                && element.path().contains(&ElementId::from(MENU_BUTTON))
+            element.role() == Some(Role::ComboBox)
                 && element.label().is_some_and(|label| label.contains(": "))
                 && element
                     .path()
@@ -662,7 +780,9 @@ mod window_tests {
     /// Searches for and picks the choices each searchable dropdown shows when
     /// it opens, then the one it had. Returns how many dropdowns it tried.
     fn searches_change_their_setting_and_back(cx: &mut VisualTestContext, page: &str) -> usize {
-        let dropdowns = controls(cx, |element| element.role() == Some(Role::ComboBox));
+        let dropdowns = controls(cx, |element| {
+            element.role() == Some(Role::ComboBox) && element.value().is_some()
+        });
         for id in &dropdowns {
             let before = config(cx);
             let current = chosen(cx, id);
@@ -697,10 +817,10 @@ mod window_tests {
         assert!(pages.len() >= 7, "{pages:?}");
         let (mut switches, mut menus, mut searches) = (0, 0, 0);
         for page in &pages {
-            let item = by_label(cx, Role::TreeItem, page);
+            let item = by_label(cx, Role::Tab, page);
             click_at(cx, &item);
             assert_eq!(
-                by_label(cx, Role::TreeItem, page).selected(),
+                by_label(cx, Role::Tab, page).selected(),
                 Some(true),
                 "{page} opens"
             );
@@ -743,7 +863,7 @@ mod window_tests {
             cx.update(|window, cx| window.input(text, cx));
             cx.run_until_parked();
         };
-        let page = by_label(cx, Role::TreeItem, &translate!("settings-appearance"));
+        let page = by_label(cx, Role::Tab, &translate!("settings-appearance"));
         click_at(cx, &page);
         set_size(cx, 14);
         assert_eq!(shown(cx), Some(14.0), "a size set elsewhere shows");
@@ -801,7 +921,7 @@ mod window_tests {
             cx.run_until_parked();
         };
         set_font(cx, "Not A Font");
-        let page = by_label(cx, Role::TreeItem, &translate!("settings-appearance"));
+        let page = by_label(cx, Role::Tab, &translate!("settings-appearance"));
         click_at(cx, &page);
         assert_eq!(shown_font(cx).as_deref(), Some("Not A Font"));
 
@@ -848,7 +968,7 @@ mod window_tests {
 
     fn open_shortcuts<'a>(cx: &'a mut TestAppContext, state_dir: &std::path::Path) -> &'a mut VisualTestContext {
         let cx = open_settings(cx, state_dir);
-        let page = by_label(cx, Role::TreeItem, &translate!("settings-shortcuts"));
+        let page = by_label(cx, Role::Tab, &translate!("settings-shortcuts"));
         click_at(cx, &page);
         cx
     }
@@ -874,7 +994,7 @@ mod window_tests {
 
     fn open_highlighting<'a>(cx: &'a mut TestAppContext, state_dir: &std::path::Path) -> &'a mut VisualTestContext {
         let cx = open_settings(cx, state_dir);
-        let page = by_label(cx, Role::TreeItem, &translate!("settings-highlighting"));
+        let page = by_label(cx, Role::Tab, &translate!("settings-highlighting"));
         click_at(cx, &page);
         cx
     }
@@ -883,9 +1003,294 @@ mod window_tests {
         cx.update(|_, cx| AppState::config(cx).highlight_rules.clone())
     }
 
+    fn rule_control(cx: &mut VisualTestContext, control: &str, ix: usize) -> ElementId {
+        let rule = highlight_rules(cx)[ix].id.clone();
+        gpui_kit::SharedString::from(format!("{control}-{rule}")).into()
+    }
+
     fn click_rule(cx: &mut VisualTestContext, control: &'static str, ix: usize) {
-        cx.update(|window, cx| window.click((control, ix), cx));
+        let id = rule_control(cx, control, ix);
+        cx.update(|window, cx| window.click(id, cx));
         cx.run_until_parked();
+    }
+
+    // GPUI 0.3.0 panics here. Enable this once a release has the fix for
+    // https://github.com/zed-industries/gpui/issues/176.
+    #[gpui_kit::test]
+    #[ignore = "needs a GPUI release with the fix for zed-industries/gpui#176"]
+    fn focusing_a_field_out_of_view_scrolls_to_it(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        let footer = px(73.0);
+        cx.simulate_resize(size(px(850.0), px(2000.0)));
+        let page = by_label(cx, Role::Tab, &translate!("settings-appearance"));
+        click_at(cx, &page);
+        let name = translate!("settings-content-font");
+        let field = by_label(cx, Role::TextInput, &name).bounds();
+        let bottom = field.center().y + px(4.0);
+        cx.simulate_resize(size(px(850.0), bottom + footer));
+        cx.simulate_click(field.center(), Modifiers::default());
+        cx.run_until_parked();
+        let field = by_label(cx, Role::TextInput, &name).bounds();
+        assert!(field.bottom() <= bottom, "{field:?} {bottom:?}");
+    }
+
+    #[gpui_kit::test]
+    fn assistive_technology_gets_a_plain_page_list_in_the_sidebars_place(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = settings_window(cx, tmp.path());
+        let appearance = translate!("settings-appearance");
+        let log_text = translate!("settings-log-text");
+        for name in [&appearance, &log_text] {
+            let row = by_label(cx, Role::TreeItem, name);
+            click_at(cx, &row);
+        }
+        let info = |cx: &mut VisualTestContext| {
+            let name = translate!("settings-content-font");
+            by_label(
+                cx,
+                Role::Button,
+                &translate!("settings-about-setting", { "setting" => &name }),
+            )
+            .bounds()
+        };
+        let places = |cx: &mut VisualTestContext, role: Role| {
+            [
+                translate!("settings-general"),
+                translate!("settings-shortcuts"),
+                translate!("settings-diagnostics"),
+            ]
+            .map(|title| by_label(cx, role, &title).bounds())
+        };
+        let (control, sidebar) = (info(cx), places(cx, Role::TreeItem));
+
+        cx.simulate_accessibility_activation();
+        let elements = snapshot(cx);
+        assert!(
+            !elements
+                .iter()
+                .any(|element| matches!(element.role(), Some(Role::Tree | Role::TreeItem)))
+        );
+        by_label(cx, Role::Heading, &log_text);
+        assert_eq!(info(cx), control, "the page stays in place");
+        let list = places(cx, Role::Tab);
+        assert_eq!(list[0], sidebar[0]);
+        assert_eq!(
+            list[2].top() - list[1].top(),
+            sidebar[2].top() - sidebar[1].top()
+        );
+        assert_eq!(page_names(cx).len(), 7);
+        assert_eq!(selected_page(cx), std::slice::from_ref(&appearance));
+
+        press(cx, "down");
+        assert_eq!(
+            selected_page(cx),
+            [translate!("settings-language-region")],
+            "the focus moved from the sidebar to the list"
+        );
+        press(cx, "end");
+        press(cx, "down");
+        assert_eq!(selected_page(cx), [translate!("settings-diagnostics")]);
+        press(cx, "home");
+        press(cx, "up");
+        assert_eq!(selected_page(cx), [translate!("settings-general")]);
+        for name in page_names(cx) {
+            for _ in 0..2 {
+                let row = by_label(cx, Role::Tab, &name);
+                click_at(cx, &row);
+                assert_eq!(selected_page(cx), std::slice::from_ref(&name));
+            }
+        }
+    }
+
+    fn selected_page(cx: &mut VisualTestContext) -> Vec<String> {
+        snapshot(cx)
+            .iter()
+            .filter(|element| element.role() == Some(Role::Tab) && element.selected() == Some(true))
+            .filter_map(|element| element.label().map(str::to_owned))
+            .collect()
+    }
+
+    /// What a screen reader is told has the focus.
+    fn announced(cx: &mut VisualTestContext) -> Option<(String, String)> {
+        snapshot(cx);
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json())?;
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("read the accessibility tree");
+        let focus = tree["active_descendant_focus"]
+            .as_str()
+            .or_else(|| tree["gpui_focus"].as_str())?;
+        let aria = &tree["nodes"][focus]["aria"];
+        Some((
+            aria["role"].as_str()?.to_owned(),
+            aria["label"].as_str()?.to_owned(),
+        ))
+    }
+
+    #[gpui_kit::test]
+    fn a_choice_list_announces_each_option_it_moves_to(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        let id = ElementId::from("recent-limit");
+        let option = |label: &str| Some(("ListBoxOption".to_owned(), label.to_owned()));
+        let button = |cx: &mut VisualTestContext| Some(("ComboBox".to_owned(), shown(cx, &id)));
+        let offered = open_menu(cx, &id);
+        let title = translate!("settings-recent-limit");
+        let current = shown(cx, &id)
+            .strip_prefix(&format!("{title}: "))
+            .expect("the button names its setting")
+            .to_owned();
+        let ix = offered
+            .iter()
+            .position(|label| *label == current)
+            .expect("the current choice is offered");
+        assert_eq!(
+            announced(cx),
+            option(&current),
+            "it opens on the current choice"
+        );
+        let elements = snapshot(cx);
+        let button_element = elements
+            .iter()
+            .find(|element| element.path().last() == Some(&id))
+            .expect("the button");
+        let list = elements
+            .iter()
+            .find(|element| element.role() == Some(Role::ListBox))
+            .expect("the list");
+        assert!(
+            !list.path().starts_with(button_element.path()),
+            "`VoiceOver` can't reach anything inside a button"
+        );
+        assert_eq!(list.bounds().right(), button_element.bounds().right());
+        assert_eq!(
+            list.bounds().top(),
+            button_element.bounds().bottom() + px(4.0)
+        );
+
+        press(cx, "home");
+        for label in &offered {
+            assert_eq!(announced(cx), option(label));
+            press(cx, "down");
+        }
+        assert_eq!(announced(cx), option(&offered[0]), "it wraps around");
+        press(cx, "up");
+        assert_eq!(announced(cx), option(&offered[offered.len() - 1]));
+
+        let before = config(cx);
+        press(cx, "escape");
+        assert_eq!(announced(cx), button(cx), "the focus is back on the button");
+        let lists = |cx: &mut VisualTestContext| {
+            snapshot(cx)
+                .iter()
+                .filter(|element| element.role() == Some(Role::ListBox))
+                .count()
+        };
+        assert_eq!(lists(cx), 1, "the list outlasts the focus leaving it");
+        let_closed_lists_go(cx);
+        assert_eq!(lists(cx), 0);
+        assert_eq!(config(cx), before);
+
+        let next = (ix + 1) % offered.len();
+        for (open, pick) in [("down", "enter"), ("enter", "space")] {
+            press(cx, open);
+            press(cx, "home");
+            for _ in 0..next {
+                press(cx, "down");
+            }
+            press(cx, pick);
+            assert_eq!(announced(cx), button(cx));
+            assert!(shown(cx, &id).ends_with(&format!(": {}", offered[next])));
+        }
+        assert_ne!(config(cx), before);
+    }
+
+    #[gpui_kit::test]
+    fn a_choice_list_closes_when_its_button_is_pressed_or_the_focus_leaves(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        let id = ElementId::from("recent-limit");
+        let is_open = |cx: &mut VisualTestContext| {
+            let_closed_lists_go(cx);
+            snapshot(cx)
+                .iter()
+                .any(|element| element.role() == Some(Role::ListBox))
+        };
+        for _ in 0..2 {
+            open_menu(cx, &id);
+            assert!(is_open(cx));
+            let button = snapshot(cx)
+                .into_iter()
+                .find(|element| element.path().last() == Some(&id))
+                .expect("the button");
+            click_at(cx, &button);
+            assert!(!is_open(cx));
+        }
+        open_menu(cx, &id);
+        cx.update(Window::blur);
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_page_list_finds_the_same_pages_as_the_sidebar(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = settings_window(cx, tmp.path());
+        let field = snapshot(cx)
+            .into_iter()
+            .find(|element| element.role() == Some(Role::TextInput))
+            .expect("the search field");
+        click_at(cx, &field);
+        let titles = [
+            translate!("settings-general"),
+            translate!("settings-tailing-search"),
+            translate!("settings-appearance"),
+            translate!("settings-language-region"),
+            translate!("settings-highlighting"),
+            translate!("settings-shortcuts"),
+            translate!("settings-diagnostics"),
+        ];
+        let mut in_sidebar = Vec::new();
+        let queries = ["font", "log", "follow", "zqxj"];
+        for active in [false, true] {
+            if active {
+                cx.simulate_accessibility_activation();
+            }
+            for (ix, query) in queries.iter().enumerate() {
+                cx.update(|window, cx| window.input(query, cx));
+                cx.run_until_parked();
+                let role = if active { Role::Tab } else { Role::TreeItem };
+                let found: Vec<_> = snapshot(cx)
+                    .iter()
+                    .filter(|element| element.role() == Some(role))
+                    .filter_map(|element| element.label().map(str::to_owned))
+                    .filter(|label| titles.contains(label))
+                    .collect();
+                if active {
+                    assert_eq!(found, in_sidebar[ix], "{query}");
+                    assert_eq!(selected_page(cx).len(), usize::from(!found.is_empty()));
+                } else {
+                    in_sidebar.push(found);
+                }
+                for _ in 0..query.len() {
+                    press(cx, "backspace");
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_sidebar_has_one_search_field_above_the_pages(cx: &mut TestAppContext) {
+        use gpui_kit::px;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        let names = page_names(cx);
+        let page = by_label(cx, Role::Tab, &names[0]).bounds();
+        let fields = snapshot(cx)
+            .into_iter()
+            .filter(|element| element.role() == Some(Role::TextInput) && element.bounds().left() < page.right())
+            .count();
+        assert_eq!(fields, 1);
+        assert_eq!(page.top(), px(72.0));
     }
 
     #[gpui_kit::test]
@@ -940,12 +1345,15 @@ mod window_tests {
         click_rule(cx, "rule-case", ix);
         assert!(rule(cx).match_options.case_sensitive.is_on());
 
+        let bold = rule_control(cx, "rule-bold", ix);
         assert!(!cx.update(|window, cx| {
             window.render_frame(cx);
-            window.try_find(("rule-bold", ix)).is_some()
+            window.try_find(bold).is_some()
         }));
         click_rule(cx, "rule-disclosure", ix);
+        click_rule(cx, "rule-disclosure", 0);
         cx.update(crate::test_support::assert_controls_are_named);
+        cx.update(crate::test_support::assert_names_are_unique);
         click_rule(cx, "rule-bold", ix);
         assert!(rule(cx).bold);
         click_rule(cx, "rule-scope-match", ix);
@@ -981,7 +1389,7 @@ mod window_tests {
         retype(cx, "42");
         assert_eq!(background(cx).as_deref(), Some("theme:danger/42"));
 
-        click_id(cx, "rule-bg-info-0");
+        click_rule(cx, "rule-bg-info", 0);
         assert_eq!(background(cx).as_deref(), Some("theme:info/42"));
         click_id(cx, "increment");
         assert_eq!(background(cx).as_deref(), Some("theme:info/43"));
@@ -990,11 +1398,16 @@ mod window_tests {
         retype(cx, "250");
         press(cx, "enter");
         assert_eq!(background(cx).as_deref(), Some("theme:info"));
-        click_id(cx, "rule-bg-danger-0");
+        click_rule(cx, "rule-bg-danger", 0);
         assert_eq!(background(cx).as_deref(), Some("theme:danger"));
 
-        click_id(cx, "rule-bg-opacity-20-0");
-        let shown = by_label(cx, Role::SpinButton, &translate!("settings-rule-opacity")).numeric_value();
+        click_rule(cx, "rule-bg-opacity-20", 0);
+        let name = highlight_rules(cx)[0].display_name();
+        let label = translate!("settings-rule-control-label", {
+            "control" => translate!("settings-rule-opacity"),
+            "rule" => watch_tower_localization::isolate(&name),
+        });
+        let shown = by_label(cx, Role::SpinButton, &label).numeric_value();
         assert_eq!(shown, Some(20.0));
     }
 
@@ -1011,7 +1424,7 @@ mod window_tests {
         let start = ids(cx);
         assert!(start.len() >= 2, "{start:?}");
 
-        let menu = ElementId::from(("rule-menu", 0_usize));
+        let menu = rule_control(cx, "rule-menu", 0);
         open_menu(cx, &menu);
         let up = by_label(cx, Role::MenuItem, &translate!("settings-move-up"));
         assert_eq!(up.disabled(), Some(true), "the first rule can't move up");
@@ -1020,7 +1433,7 @@ mod window_tests {
         let moved = ids(cx);
         assert_eq!((&moved[0], &moved[1]), (&start[1], &start[0]));
 
-        open_menu(cx, &ElementId::from(("rule-menu", 1_usize)));
+        open_menu(cx, &menu);
         pick(cx, &translate!("settings-move-up"));
         assert_eq!(ids(cx), start, "moved back");
 
@@ -1058,6 +1471,45 @@ mod window_tests {
         assert!(keys(cx, "file.open").is_some());
         click_id(cx, "shortcut-file.open-reset");
         assert_eq!(keys(cx, "file.open"), None, "reset");
+    }
+
+    #[gpui_kit::test]
+    fn every_shortcut_control_names_its_command(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_shortcuts(cx, tmp.path());
+        cx.update(crate::test_support::assert_names_are_unique);
+        let name = translate!("shortcut-window-new");
+        by_label(
+            cx,
+            Role::Button,
+            &translate!("shortcuts-add-label", { "name" => &name }),
+        );
+
+        click_id(cx, "shortcut-file.open-add");
+        press(cx, "secondary-n");
+        assert!(
+            exists(cx, "shortcut-file.open-use-here"),
+            "a conflict is shown"
+        );
+        cx.update(crate::test_support::assert_names_are_unique);
+    }
+
+    #[gpui_kit::test]
+    fn deleting_a_rule_focuses_the_name_of_the_next(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_highlighting(cx, tmp.path());
+        let next = highlight_rules(cx)[1].display_name();
+        let menu = rule_control(cx, "rule-menu", 0);
+        open_menu(cx, &menu);
+        pick(cx, &translate!("delete"));
+        let focused = snapshot(cx)
+            .into_iter()
+            .find(|element| element.role() == Some(Role::TextInput) && element.try_focused() == Ok(Some(true)))
+            .and_then(|element| element.label().map(str::to_owned));
+        assert!(
+            focused.as_ref().is_some_and(|label| label.contains(&next)),
+            "{focused:?} is for {next:?}"
+        );
     }
 
     #[gpui_kit::test]

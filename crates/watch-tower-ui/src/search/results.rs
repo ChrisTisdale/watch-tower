@@ -18,8 +18,8 @@
 
 use crate::commands::actions::{
     CopySelection, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp,
-    OpenSelectedResult, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow,
-    SelectPreviousPage, SelectPreviousRow,
+    OpenSelectedResult, ScrollLeft, ScrollRight, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage,
+    SelectNextRow, SelectPreviousPage, SelectPreviousRow,
 };
 use crate::commands::registry::SEARCH_RESULTS_CONTEXT;
 use crate::controls::{display_path, focus_outline, middle_ellipsis};
@@ -32,7 +32,8 @@ use crate::session::log_output_view::{
     FollowChange, SearchMatcher, UserScrollbar, follow_after_user_scroll, search_ranges, shows_end,
 };
 use crate::session::log_row::{
-    HorizontalScroll, ROW_GROUP, RestrictScrollAxis as _, RowContext, RowSpec, is_measure_pass, render_row,
+    HorizontalScroll, ROW_GROUP, RestrictScrollAxis as _, RowAccess, RowContext, RowSpec, is_measure_pass, list_option,
+    render_row,
 };
 use crate::session::row_selection::{Movement, RowMove, RowSelection, moved_row};
 use crate::state::AppState;
@@ -42,9 +43,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AccessibleAction, App, Div, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, MouseButton,
-    MouseDownEvent, Pixels, Role, ScrollEvent, ScrollStrategy, SharedString, Stateful, Task, TestSupportExt as _,
-    UniformList, UniformListScrollHandle, WeakEntity, Window, div, point, px, uniform_list,
+    App, Div, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels,
+    Role, ScrollEvent, ScrollStrategy, SharedString, Stateful, Task, TestSupportExt as _, UniformList,
+    UniformListScrollHandle, WeakEntity, Window, div, point, px, uniform_list,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -547,6 +548,13 @@ impl SearchResultsView {
         whole_rows(height, row_height).saturating_sub(1).max(1)
     }
 
+    fn scroll_columns(&self, left: bool, window: &Window, cx: &mut Context<Self>) {
+        let advance = ContentMetrics::current(window, cx).char_advance;
+        if self.h_scroll.scroll_by_columns(left, advance) {
+            cx.notify();
+        }
+    }
+
     fn move_cursor(&mut self, movement: Movement, extend: bool, window: &Window, cx: &mut Context<Self>) {
         let row_height = ContentMetrics::current(window, cx).row_height;
         let page = self.page_rows(row_height);
@@ -594,6 +602,8 @@ impl SearchResultsView {
                 this.move_cursor(Movement::PageDown, true, window, cx);
             }),
         )
+        .on_action(cx.listener(|this, _: &ScrollLeft, window, cx| this.scroll_columns(true, window, cx)))
+        .on_action(cx.listener(|this, _: &ScrollRight, window, cx| this.scroll_columns(false, window, cx)))
     }
 
     fn render_list(
@@ -642,36 +652,45 @@ impl SearchResultsView {
                             current_search: current.then_some(0),
                         };
                         let selected = spec.selected;
+                        let access = RowAccess {
+                            label: result_label(
+                                file_column.is_some().then_some(&results.file),
+                                &spec.line.text,
+                                mat.line_index + 1,
+                            ),
+                            description: file_column
+                                .is_some()
+                                .then(|| display_path(results.file.source.path())),
+                            index: ix,
+                            selected,
+                            cursor: current,
+                        };
                         let row = render_row(spec, &row_cx);
                         let row = match &file_column {
-                            Some(column) => column
-                                .render_row(row, results, ix, mat.line_index + 1, selected)
-                                // Assistive technology only offers to choose a
-                                // row that says it can be clicked.
-                                .on_a11y_action(AccessibleAction::Click, {
-                                    let list = cx.entity();
-                                    move |_, window, cx| {
-                                        list.update(cx, |this, cx| {
-                                            window.focus(&this.focus_handle, cx);
-                                            this.handle_row_click(ix, false, false, cx);
-                                        });
-                                    }
-                                }),
+                            Some(column) => column.render_row(row, results, ix, selected),
                             None => row,
                         };
-                        row.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        let list = cx.entity();
+                        let choose = move |window: &mut Window, cx: &mut App| {
+                            list.update(cx, |this, cx| {
                                 window.focus(&this.focus_handle, cx);
-                                this.handle_row_click(
-                                    ix,
-                                    ev.modifiers.shift,
-                                    ev.modifiers.platform || ev.modifiers.control,
-                                    cx,
-                                );
-                            }),
-                        )
-                        .test_support()
+                                this.handle_row_click(ix, false, false, cx);
+                            });
+                        };
+                        list_option(row, access, choose)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    window.focus(&this.focus_handle, cx);
+                                    this.handle_row_click(
+                                        ix,
+                                        ev.modifiers.shift,
+                                        ev.modifiers.platform || ev.modifiers.control,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .test_support()
                     })
                     .collect::<Vec<_>>();
                 if !is_measure_pass(&measured_range, count) {
@@ -684,6 +703,15 @@ impl SearchResultsView {
         .scroll_one_axis()
         .size_full()
     }
+}
+
+fn result_label(file: Option<&ResultFile>, text: &str, line_number: usize) -> String {
+    let line = format_line_number(line_number);
+    let text = isolate(text);
+    file.map_or_else(
+        || translate!("log-row-label", { "text" => &text, "line" => &line }),
+        |file| translate!("search-result-label", { "text" => &text, "file" => isolate(&file.label), "line" => &line }),
+    )
 }
 
 const fn step_target(cursor: Option<usize>, forward: bool, count: usize) -> usize {
@@ -815,14 +843,7 @@ impl FileColumn {
         }
     }
 
-    fn render_row(
-        &self,
-        row: Stateful<Div>,
-        results: &FileResults,
-        ix: usize,
-        line_number: usize,
-        selected: bool,
-    ) -> Stateful<Div> {
+    fn render_row(&self, row: Stateful<Div>, results: &FileResults, ix: usize, selected: bool) -> Stateful<Div> {
         let file = &results.file;
         let first = ix == results.first_row;
         let first_name = self.first_name;
@@ -854,12 +875,6 @@ impl FileColumn {
             .child(middle_ellipsis(&file.label, self.max_chars));
         h_flex()
             .id(("search-file-row", ix))
-            .role(Role::ListBoxOption)
-            .aria_label(translate!("search-result-label", {
-                "file" => isolate(&file.label),
-                "line" => format_line_number(line_number),
-            }))
-            .aria_selected(selected)
             .group(ROW_GROUP)
             .relative()
             .w_full()
@@ -918,6 +933,7 @@ impl Render for SearchResultsView {
             .id("search-results-container")
             .role(Role::ListBox)
             .aria_label(translate!("search-results-label"))
+            .aria_size_of_set(count)
             .key_context(SEARCH_RESULTS_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
@@ -1005,6 +1021,7 @@ mod tests {
         let files = [file(1), file(2)];
         let [first, second] = files.each_ref().map(|file| file.id);
         let (view, cx) = cx.add_window_view(|_, cx| SearchResultsView::across_files(cx));
+        cx.simulate_accessibility_activation();
         view.update(cx, |view, cx| {
             view.set_files(files.to_vec(), cx);
             let matches = [
@@ -1030,6 +1047,10 @@ mod tests {
             view.append_matches(second, vec![found(200)], cx);
             assert_eq!(top_row(view), 252, "added below");
         });
+        assert_eq!(
+            cx.update(crate::test_support::list_sizes),
+            [(translate!("search-results-label"), 404)]
+        );
     }
 
     #[gpui_kit::test]

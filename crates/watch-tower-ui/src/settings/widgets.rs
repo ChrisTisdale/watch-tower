@@ -17,37 +17,24 @@
  */
 
 use super::choice::Choice;
-use super::menu_button::MenuButton;
+use super::choice_button::ChoiceButton;
+use crate::controls::readable;
 use crate::highlight_engine::CompiledHighlightRule;
 use crate::session::line_gutter::gutter_width;
 use crate::session::log_row::{HorizontalScroll, RowContext, RowSpec, render_row};
 use crate::state::{AppState, Changed};
-use crate::style::{CONTROL_WIDTH, ContentMetrics};
+use crate::style::ContentMetrics;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::setting::{SettingGroup, SettingItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, App, SharedString, Window, div};
+use gpui_kit::{Anchor, AnyElement, App, Entity, Role, SharedString, TestSupportExt as _, Window, div, relative, text};
 use std::sync::Arc;
 use watch_tower_config::LogViewConfig;
-
-pub(super) fn choice_menu(menu: PopupMenu) -> PopupMenu {
-    menu.min_w(CONTROL_WIDTH)
-        .max_w(CONTROL_WIDTH)
-        .scrollable(true)
-}
-
-pub(super) fn choice_item(label: impl Into<SharedString>, current: bool) -> PopupMenuItem {
-    let item = PopupMenuItem::new(label);
-    if current {
-        item.icon(IconName::Check)
-    } else {
-        item
-    }
-}
+use watch_tower_localization::translate;
 
 pub(super) const PREVIEW_BEFORE: &str = "2026-12-04T09:00:30Z INFO  [api] GET /health 200 2ms";
 pub(super) const PREVIEW_SAMPLE: &str = "2026-12-04T09:00:31Z ERROR [api] request failed status=500";
@@ -56,6 +43,80 @@ pub(super) const PREVIEW_WARNING: &str = "2026-12-04T09:00:32Z WARN  [db] slow q
 pub(super) const PREVIEW_FORMATTED: &str =
     "2026-12-04T09:00:33Z INFO  [job]\tstatus=\u{1b}[32mok\u{1b}[0m\tduration=\u{1b}[1;33m42ms\u{1b}[0m";
 pub(super) const PREVIEW_SAMPLES: [&str; 4] = [PREVIEW_SAMPLE, PREVIEW_WARNING, PREVIEW_BEFORE, PREVIEW_AFTER];
+
+pub(super) struct TitledGroup {
+    title: String,
+    description: Option<String>,
+    items: Vec<SettingItem>,
+}
+
+impl TitledGroup {
+    pub(super) const fn new(title: String) -> Self {
+        Self {
+            title,
+            description: None,
+            items: Vec::new(),
+        }
+    }
+
+    pub(super) fn with_description(mut self, description: String) -> Self {
+        self.description = Some(description);
+        self
+    }
+
+    pub(super) fn with_item(mut self, item: SettingItem) -> Self {
+        self.items.push(item);
+        self
+    }
+
+    /// The sidebar lists a page's titled groups below it. Assistive technology
+    /// deselects the page's row on moving to one of them, which arrives as a
+    /// click that folds the page. A `flat` group keeps its title off the
+    /// sidebar by drawing it as an item.
+    pub(super) fn build(self, flat: bool) -> SettingGroup {
+        let Self {
+            title,
+            description,
+            items,
+        } = self;
+        if !flat {
+            let group = SettingGroup::new().title(title).items(items);
+            return match description {
+                Some(description) => group.description(description),
+                None => group,
+            };
+        }
+        let mut keywords: Vec<SharedString> = Vec::new();
+        for item in &items {
+            if let SettingItem::Element { keywords: own, .. } = item {
+                keywords.extend(own.iter().cloned());
+            }
+        }
+        let heading = SettingItem::render(move |_, _, cx| group_heading(&title, description.clone(), cx));
+        SettingGroup::new()
+            .item(heading.keywords(keywords))
+            .items(items)
+    }
+}
+
+fn group_heading(title: &str, description: Option<String>, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    v_flex()
+        .gap_1()
+        .text_color(muted)
+        .line_height(relative(1.25))
+        .child(
+            div()
+                .id("group-heading")
+                .role(Role::Heading)
+                .aria_level(2)
+                .aria_label(title.to_owned())
+                .test_support()
+                .child(title.to_owned()),
+        )
+        .children(description.map(|description| Label::new(description).text_sm().text_color(muted)))
+        .into_any_element()
+}
 
 #[derive(Clone)]
 pub(super) struct SettingDef {
@@ -79,12 +140,11 @@ impl SettingDef {
     }
 
     pub(super) fn title(&self) -> String {
-        watch_tower_localization::translate(self.title_key, None)
+        translate(self.title_key, None)
     }
 
     pub(super) fn description(&self) -> Option<String> {
-        self.description_key
-            .map(|key| watch_tower_localization::translate(key, None))
+        self.description_key.map(|key| translate(key, None))
     }
 
     pub(super) fn terms(&self, context: &[String]) -> Vec<String> {
@@ -104,9 +164,53 @@ pub(super) fn setting_row(
     description: impl Into<Option<String>>,
     control: impl IntoElement,
 ) -> AnyElement {
-    let details = description
-        .into()
-        .map(|description| setting_details(&title, description));
+    SettingRow {
+        title,
+        description: description.into(),
+        control: control.into_any_element(),
+    }
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct SettingRow {
+    title: String,
+    description: Option<String>,
+    control: AnyElement,
+}
+
+impl RenderOnce for SettingRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            title,
+            description,
+            control,
+        } = self;
+        let expanded = window.use_keyed_state(
+            SharedString::from(format!("setting-expanded-{title}")),
+            cx,
+            |_, _| false,
+        );
+        let below = description
+            .clone()
+            .filter(|_| *expanded.read(cx))
+            .map(|description| {
+                div()
+                    .text_xs()
+                    .text_color(readable(cx.theme().muted_foreground, cx))
+                    .child(text!(description))
+            });
+        let details = description.map(|description| setting_details(&title, description, expanded, cx));
+        v_flex()
+            .id(SharedString::from(format!("setting-{title}")))
+            .w_full()
+            .gap_1()
+            .child(setting_header(title, details, control))
+            .children(below)
+    }
+}
+
+fn setting_header(title: String, details: Option<HoverCard>, control: AnyElement) -> impl IntoElement {
     h_flex()
         .w_full()
         .justify_between()
@@ -122,15 +226,17 @@ pub(super) fn setting_row(
                 .children(details),
         )
         .child(div().flex_shrink_0().child(control))
-        .into_any_element()
 }
 
-fn setting_details(title: &str, description: String) -> HoverCard {
+fn setting_details(title: &str, description: String, expanded: Entity<bool>, cx: &App) -> HoverCard {
+    let is_expanded = *expanded.read(cx);
     let info = Button::new(SharedString::from(format!("setting-info-{title}")))
         .icon(IconName::Info)
         .ghost()
         .xsmall()
-        .accessibility_label(description.clone());
+        .accessibility_label(translate!("settings-about-setting", { "setting" => title }))
+        .aria_expanded(is_expanded)
+        .on_click(move |_, _, cx| expanded.write(cx, !is_expanded));
     HoverCard::new(SharedString::from(format!("setting-details-{title}")))
         .anchor(Anchor::TopLeft)
         .open_delay(DETAILS_DELAY)
@@ -177,30 +283,13 @@ pub(super) fn choice_row<T>(
 where
     T: Choice,
 {
-    let apply = std::rc::Rc::new(apply);
-    let spoken = format!("{title}: {}", current.label());
-    setting_row(
-        title,
-        description,
-        MenuButton::new(
-            Button::new(id)
-                .w(CONTROL_WIDTH)
-                .label(current.label())
-                .accessibility_label(spoken)
-                .dropdown_caret(true)
-                .outline(),
-            Anchor::TopRight,
-            move |menu, _, _| {
-                options.iter().fold(choice_menu(menu), |menu, &value| {
-                    let apply = std::rc::Rc::clone(&apply);
-                    menu.item(
-                        choice_item(value.label(), value == current)
-                            .on_click(move |_, window, cx| apply(value, window, cx)),
-                    )
-                })
-            },
-        ),
-    )
+    let labels = options.iter().map(|value| value.label()).collect();
+    let selected = options.iter().position(|value| *value == current);
+    let button = ChoiceButton::new(id, &title, labels, selected, move |ix, window, cx| {
+        apply(options[ix], window, cx);
+    })
+    .with_fallback_label(current.label());
+    setting_row(title, description, button)
 }
 
 pub(super) fn render_log_view_choice<T>(
@@ -265,6 +354,8 @@ pub(super) fn render_preview(
                 },
                 &row_cx,
             )
+            .role(Role::Label)
+            .aria_label((*text).to_owned())
             .into_any_element()
         })
         .collect();
@@ -317,6 +408,7 @@ mod tests {
             .block_test(opening)
             .expect("the window opens");
         let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });

@@ -18,16 +18,22 @@
 
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::style::TOOLBAR_CONTROL_HEIGHT;
-use gpui_kit::App;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
+use gpui_kit::{App, ElementId, Hsla, SharedString};
 use watch_tower_text::escape_controls;
 
-const FOCUS_OUTLINE_OPACITY: f32 = 0.45;
+const MIN_OUTLINE_CONTRAST: f32 = 3.0;
 
 #[must_use]
 pub fn toggle_button(button: Button, on: bool, cx: &App) -> Button {
+    highlighted_button(button, on, cx).toggled(on)
+}
+
+#[must_use]
+pub fn highlighted_button(button: Button, on: bool, cx: &App) -> Button {
     let theme = cx.theme();
     let primary = theme.primary;
     let fill = primary.opacity(0.15);
@@ -38,7 +44,6 @@ pub fn toggle_button(button: Button, on: bool, cx: &App) -> Button {
         .rounded_md()
         .border_1()
         .border_color(gpui_kit::transparent_black())
-        .toggled(on)
         // Without this the hover style hides the fill below for as long as the
         // pointer stays on the button, as it does after the click.
         .selected(on)
@@ -71,9 +76,25 @@ pub fn focus_outline(focused: bool, cx: &App) -> Option<gpui_kit::Div> {
             .top_0()
             .left_0()
             .size_full()
-            .border_1()
-            .border_color(cx.theme().ring.opacity(FOCUS_OUTLINE_OPACITY))
+            .border_2()
+            .border_color(ensure_contrast(
+                cx.theme().ring,
+                cx.theme().background,
+                MIN_OUTLINE_CONTRAST,
+            ))
     })
+}
+
+pub fn announcement(id: impl Into<ElementId>, text: impl Into<SharedString>) -> LiveRegion {
+    LiveRegion::new(id, text)
+        .absolute()
+        .size_0()
+        .overflow_hidden()
+}
+
+#[must_use]
+pub fn readable(color: Hsla, cx: &App) -> Hsla {
+    ensure_contrast(color, cx.theme().background, MIN_TEXT_CONTRAST)
 }
 
 #[must_use]

@@ -28,7 +28,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Action, App, FontWeight, Window, div, px};
+use gpui_kit::{Action, App, FontWeight, Window, div, px, text};
 use watch_tower_localization::translate;
 
 const ICON_COLUMN_WIDTH: f32 = 20.0;
@@ -77,7 +77,7 @@ impl EmptyStateView {
                         div()
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(translate!("empty-title")),
+                            .child(text!(translate!("empty-title"))),
                     )
                     .child(
                         div()
@@ -85,7 +85,7 @@ impl EmptyStateView {
                             .text_center()
                             .text_sm()
                             .text_color(muted)
-                            .child(translate!("empty-description")),
+                            .child(text!(translate!("empty-description"))),
                     ),
             )
             .child(
@@ -105,7 +105,7 @@ impl EmptyStateView {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child(translate!("empty-drop-hint")),
+                    .child(text!(translate!("empty-drop-hint"))),
             )
     }
 
@@ -121,7 +121,7 @@ impl EmptyStateView {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(muted)
-                    .child(translate!("empty-recent")),
+                    .child(text!(translate!("empty-recent"))),
             )
             .child(
                 // Shows every recent file, scrolling when the window is too
@@ -143,7 +143,7 @@ impl EmptyStateView {
                                     recent
                                         .iter()
                                         .enumerate()
-                                        .map(|(ix, entry)| Self::recent_row(ix, entry, muted, cx)),
+                                        .map(|(ix, entry)| Self::recent_row(ix, recent.len(), entry, muted, cx)),
                                 ),
                             ),
                     ),
@@ -160,7 +160,7 @@ impl EmptyStateView {
             )
     }
 
-    fn recent_row(ix: usize, entry: &RecentFile, muted: gpui_kit::Hsla, cx: &App) -> impl IntoElement {
+    fn recent_row(ix: usize, count: usize, entry: &RecentFile, muted: gpui_kit::Hsla, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let name = display_file_name(&entry.path);
         let folder = entry
@@ -247,7 +247,15 @@ impl EmptyStateView {
                 .small()
                 .icon(IconName::Close)
                 .accessibility_label(translate!("empty-recent-remove", { "name" => name }))
-                .on_click(move |_, window, cx| {
+                .on_click(move |event, window, cx| {
+                    // Every row below moves up into this one's place. The last
+                    // has none, so the focus goes to what stays.
+                    if event.is_keyboard() && count == 1 {
+                        window.focus_prev(cx);
+                        window.focus_prev(cx);
+                    } else if event.is_keyboard() && ix + 1 == count {
+                        window.focus_next(cx);
+                    }
                     window.dispatch_action(Box::new(RemoveRecentFile { path: path.clone() }), cx);
                 }),
         )
@@ -348,6 +356,7 @@ mod tests {
             asked: Asked::Nothing,
             focus: cx.focus_handle(),
         });
+        cx.simulate_accessibility_activation();
         host.update_in(cx, |host, window, cx| host.focus.focus(window, cx));
         (host, cx)
     }

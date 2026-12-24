@@ -2278,7 +2278,9 @@ mod tests {
         }
 
         pub(super) fn draw(window: AnyWindowHandle, cx: &TestAppContext) {
-            VisualTestContext::from_window(window, cx).update(TestWindowExt::render_frame);
+            let mut visual = VisualTestContext::from_window(window, cx);
+            visual.simulate_accessibility_activation();
+            visual.update(TestWindowExt::render_frame);
         }
 
         fn append(path: &Path, text: &str) {

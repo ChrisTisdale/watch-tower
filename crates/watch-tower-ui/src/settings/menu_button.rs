@@ -97,6 +97,7 @@ mod tests {
             section: cx.focus_handle(),
             chosen: Rc::clone(&chosen),
         });
+        cx.simulate_accessibility_activation();
         let section = cx.update(|_, cx| view.read(cx).section.clone());
         cx.simulate_click(point(px(10.0), px(10.0)), Modifiers::default());
         assert!(cx.update(|window, _| section.is_focused(window)));

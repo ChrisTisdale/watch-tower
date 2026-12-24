@@ -391,16 +391,17 @@ impl AllFilesSearch {
         let theme = cx.theme();
         let muted = ensure_contrast(theme.muted_foreground, theme.tab_bar, MIN_TEXT_CONTRAST);
         let warning = ensure_contrast(theme.warning, theme.tab_bar, MIN_TEXT_CONTRAST);
+        let danger = ensure_contrast(theme.danger, theme.tab_bar, MIN_TEXT_CONTRAST);
         let files = self.searches.read(cx).file_count();
         let (text, color) = match self.status(cx) {
-            Status::PatternError(error) => (error, theme.danger),
+            Status::PatternError(error) => (error, danger),
             Status::SomeFailed(count, names) => (
                 translate!("search-files-failed", { "count" => count, "files" => names }),
                 warning,
             ),
             Status::AllFailed(count, names) => (
                 translate!("search-files-failed", { "count" => count, "files" => names }),
-                theme.danger,
+                danger,
             ),
             Status::OutOfDate(count) => (
                 translate!("search-out-of-date-files", { "count" => count }),
@@ -529,6 +530,7 @@ mod tests {
             cx.set_global(crate::test_support::app_state(dir));
         });
         let (view, cx) = cx.add_window_view(AllFilesSearch::new);
+        cx.simulate_accessibility_activation();
         let buffers: Buffers = files
             .iter()
             .map(|(name, content)| {

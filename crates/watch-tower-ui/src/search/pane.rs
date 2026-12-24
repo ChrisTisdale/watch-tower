@@ -886,7 +886,10 @@ impl SearchPane {
             self.cursor.as_ref().is_some_and(|c| c.limit_reached),
         );
         let (text, color) = match status {
-            StatusLine::Error(error) => (error, theme.danger),
+            StatusLine::Error(error) => (
+                error,
+                ensure_contrast(theme.danger, theme.tab_bar, MIN_TEXT_CONTRAST),
+            ),
             StatusLine::OutOfDate => (
                 translate!("search-out-of-date"),
                 ensure_contrast(theme.warning, theme.tab_bar, MIN_TEXT_CONTRAST),
@@ -968,6 +971,7 @@ mod tests {
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let (pane, cx) =
             cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+        cx.simulate_accessibility_activation();
         let append_match = |cx: &mut VisualTestContext| {
             let mut file = std::fs::OpenOptions::new()
                 .append(true)
@@ -1055,6 +1059,7 @@ mod tests {
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let (pane, cx) =
             cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+        cx.simulate_accessibility_activation();
         let state = |cx: &mut VisualTestContext| {
             pane.read_with(cx, |pane, cx| {
                 let results = pane.results_view.read(cx);
@@ -1104,6 +1109,7 @@ mod tests {
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let (pane, cx) =
             cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+        cx.simulate_accessibility_activation();
         let press = |cx: &mut VisualTestContext, keys: &str| {
             cx.simulate_keystrokes(keys);
             cx.run_until_parked();
@@ -1159,6 +1165,7 @@ mod tests {
         let buffer = cx.new(|cx| FileBufferModel::open(path, cx));
         let (pane, cx) =
             cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+        cx.simulate_accessibility_activation();
         pane.update_in(cx, |pane, window, cx| pane.focus_input(window, cx));
         cx.run_until_parked();
         (tmp, pane, cx)

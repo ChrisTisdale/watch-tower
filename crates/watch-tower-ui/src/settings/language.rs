@@ -17,10 +17,10 @@
  */
 
 use super::searchable_dropdown::SearchableDropdown;
-use super::widgets::{SettingDef, setting_row, switch_row};
+use super::widgets::{SettingDef, TitledGroup, setting_row, switch_row};
 use super::{SettingsView, page_header_style};
 use crate::state::{AppState, Changed};
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::setting::{SettingItem, SettingPage};
 use gpui_kit::{AnyElement, App};
 use watch_tower_config::{LocaleConfig, SYSTEM_NUMBER_FORMAT};
 use watch_tower_localization::translate;
@@ -31,13 +31,12 @@ const GROUP_LINE_NUMBERS: SettingDef = SettingDef::new(
 );
 
 impl SettingsView {
-    pub(super) fn language_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingPage {
+    pub(super) fn language_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, flat: bool) -> SettingPage {
         SettingPage::new(translate!("settings-language-region"))
             .header_style(&page_header_style())
             .group(
-                SettingGroup::new()
-                    .title(translate!("settings-language"))
-                    .item(
+                TitledGroup::new(translate!("settings-language"))
+                    .with_item(
                         SettingItem::render(|_opts, _window, cx| Self::render_locale_item(cx)).keywords(keywords(
                             vec![
                                 translate!("settings-language-region"),
@@ -45,12 +44,10 @@ impl SettingsView {
                                 translate!("settings-locale-description", { "language" => watch_tower_localization::current_language_name() }),
                             ],
                         )),
-                    ),
-            )
+                    ).build(flat),)
             .group(
-                SettingGroup::new()
-                    .title(translate!("settings-numbers"))
-                    .item(
+                TitledGroup::new(translate!("settings-numbers"))
+                    .with_item(
                         SettingItem::render(|_opts, _window, cx| Self::render_number_format_item(cx)).keywords(
                             keywords(vec![
                                 translate!("settings-language-region"),
@@ -59,13 +56,12 @@ impl SettingsView {
                             ]),
                         ),
                     )
-                    .item(
+                    .with_item(
                         SettingItem::render(|_opts, _window, cx| Self::render_group_line_numbers_item(cx)).keywords(
                             keywords(GROUP_LINE_NUMBERS.terms(&[translate!("settings-language-region"),
                                 translate!("settings-numbers")])),
                         ),
-                    ),
-            )
+                    ).build(flat),)
     }
 
     fn locale_config(cx: &App) -> &LocaleConfig {

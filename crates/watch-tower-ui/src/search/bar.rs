@@ -31,7 +31,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Animation, AnimationExt as _, App, ClickEvent, ElementId, Entity, Hsla, Task, Window, div, px};
+use gpui_kit::{Animation, AnimationExt as _, App, ClickEvent, ElementId, Entity, Hsla, Task, Window, div, px, text};
 use std::time::Duration;
 use watch_tower_config::Toggle;
 use watch_tower_localization::translate;
@@ -114,7 +114,9 @@ impl NewMatches {
                 ))
                 .text_xs()
                 .whitespace_nowrap()
-                .child(translate!("search-match-new", { "count" => self.count }))
+                .child(text!(
+                    translate!("search-match-new", { "count" => self.count })
+                ))
                 .with_animation(
                     ("search-new-matches", self.batch),
                     Animation::new(NEW_MATCHES_FADE_IN),
@@ -307,7 +309,7 @@ pub fn status_row(scope: SearchScope, text: String, color: Hsla, copy_all: Butto
                     let text = text.clone();
                     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
                 })
-                .child(text),
+                .child(LiveRegion::new(scope.id("search-status-text"), text)),
         )
         .child(copy_all)
 }

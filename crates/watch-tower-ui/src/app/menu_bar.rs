@@ -210,6 +210,7 @@ mod tests {
             other: cx.focus_handle(),
             abouts: Rc::default(),
         });
+        cx.simulate_accessibility_activation();
         let (log, other) = view.read_with(cx, |view, _| (view.log.clone(), view.other.clone()));
         let copy = gpui_kit::Action::name(&CopySelection);
 
@@ -285,6 +286,7 @@ mod tests {
             other: cx.focus_handle(),
             abouts: Rc::default(),
         });
+        cx.simulate_accessibility_activation();
         let log = view.read_with(cx, |view, _| view.log.clone());
         focus(&log, cx);
         let titles = cx.update(|window, cx| {

@@ -84,3 +84,41 @@ pub fn assert_controls_are_named(window: &mut Window, cx: &mut App) -> usize {
     );
     controls.len()
 }
+
+pub fn assert_names_are_unique(window: &mut Window, cx: &mut App) {
+    window.render_frame(cx);
+    let mut seen = std::collections::BTreeSet::new();
+    let repeated: Vec<_> = window
+        .elements()
+        .into_iter()
+        .filter(|element| element.role().is_some_and(|role| OPERABLE.contains(&role)))
+        .filter_map(|element| element.label().map(str::to_owned))
+        .filter(|label| !seen.insert(label.clone()))
+        .collect();
+    assert!(
+        repeated.is_empty(),
+        "names several controls share: {repeated:#?}"
+    );
+}
+
+pub fn list_sizes(window: &mut Window, cx: &mut App) -> Vec<(String, u64)> {
+    fn collect(node: &serde_json::Value, sizes: &mut Vec<(String, u64)>) {
+        if let (Some(label), Some(size)) = (node["label"].as_str(), node["size_of_set"].as_u64()) {
+            sizes.push((label.to_owned(), size));
+        }
+        match node {
+            serde_json::Value::Object(fields) => fields.values().for_each(|field| collect(field, sizes)),
+            serde_json::Value::Array(items) => items.iter().for_each(|item| collect(item, sizes)),
+            _ => {}
+        }
+    }
+
+    window.render_frame(cx);
+    let tree = window
+        .debug_a11y_tree_json()
+        .expect("accessibility is active");
+    let tree = serde_json::from_str(&tree).expect("the tree is JSON");
+    let mut sizes = Vec::new();
+    collect(&tree, &mut sizes);
+    sizes
+}

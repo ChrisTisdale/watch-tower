@@ -16,10 +16,10 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use super::widgets::{SettingDef, switch_row};
+use super::widgets::{SettingDef, TitledGroup, switch_row};
 use super::{SettingsView, page_header_style};
 use crate::state::{AppState, Changed};
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::setting::{SettingItem, SettingPage};
 use gpui_kit::{AnyElement, App};
 use tracing::debug;
 use watch_tower_localization::translate;
@@ -33,32 +33,32 @@ const ALL_FILES_DEFAULT: SettingDef = SettingDef::new(
 );
 
 impl SettingsView {
-    pub(super) fn tailing_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingPage {
+    pub(super) fn tailing_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, flat: bool) -> SettingPage {
         SettingPage::new(translate!("settings-tailing-search"))
             .header_style(&page_header_style())
             .group(
-                SettingGroup::new()
-                    .title(translate!("settings-defaults"))
-                    .item(
+                TitledGroup::new(translate!("settings-defaults"))
+                    .with_item(
                         SettingItem::render(|_opts, _window, cx| Self::render_follow_tail_item(cx)).keywords(keywords(
                             FOLLOW_TAIL.terms(&[translate!("settings-tailing-search")]),
                         )),
                     )
-                    .item(
+                    .with_item(
                         SettingItem::render(|_opts, _window, cx| Self::render_live_search_item(cx)).keywords(keywords(
                             LIVE_SEARCH.terms(&[translate!("settings-tailing-search")]),
                         )),
                     )
-                    .item(
+                    .with_item(
                         SettingItem::render(|_opts, _window, cx| Self::render_regex_search_item(cx)).keywords(
                             keywords(REGEX_DEFAULT.terms(&[translate!("settings-tailing-search")])),
                         ),
                     )
-                    .item(
+                    .with_item(
                         SettingItem::render(|_opts, _window, cx| Self::render_all_files_item(cx)).keywords(keywords(
                             ALL_FILES_DEFAULT.terms(&[translate!("settings-tailing-search")]),
                         )),
-                    ),
+                    )
+                    .build(flat),
             )
     }
 
@@ -150,6 +150,7 @@ mod tests {
             cx.set_global(crate::test_support::app_state(tmp.path()));
         });
         let (_, cx) = cx.add_window_view(|_, _| Rows);
+        cx.simulate_accessibility_activation();
         let mut expected = cx.update(|_, cx| AppState::search(cx).clone());
         for on in [true, false] {
             cx.update(|window, cx| window.click("switch-all-files-search", cx));

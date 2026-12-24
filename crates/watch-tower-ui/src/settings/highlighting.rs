@@ -18,9 +18,9 @@
 
 use super::menu_button::MenuButton;
 use super::number_stepper::NumberStepper;
-use super::widgets::{PREVIEW_SAMPLES, render_preview};
+use super::widgets::{PREVIEW_SAMPLES, TitledGroup, render_preview};
 use super::{SettingsView, page_header_style};
-use crate::controls::toggle_button;
+use crate::controls::{readable, toggle_button};
 use crate::highlight_engine::{CompiledHighlightRule, PatternError};
 use crate::notice::{Notice, NoticeTimeout};
 use crate::press_focus::focus_on_press;
@@ -29,16 +29,17 @@ use crate::state::{AppState, Changed};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::setting::{SettingItem, SettingPage};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, App, Div, Entity, Focusable as _, Hsla, SharedString, Window, div, px};
+use gpui_kit::{Anchor, AnyElement, App, Div, Entity, Focusable as _, Hsla, SharedString, Window, div, px, text};
 use std::sync::Arc;
 use tracing::debug;
 use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions, Toggle, next_highlight_rule_number};
-use watch_tower_localization::translate;
+use watch_tower_localization::{isolate, translate};
 
 const TINT_OPACITIES: [u8; 4] = [5, 10, 20, 30];
 const DEFAULT_TINT_OPACITY: u8 = 10;
@@ -192,6 +193,25 @@ struct RuleColorHolder {
     _subscriptions: Vec<gpui_kit::Subscription>,
 }
 
+fn rule_element(name: &str, rule: &HighlightRuleConfig) -> SharedString {
+    format!("{name}-{}", rule.id).into()
+}
+
+fn rule_label(control: &str, rule: &HighlightRuleConfig) -> String {
+    translate!("settings-rule-control-label", {
+        "control" => control,
+        "rule" => isolate(&rule.display_name()),
+    })
+}
+
+fn color_field(foreground: bool) -> String {
+    if foreground {
+        translate!("settings-rule-foreground")
+    } else {
+        translate!("settings-rule-background")
+    }
+}
+
 #[derive(Debug)]
 pub struct HighlightRulesEditor;
 
@@ -199,10 +219,11 @@ impl HighlightRulesEditor {
     pub fn render_rules_list(window: &mut Window, cx: &mut App) -> impl IntoElement {
         let all = rules(cx);
         let total = all.len();
+        let focus = window.use_keyed_state("highlight-rule-focus", cx, |_, _| None::<String>);
         let rows: Vec<AnyElement> = all
             .iter()
             .enumerate()
-            .map(|(ix, rule)| Self::render_rule(ix, rule, total, window, cx))
+            .map(|(ix, rule)| Self::render_rule(ix, rule, total, &focus, window, cx))
             .collect();
 
         v_flex()
@@ -221,17 +242,18 @@ impl HighlightRulesEditor {
                         .small()
                         .outline()
                         .label(translate!("settings-add-rule"))
-                        .on_click(|_, _, cx| Self::add_rule(cx)),
+                        .on_click(move |_, _, cx| Self::add_rule(&focus, cx)),
                 ),
             )
     }
 
-    fn add_rule(cx: &mut App) {
+    fn add_rule(focus: &Entity<Option<String>>, cx: &mut App) {
         let mut all = rules(cx);
         let number = next_highlight_rule_number(&all);
         let id = format!("rule-{number}");
         let name = translate!("settings-new-rule-name", { "number" => number });
         debug!(rule_id = %id, rule_name = %name, "Adding a highlight rule");
+        focus.write(cx, Some(id.clone()));
         all.push(HighlightRuleConfig {
             id,
             name,
@@ -252,13 +274,15 @@ impl HighlightRulesEditor {
         });
     }
 
-    fn delete_rule(rule_id: &str, window: &mut Window, cx: &mut App) {
+    fn delete_rule(rule_id: &str, focus: &Entity<Option<String>>, window: &mut Window, cx: &mut App) {
         let mut all = rules(cx);
         let Some(ix) = all.iter().position(|r| r.id == rule_id) else {
             return;
         };
         let removed = all.remove(ix);
         debug!(rule_id = %removed.id, "Deleting a highlight rule");
+        let neighbor = all.get(ix).or_else(|| all.last());
+        focus.write(cx, neighbor.map(|rule| rule.id.clone()));
         AppState::update(cx, Changed::HIGHLIGHT, |config| {
             config.highlight_rules = all;
         });
@@ -428,8 +452,8 @@ impl HighlightRulesEditor {
         holder
     }
 
-    fn render_disclosure(ix: usize, expanded: Entity<bool>, is_expanded: bool) -> Button {
-        Button::new(("rule-disclosure", ix))
+    fn render_disclosure(rule: &HighlightRuleConfig, expanded: Entity<bool>, is_expanded: bool) -> Button {
+        Button::new(rule_element("rule-disclosure", rule))
             .xsmall()
             .ghost()
             .icon(if is_expanded {
@@ -438,7 +462,7 @@ impl HighlightRulesEditor {
                 IconName::ChevronRight
             })
             .aria_expanded(is_expanded)
-            .accessibility_label(translate!("settings-rule-details"))
+            .accessibility_label(rule_label(&translate!("settings-rule-details"), rule))
             .tooltip(translate!("settings-rule-details"))
             .on_click(move |_, window, cx| {
                 expanded.update(cx, |open, cx| {
@@ -449,21 +473,21 @@ impl HighlightRulesEditor {
             })
     }
 
-    fn render_match_toggles(ix: usize, rule: &HighlightRuleConfig, mono: SharedString, cx: &App) -> Div {
+    fn render_match_toggles(rule: &HighlightRuleConfig, mono: SharedString, cx: &App) -> Div {
         let id = rule.id.clone();
         h_flex()
             .gap_2()
             .items_center()
             .child(
                 toggle_button(
-                    Button::new(("rule-regex", ix)),
+                    Button::new(rule_element("rule-regex", rule)),
                     rule.match_options.is_regex.is_on(),
                     cx,
                 )
                 .label(translate!("toggle-regex-label"))
                 .font_family(mono)
                 .text_size(px(12.0))
-                .accessibility_label(translate!("settings-toggle-regex"))
+                .accessibility_label(rule_label(&translate!("settings-toggle-regex"), rule))
                 .tooltip(translate!("settings-toggle-regex"))
                 .on_click({
                     let id = id.clone();
@@ -476,12 +500,12 @@ impl HighlightRulesEditor {
             )
             .child(
                 toggle_button(
-                    Button::new(("rule-case", ix)),
+                    Button::new(rule_element("rule-case", rule)),
                     rule.match_options.case_sensitive.is_on(),
                     cx,
                 )
                 .icon(IconName::CaseSensitive)
-                .accessibility_label(translate!("settings-toggle-case"))
+                .accessibility_label(rule_label(&translate!("settings-toggle-case"), rule))
                 .tooltip(translate!("settings-toggle-case"))
                 .on_click(move |_, _, cx| {
                     update_rule(&id, cx, |rule| {
@@ -491,19 +515,26 @@ impl HighlightRulesEditor {
             )
     }
 
-    fn render_rule_menu(ix: usize, id: String, total: usize) -> impl IntoElement {
+    fn render_rule_menu(
+        ix: usize,
+        rule: &HighlightRuleConfig,
+        total: usize,
+        focus: Entity<Option<String>>,
+    ) -> impl IntoElement {
+        let id = rule.id.clone();
         MenuButton::new(
-            Button::new(("rule-menu", ix))
+            Button::new(rule_element("rule-menu", rule))
                 .xsmall()
                 .ghost()
                 .icon(IconName::Ellipsis)
-                .accessibility_label(translate!("settings-rule-more"))
+                .accessibility_label(rule_label(&translate!("settings-rule-more"), rule))
                 .tooltip(translate!("settings-rule-more")),
             Anchor::TopLeft,
             move |menu, _, _| {
                 let up_id = id.clone();
                 let down_id = id.clone();
                 let delete_id = id.clone();
+                let focus = focus.clone();
                 menu.item(
                     PopupMenuItem::new(translate!("settings-move-up"))
                         .disabled(ix == 0)
@@ -518,16 +549,28 @@ impl HighlightRulesEditor {
                 .item(
                     PopupMenuItem::new(translate!("delete"))
                         .danger()
-                        .on_click(move |_, window, cx| Self::delete_rule(&delete_id, window, cx)),
+                        .on_click(move |_, window, cx| Self::delete_rule(&delete_id, &focus, window, cx)),
                 )
             },
         )
+    }
+
+    fn render_enabled(rule: &HighlightRuleConfig) -> Switch {
+        let id = rule.id.clone();
+        Switch::new(rule_element("rule-enabled", rule))
+            .checked(rule.enabled)
+            .accessibility_label(rule.display_name())
+            .on_click(move |checked, _, cx| {
+                let checked = *checked;
+                update_rule(&id, cx, |rule| rule.enabled = checked);
+            })
     }
 
     fn render_rule(
         ix: usize,
         rule: &HighlightRuleConfig,
         total: usize,
+        focus: &Entity<Option<String>>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -555,6 +598,14 @@ impl HighlightRulesEditor {
             window,
             cx,
         );
+        let name_input = name.read(cx).input.clone();
+        if focus.read(cx).as_ref() == Some(&rule.id) {
+            focus.write(cx, None);
+            let input = name_input.clone();
+            window.defer(cx, move |window, cx| {
+                input.update(cx, |input, cx| input.focus(window, cx));
+            });
+        }
         let RulePreview {
             line: preview,
             rules: preview_rules,
@@ -564,44 +615,34 @@ impl HighlightRulesEditor {
         let mono = theme.mono_font_family.clone();
         let border = theme.border;
         let danger = theme.danger;
-        let id = rule.id.clone();
 
         let header = h_flex()
             .w_full()
             .gap_2()
             .items_center()
-            .child(Self::render_disclosure(ix, expanded, is_expanded))
+            .child(Self::render_disclosure(rule, expanded, is_expanded))
+            .child(Self::render_enabled(rule))
             .child(
-                Switch::new(("rule-enabled", ix))
-                    .checked(rule.enabled)
-                    .accessibility_label(rule.display_name())
-                    .on_click({
-                        let id = id.clone();
-                        move |checked, _, cx| {
-                            let checked = *checked;
-                            update_rule(&id, cx, |rule| rule.enabled = checked);
-                        }
-                    }),
-            )
-            .child(
-                div()
-                    .w(NAME_WIDTH)
-                    .flex_shrink_0()
-                    .child(Input::new(&name.read(cx).input).small()),
+                div().w(NAME_WIDTH).flex_shrink_0().child(
+                    Input::new(&name_input)
+                        .small()
+                        .aria_label(rule_label(&translate!("settings-rule-name"), rule)),
+                ),
             )
             .child(
                 div().flex_1().min_w(px(120.0)).child(
                     Input::new(&pattern.read(cx).input)
                         .small()
+                        .aria_label(rule_label(&translate!("settings-rule-pattern"), rule))
                         .font_family(mono.clone())
                         .when(error.is_some(), |input| input.border_color(danger)),
                 ),
             )
-            .child(Self::render_match_toggles(ix, rule, mono, cx))
-            .child(Self::render_rule_menu(ix, id, total));
+            .child(Self::render_match_toggles(rule, mono, cx))
+            .child(Self::render_rule_menu(ix, rule, total, focus.clone()));
 
         v_flex()
-            .id(("rule-row", ix))
+            .id(rule_element("rule-row", rule))
             .w_full()
             .py_2()
             .gap_1()
@@ -613,54 +654,67 @@ impl HighlightRulesEditor {
                     div()
                         .pl(DETAIL_INDENT)
                         .text_xs()
-                        .text_color(danger)
-                        .child(translate!("settings-rule-pattern-invalid", { "message" => error })),
+                        .text_color(readable(danger, cx))
+                        .child(LiveRegion::new(
+                            "rule-pattern-error",
+                            translate!("settings-rule-pattern-invalid", { "message" => error }),
+                        )),
                 )
             })
             .child(
                 div()
-                    .id(("rule-preview", ix))
+                    .id(rule_element("rule-preview", rule))
                     .pl(DETAIL_INDENT)
                     .when(!rule.enabled, |preview| preview.opacity(0.5))
                     .child(render_preview(&[&preview], preview_rules, window, cx)),
             )
             .when(is_expanded, |row| {
-                row.child(Self::render_details(ix, rule, window, cx))
+                row.child(Self::render_details(rule, window, cx))
             })
             .into_any_element()
     }
 
-    fn render_details(ix: usize, rule: &HighlightRuleConfig, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render_details(rule: &HighlightRuleConfig, window: &mut Window, cx: &mut App) -> AnyElement {
         let id = rule.id.clone();
         let matched_only = rule.scope == HighlightScope::Match;
-        let text = Self::render_color_choices(ix, rule, true, window, cx);
-        let background = Self::render_color_choices(ix, rule, false, window, cx);
+        let text = Self::render_color_choices(rule, true, window, cx);
+        let background = Self::render_color_choices(rule, false, window, cx);
         let style = h_flex()
             .gap_1()
             .flex_wrap()
             .items_center()
             .child(
-                toggle_button(Button::new(("rule-scope-row", ix)), !matched_only, cx)
-                    .label(translate!("settings-rule-style-row"))
-                    .on_click({
-                        let id = id.clone();
-                        move |_, _, cx| update_rule(&id, cx, |rule| rule.scope = HighlightScope::Row)
-                    }),
+                toggle_button(
+                    Button::new(rule_element("rule-scope-row", rule)),
+                    !matched_only,
+                    cx,
+                )
+                .label(translate!("settings-rule-style-row"))
+                .accessibility_label(rule_label(&translate!("settings-rule-style-row"), rule))
+                .on_click({
+                    let id = id.clone();
+                    move |_, _, cx| update_rule(&id, cx, |rule| rule.scope = HighlightScope::Row)
+                }),
             )
             .child(
-                toggle_button(Button::new(("rule-scope-match", ix)), matched_only, cx)
-                    .label(translate!("settings-rule-style-match"))
-                    .on_click({
-                        let id = id.clone();
-                        move |_, _, cx| update_rule(&id, cx, |rule| rule.scope = HighlightScope::Match)
-                    }),
+                toggle_button(
+                    Button::new(rule_element("rule-scope-match", rule)),
+                    matched_only,
+                    cx,
+                )
+                .label(translate!("settings-rule-style-match"))
+                .accessibility_label(rule_label(&translate!("settings-rule-style-match"), rule))
+                .on_click({
+                    let id = id.clone();
+                    move |_, _, cx| update_rule(&id, cx, |rule| rule.scope = HighlightScope::Match)
+                }),
             )
             .child(div().w(px(8.0)))
             .child(
-                toggle_button(Button::new(("rule-bold", ix)), rule.bold, cx)
+                toggle_button(Button::new(rule_element("rule-bold", rule)), rule.bold, cx)
                     .label(translate!("toggle-bold-label"))
                     .font_weight(gpui_kit::FontWeight::BOLD)
-                    .accessibility_label(translate!("settings-toggle-bold"))
+                    .accessibility_label(rule_label(&translate!("settings-toggle-bold"), rule))
                     .tooltip(translate!("settings-toggle-bold"))
                     .on_click(move |_, _, cx| update_rule(&id, cx, |rule| rule.bold = !rule.bold)),
             )
@@ -698,15 +752,14 @@ impl HighlightRulesEditor {
                     .flex_shrink_0()
                     .pt_1()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label),
+                    .text_color(readable(cx.theme().muted_foreground, cx))
+                    .child(text!(id = SharedString::from(label.clone()), label)),
             )
             .child(div().flex_1().min_w_0().child(control))
             .into_any_element()
     }
 
     fn render_color_choices(
-        ix: usize,
         rule: &HighlightRuleConfig,
         foreground: bool,
         window: &mut Window,
@@ -726,7 +779,14 @@ impl HighlightRulesEditor {
             _ if foreground => 100,
             _ => DEFAULT_TINT_OPACITY,
         };
-        let chip_id = |name: &str| SharedString::from(format!("rule-{field}-{name}-{ix}"));
+        let chip_label = |color: &str| {
+            translate!("settings-rule-color-label", {
+                "field" => color_field(foreground),
+                "color" => color,
+                "rule" => isolate(&rule.display_name()),
+            })
+        };
+        let chip_id = |name: &str| SharedString::from(format!("rule-{field}-{name}-{}", rule.id));
 
         let mut chips = h_flex().gap_1().flex_wrap().items_center().child(
             toggle_button(
@@ -735,6 +795,7 @@ impl HighlightRulesEditor {
                 cx,
             )
             .label(translate!("settings-rule-color-none"))
+            .accessibility_label(chip_label(&translate!("settings-rule-color-none")))
             .on_click({
                 let id = id.clone();
                 move |_, _, cx| set_color(&id, foreground, None, cx)
@@ -751,7 +812,7 @@ impl HighlightRulesEditor {
             chips = chips.child(
                 toggle_button(Button::new(chip_id(token.name())), selected, cx)
                     .child(div().size(px(12.0)).rounded_sm().bg(swatch))
-                    .accessibility_label(label.clone())
+                    .accessibility_label(chip_label(&label))
                     .tooltip(label)
                     .on_click(move |_, _, cx| {
                         let percent = if foreground { 100 } else { current_opacity };
@@ -770,13 +831,11 @@ impl HighlightRulesEditor {
                 cx,
             )
             .label(translate!("settings-rule-color-custom"))
-            .on_click({
-                let id = id.clone();
-                move |_, _, cx| {
-                    if ColorChoice::of(value_of(&id, foreground, cx).as_deref()) != ColorChoice::Custom {
-                        let color = resolved.unwrap_or(palette.primary);
-                        set_color(&id, foreground, Some(color.to_hex()), cx);
-                    }
+            .accessibility_label(chip_label(&translate!("settings-rule-color-custom")))
+            .on_click(move |_, _, cx| {
+                if ColorChoice::of(value_of(&id, foreground, cx).as_deref()) != ColorChoice::Custom {
+                    let color = resolved.unwrap_or(palette.primary);
+                    set_color(&id, foreground, Some(color.to_hex()), cx);
                 }
             }),
         );
@@ -789,7 +848,7 @@ impl HighlightRulesEditor {
                     ColorChoice::Theme(token, percent) if !foreground => Some((token, percent)),
                     _ => None,
                 },
-                |column, (token, percent)| column.child(Self::render_opacity_choices(ix, &id, token, percent, cx)),
+                |column, (token, percent)| column.child(Self::render_opacity_choices(rule, token, percent, cx)),
             )
             .when(choice == ColorChoice::Custom, |column| {
                 let invalid = value
@@ -802,35 +861,38 @@ impl HighlightRulesEditor {
             .into_any_element()
     }
 
-    fn render_opacity_choices(ix: usize, id: &str, token: ThemeColorToken, percent: u8, cx: &App) -> Div {
+    fn render_opacity_choices(rule: &HighlightRuleConfig, token: ThemeColorToken, percent: u8, cx: &App) -> Div {
         let mut opacities = h_flex().gap_1().flex_wrap().items_center().child(
             div()
                 .text_xs()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(readable(cx.theme().muted_foreground, cx))
                 .mr_1()
-                .child(translate!("settings-rule-opacity")),
+                .child(text!(translate!("settings-rule-opacity"))),
         );
         for option in TINT_OPACITIES {
-            let id = id.to_string();
+            let id = rule.id.clone();
             opacities = opacities.child(
                 toggle_button(
-                    Button::new(SharedString::from(format!("rule-bg-opacity-{option}-{ix}"))),
+                    Button::new(rule_element(&format!("rule-bg-opacity-{option}"), rule)),
                     option == percent,
                     cx,
                 )
                 .label(format!("{option}%"))
+                .accessibility_label(translate!("settings-rule-opacity-label", {
+                    "percent" => u32::from(option),
+                    "rule" => isolate(&rule.display_name()),
+                }))
                 .on_click(move |_, _, cx| {
                     set_color(&id, false, Some(theme_color_value(token, option)), cx);
                 }),
             );
         }
-        let title = translate!("settings-rule-opacity");
-        let rule_id = id.to_string();
+        let rule_id = rule.id.clone();
         opacities
             .child(
                 NumberStepper::new(
-                    format!("rule-bg-opacity-{id}"),
-                    title,
+                    format!("rule-bg-opacity-{}", rule.id),
+                    rule_label(&translate!("settings-rule-opacity"), rule),
                     percent,
                     0..=100,
                     move |percent, _, cx| {
@@ -841,15 +903,15 @@ impl HighlightRulesEditor {
                     },
                 )
                 .with_button_names(
-                    translate!("settings-rule-opacity-increase"),
-                    translate!("settings-rule-opacity-decrease"),
+                    rule_label(&translate!("settings-rule-opacity-increase"), rule),
+                    rule_label(&translate!("settings-rule-opacity-decrease"), rule),
                 )
                 .compact(),
             )
             .child(
                 div()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(readable(cx.theme().muted_foreground, cx))
                     .child("%"),
             )
     }
@@ -873,36 +935,53 @@ impl HighlightRulesEditor {
                     .child(
                         focus_on_press(picker.focus_handle(cx)).child(
                             ColorPicker::new(&picker)
-                                .accessibility_label(if foreground {
-                                    translate!("settings-rule-foreground")
-                                } else {
-                                    translate!("settings-rule-background")
-                                })
+                                .accessibility_label(rule_label(&color_field(foreground), rule))
                                 .small(),
                         ),
                     )
-                    .child(div().w(px(140.0)).child(Input::new(&input).small())),
+                    .child(
+                        div()
+                            .w(px(140.0))
+                            .child(
+                                Input::new(&input)
+                                    .small()
+                                    .aria_label(translate!("settings-rule-color-label", {
+                                        "field" => color_field(foreground),
+                                        "color" => "#RRGGBB",
+                                        "rule" => isolate(&rule.display_name()),
+                                    })),
+                            ),
+                    ),
             )
             .when(invalid, |column| {
                 column.child(
                     div()
                         .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(translate!("settings-rule-color-invalid")),
+                        .text_color(readable(cx.theme().danger, cx))
+                        .child(LiveRegion::new(
+                            rule_element(
+                                if foreground {
+                                    "fg-invalid"
+                                } else {
+                                    "bg-invalid"
+                                },
+                                rule,
+                            ),
+                            translate!("settings-rule-color-invalid"),
+                        )),
                 )
             })
     }
 }
 
 impl SettingsView {
-    pub(super) fn highlighting_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingPage {
+    pub(super) fn highlighting_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, flat: bool) -> SettingPage {
         SettingPage::new(translate!("settings-highlighting"))
             .header_style(&page_header_style())
             .group(
-                SettingGroup::new()
-                    .title(translate!("settings-highlight-rules"))
-                    .description(translate!("settings-highlight-description"))
-                    .item(
+                TitledGroup::new(translate!("settings-highlight-rules"))
+                    .with_description(translate!("settings-highlight-description"))
+                    .with_item(
                         SettingItem::render(|_opts, window, cx| {
                             HighlightRulesEditor::render_rules_list(window, cx).into_any_element()
                         })
@@ -914,7 +993,8 @@ impl SettingsView {
                             translate!("settings-rule-foreground"),
                             translate!("settings-rule-background"),
                         ])),
-                    ),
+                    )
+                    .build(flat),
             )
     }
 }
