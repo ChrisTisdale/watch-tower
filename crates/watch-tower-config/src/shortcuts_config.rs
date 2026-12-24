@@ -102,7 +102,7 @@ impl ShortcutsConfig {
 
     /// Whether no shortcut is changed.
     #[must_use]
-    pub fn has_no_overrides(&self) -> bool {
+    pub const fn has_no_overrides(&self) -> bool {
         self.keys.is_empty()
     }
 
