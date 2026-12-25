@@ -53,16 +53,38 @@ jobs:
       - run: rustup component add llvm-tools-preview
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov,cargo-nextest
       - name: Build
         run: |
           eval "$(cargo llvm-cov show-env --sh)"
           cargo llvm-cov clean --workspace
           cargo build --locked --all-targets
       - name: Test
+        id: test
         run: |
           eval "$(cargo llvm-cov show-env --sh)"
-          cargo test --locked
+          cargo nextest run --locked --profile ci
+      # Codecov takes tests with the same name for reruns of one test, so a pass
+      # on one system would hide a failure on the other.
+      - name: Label test results with the system
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
+        run: |
+          report=target/nextest/ci/junit.xml
+          if [ -f "$report" ]; then
+            sed "s/\(<testcase name=\"[^\"]*\" classname=\"\)/\1$RUNNER_OS::/" "$report" > junit.xml
+          fi
+      - name: Upload test results
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: junit.xml
+          disable_search: true
+      - name: Documentation tests
+        run: |
+          eval "$(cargo llvm-cov show-env --sh)"
+          cargo test --doc --locked
       - name: Export line coverage with relative paths
         run: |
           eval "$(cargo llvm-cov show-env --sh)"
