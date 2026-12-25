@@ -157,7 +157,8 @@ impl QueryField<'_> {
         };
 
         // The spinner, count and clear button have fixed widths and the
-        // spinner keeps its slot when idle, so nothing moves while typing.
+        // spinner keeps its slot when idle, so nothing moves while typing. A
+        // hidden spinner would still redraw the window on every frame.
         Input::new(self.input)
             .small()
             .prefix(Icon::new(IconName::Search).xsmall().text_color(muted))
@@ -166,16 +167,10 @@ impl QueryField<'_> {
                     .flex_shrink_0()
                     .gap_1()
                     .items_center()
-                    .child(
-                        div()
-                            .size(px(12.0))
-                            .flex_shrink_0()
-                            .when(
-                                self.count != CountLabel::Searching && !self.searching,
-                                Styled::invisible,
-                            )
-                            .child(Spinner::new().xsmall().color(muted)),
-                    )
+                    .child(div().size(px(12.0)).flex_shrink_0().when(
+                        self.count == CountLabel::Searching || self.searching,
+                        |slot| slot.child(Spinner::new().xsmall().color(muted)),
+                    ))
                     .children(self.new_matches.render(cx))
                     .child(
                         LiveRegion::new(self.scope.id("search-match-count"), count_text)

@@ -1229,6 +1229,29 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn only_a_running_search_keeps_the_window_redrawing(cx: &mut TestAppContext) {
+        fn frames_requested(cx: &mut VisualTestContext) -> usize {
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+                window.simulate_next_frame(cx)
+            })
+        }
+
+        let (_tmp, pane, cx) = open_pane(cx, "match\nother\n");
+        assert_eq!(frames_requested(cx), 0, "before a search");
+
+        cx.update(|window, cx| window.input("mat", cx));
+        assert!(pane.read_with(cx, |pane, _| pane.running.is_some()));
+        assert!(frames_requested(cx) > 0, "the spinner turns");
+
+        cx.executor().advance_clock(SEARCH_DEBOUNCE * 2);
+        cx.run_until_parked();
+        assert_eq!(result_count(&pane, cx), 1);
+        assert_eq!(frames_requested(cx), 0, "after the search");
+    }
+
+    #[gpui_kit::test]
     fn every_search_control_has_an_accessible_name(cx: &mut TestAppContext) {
         let (_tmp, _pane, cx) = open_pane(cx, "match\nmatch\n");
         type_and_search(cx, "match");
