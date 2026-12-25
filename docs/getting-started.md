@@ -61,6 +61,10 @@ For an optimized build, which ends up in `target/release/`:
 cargo build --release
 ```
 
+### Reproducible builds
+
+Release builds are meant to be reproducible: the same commit gives the same executable, whichever folder you build it in. To compare yours with another build, use `cargo build --locked --release`, leave `RUSTFLAGS` unset, and build on the same system and architecture with the same linker, SDK and system libraries. Signing an executable changes it, so compare unsigned ones.
+
 ## Before you open a pull request
 
 CI runs these too, so it's quicker to catch problems locally:
