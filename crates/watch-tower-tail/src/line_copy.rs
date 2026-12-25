@@ -23,9 +23,9 @@
 //! how much text it may return.
 
 use crate::file_index::read_line_capped;
+use crate::source::LogSource;
 use snafu::{ResultExt as _, Snafu};
 use std::io::{self, BufReader, Seek, SeekFrom};
-use std::path::PathBuf;
 use tracing::trace;
 
 /// The most text one copy puts on the clipboard.
@@ -41,7 +41,7 @@ pub(super) struct LineSpan {
 /// Lines to read for a copy, made by [`crate::PagedFileIndex::line_copy`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineCopy {
-    pub(super) path: PathBuf,
+    pub(super) source: LogSource,
     pub(super) spans: Vec<LineSpan>,
 }
 
@@ -67,7 +67,7 @@ impl LineCopy {
     /// The file the lines are read from.
     #[must_use]
     pub fn path(&self) -> &std::path::Path {
-        &self.path
+        self.source.path()
     }
 
     /// How many lines the copy reads.
@@ -83,8 +83,8 @@ impl LineCopy {
     /// [`LineCopyError::TooLarge`] once the text would pass `limit` bytes, or
     /// [`LineCopyError::Io`] if the file can't be read.
     pub fn read(&self, limit: usize) -> Result<Vec<String>, LineCopyError> {
-        trace!(path = %self.path.display(), spans = self.spans.len(), "Reading lines for copy");
-        let mut file = super::open_regular_file(&self.path).context(IoSnafu)?;
+        trace!(path = %self.source.path().display(), spans = self.spans.len(), "Reading lines for copy");
+        let mut file = self.source.open().context(IoSnafu)?;
         let mut used = 0usize;
         let mut raw = Vec::new();
         let mut out = Vec::with_capacity(self.spans.len());

@@ -34,7 +34,6 @@ use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, EventEmitter, Focusable as _, SharedString, WeakEntity, Window, div};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -42,6 +41,7 @@ use tracing::{debug, trace, warn};
 use watch_tower_config::{MatchOptions, Toggle, error_field};
 use watch_tower_localization::{isolate, translate};
 use watch_tower_search::{MAX_SEARCH_RESULTS, SearchError, SearchProgress, SearchStart, search_file_from};
+use watch_tower_tail::LogSource;
 
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
@@ -247,7 +247,7 @@ pub struct AllFilesToggled;
 
 #[derive(Debug)]
 pub struct SearchPane {
-    file_path: PathBuf,
+    source: LogSource,
     file_name: SharedString,
     buffer: WeakEntity<FileBufferModel>,
     log_view: WeakEntity<LogOutputView>,
@@ -274,20 +274,20 @@ impl SearchPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let file_path = buffer.read(cx).path().to_path_buf();
-        let file_name: SharedString = display_file_name(&file_path).into();
+        let source = buffer.read(cx).source().clone();
+        let file_name: SharedString = display_file_name(source.path()).into();
         let defaults = AppState::search(cx).clone();
 
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for(defaults.regex)));
         let file = ResultFile {
             id: buffer.entity_id(),
-            path: file_path.clone(),
+            source: source.clone(),
             label: file_name.clone(),
             buffer: buffer.downgrade(),
         };
         let results_view = cx.new(|cx| SearchResultsView::new(file, cx));
 
-        debug!(path = %file_path.display(), %defaults, "Creating the search pane");
+        debug!(path = %source.path().display(), %defaults, "Creating the search pane");
 
         cx.subscribe(
             &query_input,
@@ -325,7 +325,7 @@ impl SearchPane {
         .detach();
 
         Self {
-            file_path,
+            source,
             file_name,
             buffer: buffer.downgrade(),
             log_view,
@@ -373,7 +373,7 @@ impl SearchPane {
     pub fn restore(&mut self, saved: SavedSearch, window: &mut Window, cx: &mut Context<Self>) {
         // Never log the query: it can hold secrets such as tokens.
         debug!(
-            path = %self.file_path.display(),
+            path = %self.source.path().display(),
             query_len = saved.query.len(),
             options = %saved.options,
             "Restoring the tab's search"
@@ -430,7 +430,7 @@ impl SearchPane {
         if self.is_live() == live.is_on() {
             return;
         }
-        debug!(path = %self.file_path.display(), %live, "Toggled live search");
+        debug!(path = %self.source.path().display(), %live, "Toggled live search");
         if live.is_on() {
             self.freshness = Freshness::Live;
             self.on_file_changed(cx);
@@ -517,7 +517,7 @@ impl SearchPane {
     /// Tailing turns live search on; stopping leaves it on.
     pub fn toggle_tail_results(&mut self, cx: &mut Context<Self>) {
         let tail = Toggle::from(!self.is_tailing_results(cx));
-        debug!(path = %self.file_path.display(), %tail, "Toggled tailing search results");
+        debug!(path = %self.source.path().display(), %tail, "Toggled tailing search results");
         self.results_view
             .update(cx, |view, cx| view.set_following(tail, cx));
         if tail.is_on() {
@@ -650,7 +650,7 @@ impl SearchPane {
             return;
         }
 
-        let path = self.file_path.clone();
+        let source = self.source.clone();
         let options = self.options.clone();
         let content_generation = self.content_generation(cx);
         let file_len = self.file_len(cx);
@@ -664,9 +664,9 @@ impl SearchPane {
         let task_cancel = Arc::clone(&cancel);
 
         if appending {
-            trace!(path = %path.display(), generation, start.byte, "Searching the new lines");
+            trace!(path = %source.path().display(), generation, start.byte, "Searching the new lines");
         } else {
-            debug!(path = %path.display(), %options, generation, "Starting a search");
+            debug!(path = %source.path().display(), %options, generation, "Starting a search");
         }
 
         let task = cx.spawn(async move |this, cx| {
@@ -676,7 +676,16 @@ impl SearchPane {
             let search_query = query.clone();
             let outcome = cx
                 .background_executor()
-                .spawn(async move { search_file_from(&path, &search_query, &options, &start, limit, &task_cancel) })
+                .spawn(async move {
+                    search_file_from(
+                        &source,
+                        &search_query,
+                        &options,
+                        &start,
+                        limit,
+                        &task_cancel,
+                    )
+                })
                 .await;
 
             let updated = this.update(cx, |pane, cx| {
@@ -728,10 +737,10 @@ impl SearchPane {
         match outcome {
             Ok(progress) => {
                 if appending {
-                    trace!(path = %self.file_path.display(), matches = progress.matches.len(), "Search found new matches");
+                    trace!(path = %self.source.path().display(), matches = progress.matches.len(), "Search found new matches");
                 } else {
                     debug!(
-                        path = %self.file_path.display(),
+                        path = %self.source.path().display(),
                         matches = progress.matches.len(),
                         limit_reached = progress.limit_reached,
                         "Search finished"
@@ -773,14 +782,14 @@ impl SearchPane {
             }
             Err(SearchError::Cancelled) => {}
             Err(SearchError::InvalidPattern { message, column }) => {
-                debug!(path = %self.file_path.display(), column, error = %message, "Search pattern isn't a valid regex");
+                debug!(path = %self.source.path().display(), column, error = %message, "Search pattern isn't a valid regex");
                 self.set_error(QueryError::Pattern { message, column }, cx);
             }
             Err(SearchError::Failed { message, kind }) => {
                 if kind == Some(std::io::ErrorKind::NotFound) {
-                    debug!(path = %self.file_path.display(), error = %message, "Can't search: the file is gone");
+                    debug!(path = %self.source.path().display(), error = %message, "Can't search: the file is gone");
                 } else {
-                    warn!(path = %self.file_path.display(), ?kind, error = %message, "Search failed");
+                    warn!(path = %self.source.path().display(), ?kind, error = %message, "Search failed");
                 }
                 self.set_error(QueryError::Failed, cx);
             }

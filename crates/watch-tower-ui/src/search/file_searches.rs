@@ -593,18 +593,18 @@ fn start_search(
     cx: &Context<FileSearches>,
 ) -> RunningSearch {
     let id = file.id;
-    let path = file.path.clone();
+    let source = file.source.clone();
     let searched = contents(file, cx);
     let previous_count = resume.as_ref().map(|resume| resume.match_count);
     let start = resume.map_or(SearchStart::BEGINNING, |resume| resume.start);
     let limit = MAX_SEARCH_RESULTS.saturating_sub(previous_count.unwrap_or(0));
     let cancel = Arc::new(AtomicBool::new(false));
     let task_cancel = Arc::clone(&cancel);
-    trace!(path = %path.display(), start.byte, "Searching a file");
+    trace!(path = %source.path().display(), start.byte, "Searching a file");
     let task = cx.spawn(async move |this, cx| {
         let outcome = cx
             .background_executor()
-            .spawn(async move { search_file_from(&path, &query, &options, &start, limit, &task_cancel) })
+            .spawn(async move { search_file_from(&source, &query, &options, &start, limit, &task_cancel) })
             .await;
         let updated = this.update(cx, |this, cx| {
             this.finished(id, outcome, searched, previous_count, cx);
