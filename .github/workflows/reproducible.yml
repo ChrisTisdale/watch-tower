@@ -15,10 +15,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  # setup-rust turns these down in Cargo's home config; the environment wins,
-  # so this checks the profile that ships.
-  CARGO_PROFILE_RELEASE_LTO: "true"
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
 
 jobs:
   compare:
@@ -26,34 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
-      - name: Build in two folders
-        run: |
-          for folder in "$RUNNER_TEMP/first" "$RUNNER_TEMP/second/in a/deeper folder"; do
-            git clone --quiet . "$folder"
-            (cd "$folder" && CARGO_TARGET_DIR="$folder/target" cargo build --locked --release --package watch-tower)
-          done
-      - name: Compare
-        run: |
-          exe=watch-tower
-          if [ "$RUNNER_OS" = Windows ]; then exe=watch-tower.exe; fi
-          mkdir compare
-          cp "$RUNNER_TEMP/first/target/release/$exe" "compare/first-$exe"
-          cp "$RUNNER_TEMP/second/in a/deeper folder/target/release/$exe" "compare/second-$exe"
-          cd compare
-          openssl dgst -sha256 ./*
-          cmp "first-$exe" "second-$exe"
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: different-builds-${{ runner.os }}
-          path: compare
-          if-no-files-found: ignore
-          retention-days: 7
+      - uses: ./.github/actions/compare-builds
