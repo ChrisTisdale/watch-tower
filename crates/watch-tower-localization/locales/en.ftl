@@ -412,6 +412,7 @@ shortcut-rows-extend-page-up = Extend Selection a Page Up
 shortcut-rows-extend-page-down = Extend Selection a Page Down
 shortcut-rows-scroll-left = Scroll Left
 shortcut-rows-scroll-right = Scroll Right
+shortcut-rows-show-menu = Show Right-Click Menu
 shortcut-tabs-move-to-new-window = Move Tab to New Window
 shortcut-tabs-next = Next Tab
 shortcut-tabs-previous = Previous Tab

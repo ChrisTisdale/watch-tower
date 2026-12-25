@@ -24,7 +24,7 @@ use crate::commands::actions::{
     ExtendSelectionUp, FocusSearch, JumpToBottom, JumpToTop, MinimizeWindow, MoveTabLeft, MoveTabRight,
     MoveTabToNewWindow, NewWindow, NextMatch, NextTab, OpenFile, OpenInTextEditor, OpenSelectedResult, OpenSettings,
     PreviousMatch, PreviousTab, Quit, ResetZoom, ScrollLeft, ScrollRight, SearchAllFiles, SelectAllRows,
-    SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow,
+    SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow, ShowRowMenu,
     ToggleCaseSensitive, ToggleFullScreen, ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow, ZoomIn,
     ZoomOut, ZoomWindow,
 };
@@ -606,6 +606,13 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
         Lists,
         Rows,
         All(&["Right"])
+    ),
+    shortcut!(
+        "rows.show_menu",
+        ShowRowMenu,
+        Lists,
+        Rows,
+        All(&["Shift+F10"])
     ),
     shortcut!(
         "tabs.next",

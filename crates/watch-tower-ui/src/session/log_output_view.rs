@@ -19,7 +19,7 @@
 use crate::commands::actions::{
     CopySelection, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp,
     JumpToBottom, JumpToTop, OpenInTextEditor, ScrollLeft, ScrollRight, SelectAllRows, SelectFirstRow, SelectLastRow,
-    SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow, ToggleTailFollow,
+    SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow, ShowRowMenu, ToggleTailFollow,
 };
 use crate::commands::registry::LOG_VIEW_CONTEXT;
 use crate::controls::{announcement, display_file_name, focus_outline};
@@ -822,9 +822,11 @@ impl LogOutputView {
             .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
                 this.copy_selection(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+            .on_action(cx.listener(|this, _: &ShowRowMenu, window, cx| {
                 this.show_menu_from_keyboard(window, cx);
             }))
+            // Its fixed key would open the menu even after the shortcut was changed.
+            .on_action(|_: &ShowContextMenu, _, _| {})
             .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
                 this.select_all(cx);
             }))

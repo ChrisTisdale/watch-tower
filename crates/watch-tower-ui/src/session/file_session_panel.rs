@@ -640,6 +640,7 @@ impl Render for FileSessionPanel {
 mod tests {
     use super::{FileSessionPanel, SearchPaneResized, has_unseen_lines, search_pane_height};
     use crate::session::text_editor::stand_in;
+    use crate::state::{AppState, Changed};
     use crate::style::{SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT};
     use crate::test_support::{choose_item, menu_items, right_click};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
@@ -1091,6 +1092,29 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_key_for_the_menu_can_be_changed(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        search_for(&panel, cx, "o");
+        cx.update(|_, cx| {
+            AppState::update(cx, Changed::empty(), |config| {
+                config
+                    .shortcuts
+                    .set("rows.show_menu", vec!["Mod+K".to_owned()], false);
+            });
+            crate::commands::shortcuts::apply(cx);
+        });
+        for list in ["log-row", "search-row"] {
+            click_row(cx, list, 1, Modifiers::none());
+            press(cx, "shift-f10");
+            assert_eq!(menu_items(cx).len(), 0, "{list}: the default key");
+            press(cx, "secondary-k");
+            assert_ne!(menu_items(cx).len(), 0, "{list}: the chosen key");
+            press(cx, "escape");
+        }
+    }
+
+    #[gpui_kit::test]
     fn the_keyboard_menu_keeps_a_selection_out_of_view(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let (_panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
@@ -1470,10 +1494,7 @@ mod tests {
             cx.update(|window, cx| {
                 window.render_frame(cx);
                 let row = window.find(("log-row", 0_usize)).bounds().size.height;
-                (
-                    crate::state::AppState::log_view(cx).clamped_font_size(),
-                    row,
-                )
+                (AppState::log_view(cx).clamped_font_size(), row)
             })
         };
         let (start, start_row) = state(cx);

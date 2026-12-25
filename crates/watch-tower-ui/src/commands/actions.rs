@@ -88,6 +88,7 @@ unit_actions![
     ExtendSelectionPageDown,
     ScrollLeft,
     ScrollRight,
+    ShowRowMenu,
     ZoomIn,
     ZoomOut,
     ResetZoom,

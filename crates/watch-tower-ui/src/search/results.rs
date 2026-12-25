@@ -19,7 +19,7 @@
 use crate::commands::actions::{
     CopyAllResults, CopySelection, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
     ExtendSelectionUp, OpenInTextEditor, OpenSelectedResult, ScrollLeft, ScrollRight, SelectAllRows, SelectFirstRow,
-    SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow,
+    SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow, ShowRowMenu,
 };
 use crate::commands::registry::SEARCH_RESULTS_CONTEXT;
 use crate::controls::{display_path, focus_outline, middle_ellipsis};
@@ -1076,9 +1076,11 @@ impl Render for SearchResultsView {
             .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
                 this.copy_selection(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+            .on_action(cx.listener(|this, _: &ShowRowMenu, window, cx| {
                 this.show_menu_from_keyboard(window, cx);
             }))
+            // Its fixed key would open the menu even after the shortcut was changed.
+            .on_action(|_: &ShowContextMenu, _, _| {})
             .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
                 this.select_all(cx);
             }))
