@@ -291,14 +291,16 @@ fn attempt(connection: Connection, request: &[u8], wait_until_closed: bool) -> A
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::messages::OpenResponse;
     use crate::server::{self, Start};
     use std::sync::atomic::{AtomicU32, Ordering};
+    use watch_tower_platform::test_support::{TIME_LIMIT, in_time};
 
     fn test_scope() -> Scope {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        // Repeats from run to run, so that endpoint files don't pile up on macOS.
         let dir = format!(
-            "/watch-tower-test/client/{}",
+            "/watch-tower-test/client/{}/{}",
+            ipc::test_process_number().expect("process number"),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         scope::current(std::path::Path::new(&dir))
@@ -363,12 +365,12 @@ mod tests {
         let Ok(Opened::Waiting(waiting)) = open_in_server(&scope, &files(true), &mut no_server) else {
             panic!("not waiting");
         };
-        let guard = kept.recv().expect("guard");
+        let guard = kept.recv_timeout(TIME_LIMIT).expect("guard");
         let waiter = thread::spawn(move || waiting.wait());
         thread::sleep(std::time::Duration::from_millis(50));
         assert!(!waiter.is_finished(), "the tab is still open");
         drop(guard);
-        assert_eq!(waiter.join().expect("waiter"), Ok(()));
+        assert_eq!(in_time(move || waiter.join().expect("waiter")), Ok(Ok(())));
     }
 
     #[test]
@@ -381,9 +383,9 @@ mod tests {
         let Ok(Opened::Waiting(waiting)) = open_in_server(&scope, &files(true), &mut no_server) else {
             panic!("not waiting");
         };
-        let _guard = kept.recv().expect("guard");
+        let _guard = kept.recv_timeout(TIME_LIMIT).expect("guard");
         server.shut_down();
-        assert_eq!(waiting.wait(), Ok(()));
+        assert_eq!(in_time(move || waiting.wait()), Ok(Ok(())));
     }
 
     #[test]
@@ -395,35 +397,6 @@ mod tests {
             matches!(&result, Err(OpenHere::NotOpened(detail)) if detail == "no window"),
             "{result:?}"
         );
-    }
-
-    #[test]
-    fn a_ui_that_doesnt_start_makes_the_server_busy() {
-        let scope = test_scope();
-        let (_server, requests) = bind(&scope);
-        let result = open_in_server(&scope, &files(false), &mut no_server);
-        assert!(matches!(result, Err(OpenHere::NotOpened(_))), "{result:?}");
-        let started = Instant::now();
-        let result = open_in_server(&scope, &files(false), &mut no_server);
-        assert!(matches!(result, Err(OpenHere::NotOpened(_))), "{result:?}");
-        assert!(
-            started.elapsed() < limits::START,
-            "a busy server refuses at once"
-        );
-        // The UI recovers and comes across the cancelled request.
-        let cancelled = requests.try_recv().expect("pending");
-        assert!(matches!(cancelled.start(), Start::Cancelled));
-        thread::spawn(move || {
-            while let Ok(request) = requests.recv_blocking() {
-                if let Start::Started(active) = request.start() {
-                    drop(active.opened());
-                }
-            }
-        });
-        assert!(matches!(
-            open_in_server(&scope, &files(false), &mut no_server),
-            Ok(Opened::Done)
-        ));
     }
 
     #[test]
@@ -445,16 +418,43 @@ mod tests {
     #[test]
     fn a_server_shutting_down_is_passed_over_for_the_next() {
         let scope = test_scope();
-        let first = serve(&scope, |active| drop(active.opened()));
-        first.shut_down();
-        let result = open_in_server(&scope, &files(false), &mut no_server);
-        assert!(
-            matches!(
-                result,
-                Err(OpenHere::NoServer | OpenHere::CantStartServer(_))
-            ),
-            "{result:?}"
-        );
+        let ipc::Bind::Bound(mut ending) = ipc::bind(&scope::endpoint(&scope)).expect("bind") else {
+            panic!("already running");
+        };
+        let mut first = Some(thread::spawn(move || {
+            let deadline = Instant::now() + limits::SERVER_RECEIVE;
+            let connection = ending.accept().expect("accept");
+            connection
+                .receive(MESSAGE_LIMIT, Some(deadline))
+                .expect("a request");
+            drop(ending);
+            let refusal = ServerMessage {
+                message: Some(server_message::Message::OpenResponse(OpenResponse {
+                    status: Status::ShuttingDown.into(),
+                    detail: String::new(),
+                })),
+            };
+            connection
+                .send(&refusal.encode_to_vec(), deadline)
+                .expect("refuse");
+            assert!(matches!(
+                connection.receive(MESSAGE_LIMIT, Some(deadline)),
+                Err(ReceiveError::Closed)
+            ));
+        }));
+        let mut next = None;
+        let mut start = || {
+            if let Some(first) = first.take() {
+                in_time(move || first.join().expect("the first server")).expect("ends in time");
+            }
+            next = Some(serve(&scope, |active| drop(active.opened())));
+            Ok(())
+        };
+        assert!(matches!(
+            open_in_server(&scope, &files(false), &mut start),
+            Ok(Opened::Done)
+        ));
+        assert!(next.is_some(), "the next server opened them");
     }
 
     #[test]

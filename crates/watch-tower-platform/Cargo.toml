@@ -13,6 +13,10 @@ edition = { workspace = true }
 [lints]
 workspace = true
 
+[features]
+# What the tests of other crates need.
+test-support = []
+
 [dependencies]
 async-channel = { workspace = true }
 image = { workspace = true }

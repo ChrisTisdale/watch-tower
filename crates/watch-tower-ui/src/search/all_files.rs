@@ -493,6 +493,7 @@ impl Render for AllFilesSearch {
 mod tests {
     use super::*;
     use crate::session::file_buffer::FileBufferModel;
+    use crate::test_support::settle;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::io::Write as _;
@@ -546,13 +547,6 @@ mod tests {
         cx.update(|window, cx| window.input(query, cx));
         settle(cx);
         (view, buffers, cx)
-    }
-
-    fn settle(cx: &VisualTestContext) {
-        for _ in 0..3 {
-            cx.executor().advance_clock(Duration::from_secs(1));
-            cx.run_until_parked();
-        }
     }
 
     fn shown(view: &Entity<AllFilesSearch>, cx: &VisualTestContext) -> Vec<(String, usize)> {

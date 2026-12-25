@@ -134,6 +134,7 @@ pub fn this_user() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::in_time;
     use std::time::Duration;
 
     fn pair() -> (Connection, UnixStream) {
@@ -156,7 +157,9 @@ mod tests {
             peer
         });
         assert_eq!(connection.receive(16, soon()).expect("message"), b"abc");
-        let _ = writer.join();
+        in_time(move || writer.join())
+            .expect("ends in time")
+            .expect("the writer");
     }
 
     #[test]
@@ -207,6 +210,8 @@ mod tests {
             Err(ReceiveError::TimedOut)
         ));
         drop(connection);
-        let _ = writer.join();
+        in_time(move || writer.join())
+            .expect("ends in time")
+            .expect("the writer");
     }
 }

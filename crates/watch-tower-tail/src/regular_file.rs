@@ -119,12 +119,19 @@ mod tests {
     fn rejects_a_fifo_without_blocking() {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let path = tmp.path().join("fifo");
-        let status = std::process::Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .expect("run mkfifo");
-        assert!(status.success(), "mkfifo failed: {status}");
-        let err = open_regular_file(&path).expect_err("FIFO is rejected");
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let status = std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .expect("run mkfifo");
+            assert!(status.success(), "mkfifo failed: {status}");
+            done.send(open_regular_file(&path)).expect("send");
+        });
+        let err = result
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("doesn't block")
+            .expect_err("FIFO is rejected");
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
 }

@@ -256,6 +256,7 @@ fn follow(mut child: Child, launch: &Launch, grace: Duration, report: impl FnOnc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::in_time;
 
     fn launch(system: System, path: &str, program: &str) -> Launch {
         Launch::new(system, Path::new(path), program, Some(r"D:\Windows".into())).expect("the program is usable")
@@ -360,13 +361,16 @@ mod tests {
     fn a_missing_file_is_reported_without_starting_anything() {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let result = open(tmp.path().join("missing.log"), String::new());
-        assert_eq!(result.recv_blocking(), Ok(Err(OpenError::Missing)));
+        assert_eq!(
+            in_time(move || result.recv_blocking()),
+            Ok(Ok(Err(OpenError::Missing)))
+        );
     }
 
     #[cfg(unix)]
     mod programs {
         use super::*;
-        use crate::test_support::no_other_processes;
+        use crate::test_support::{TIME_LIMIT, no_other_processes};
         use std::sync::mpsc;
 
         fn shell(script: &str) -> Launch {
@@ -392,12 +396,14 @@ mod tests {
             let child = launch.spawn().expect("start the shell");
             let started = Instant::now();
             let (sender, receiver) = mpsc::channel();
-            follow(child, &launch, grace, |result| {
-                sender
-                    .send((result, started.elapsed()))
-                    .expect("send the result");
+            std::thread::spawn(move || {
+                follow(child, &launch, grace, |result| {
+                    sender
+                        .send((result, started.elapsed()))
+                        .expect("send the result");
+                });
             });
-            receiver.recv().expect("a result")
+            receiver.recv_timeout(TIME_LIMIT).expect("a result in time")
         }
 
         #[test]
@@ -437,7 +443,8 @@ mod tests {
                 "xdg-mime",
                 &format!("case \"$2:$3\" in\nfiletype:*) echo {file_type};;\n{defaults}\nesac"),
             );
-            opens_in_watch_tower(Path::new("/logs/app.log"), xdg_mime.as_os_str())
+            in_time(move || opens_in_watch_tower(Path::new("/logs/app.log"), xdg_mime.as_os_str()))
+                .expect("an answer in time")
         }
 
         #[test]

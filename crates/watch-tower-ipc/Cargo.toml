@@ -25,3 +25,4 @@ protox = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+watch-tower-platform = { workspace = true, features = ["test-support"] }

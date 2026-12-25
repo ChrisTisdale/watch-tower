@@ -783,6 +783,19 @@ fn carry_out(shared: &Arc<Shared>, valid: Valid) -> (Option<Status>, String, Opt
         } else {
             limits::RESPONSE
         };
+    wait_for_answer(shared, id, wait, start_by, give_up)
+}
+
+/// Waits until the UI has answered the request of ticket `id`. Cancels it if
+/// the UI hasn't started it by `start_by`, and gives up on a started one at
+/// `give_up`. Returns the same as [`carry_out`].
+fn wait_for_answer(
+    shared: &Shared,
+    id: u64,
+    wait: bool,
+    start_by: Instant,
+    give_up: Instant,
+) -> (Option<Status>, String, Option<u64>) {
     let mut answer_by = None;
     let mut state = shared.lock();
     loop {
@@ -855,6 +868,7 @@ fn wait_until_closed(shared: &Shared, id: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use watch_tower_platform::test_support::in_time;
 
     fn shared() -> Arc<Shared> {
         let (shared, receiver) = shared_and_requests();
@@ -865,11 +879,11 @@ mod tests {
 
     fn shared_and_requests() -> (Arc<Shared>, Requests) {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        // Repeats from run to run, so that endpoint files don't pile up on macOS.
         let name = ipc::EndpointName {
             protocol: "watch-tower-test".to_owned(),
             scope: format!(
-                "server-{}",
+                "server-{}-{}",
+                ipc::test_process_number().expect("process number"),
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ),
         };
@@ -913,6 +927,15 @@ mod tests {
         }
     }
 
+    const fn valid(wait_until_closed: bool) -> Valid {
+        Valid {
+            paths: Vec::new(),
+            new_window: true,
+            wait_until_closed,
+            activation_token: None,
+        }
+    }
+
     fn phase(shared: &Shared, id: u64) -> Option<Phase> {
         shared
             .lock()
@@ -922,60 +945,39 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_request_is_skipped_and_ends_the_busy_state() {
+    fn a_request_not_started_in_time_is_cancelled_and_the_server_busy_until_the_ui_sees_it() {
         let shared = shared();
         let request = pending(&shared, false);
         let id = request.ticket.expect("ticket");
-        shared.change(|state| {
-            if let Some(ticket) = state.tickets.get_mut(&id) {
-                ticket.phase = Phase::Cancelled;
-            }
-            state.busy.insert(id);
-        });
-        assert_eq!(
-            shared.lock().refusal().map(|(status, _)| status),
-            Some(Status::NotOpened)
-        );
+        let now = Instant::now();
+        let (status, _, waiting) = wait_for_answer(&shared, id, false, now, now + limits::RESPONSE);
+        assert_eq!((status, waiting), (Some(Status::NotOpened), None));
+        assert_eq!(phase(&shared, id), Some(Phase::Cancelled));
+
+        let (status, detail, _) = carry_out(&shared, valid(false));
+        assert_eq!(status, Some(Status::NotOpened));
+        assert_eq!(detail, "the window is busy", "refused at once");
+
         assert!(matches!(request.start(), Start::Cancelled));
         assert_eq!(shared.lock().refusal(), None);
         assert_eq!(phase(&shared, id), None);
     }
 
     #[test]
-    fn start_and_cancellation_race_and_exactly_one_wins() {
+    fn a_started_request_is_never_cancelled() {
         let shared = shared();
-        for _ in 0..200 {
-            let request = pending(&shared, false);
-            let id = request.ticket.expect("ticket");
-            let cancelling = Arc::clone(&shared);
-            let cancel = thread::spawn(move || {
-                let mut state = cancelling.lock();
-                let cancelled = state.tickets.get_mut(&id).is_some_and(|ticket| {
-                    let pending = ticket.phase == Phase::Pending;
-                    if pending {
-                        ticket.phase = Phase::Cancelled;
-                    }
-                    pending
-                });
-                if cancelled {
-                    state.busy.insert(id);
-                }
-                cancelled
-            });
-            let started = match request.start() {
-                Start::Started(active) => {
-                    active.window_failed("test");
-                    true
-                }
-                Start::Cancelled => false,
-                Start::ShuttingDown => panic!("not shutting down"),
-            };
-            let cancelled = cancel.join().expect("thread");
-            assert_ne!(started, cancelled);
-            if started {
-                assert!(shared.lock().busy.is_empty());
-            }
-        }
+        let Start::Started(active) = pending(&shared, false).start() else {
+            panic!("not started");
+        };
+        let id = active.ticket.expect("ticket");
+        let now = Instant::now();
+        let (status, _, waiting) = wait_for_answer(&shared, id, false, now, now);
+        assert_eq!((status, waiting), (None, None), "the client isn't answered");
+        assert_eq!(phase(&shared, id), Some(Phase::Started));
+
+        drop(active.opened());
+        assert_eq!(phase(&shared, id), None);
+        assert_eq!(shared.lock().refusal(), None);
     }
 
     #[test]
@@ -1009,32 +1011,16 @@ mod tests {
 
     #[test]
     fn a_pending_request_is_answered_once_the_server_shuts_down() {
-        let shared = shared();
+        let (shared, requests) = shared_and_requests();
         let connection = {
             let shared = Arc::clone(&shared);
-            thread::spawn(move || {
-                carry_out(
-                    &shared,
-                    Valid {
-                        paths: Vec::new(),
-                        new_window: true,
-                        wait_until_closed: false,
-                        activation_token: None,
-                    },
-                )
-            })
+            thread::spawn(move || carry_out(&shared, valid(false)))
         };
-        while !shared
-            .lock()
-            .tickets
-            .values()
-            .any(|ticket| ticket.phase == Phase::Pending)
-        {
-            thread::yield_now();
-        }
+        let _pending = in_time(move || requests.recv_blocking().expect("a request")).expect("arrives in time");
         let started = Instant::now();
         shared.change(|state| state.shutting_down = true);
-        let (status, _, waiting) = connection.join().expect("connection thread");
+        let (status, _, waiting) =
+            in_time(move || connection.join().expect("connection thread")).expect("ends in time");
         assert_eq!(status, Some(Status::ShuttingDown));
         assert_eq!(waiting, None);
         assert!(
@@ -1091,39 +1077,24 @@ mod tests {
         let waiting = Arc::clone(&shared);
         let waiter = thread::spawn(move || wait_until_closed(&waiting, id));
         drop(guard);
-        waiter.join().expect("waiter");
+        in_time(move || waiter.join().expect("waiter")).expect("ends in time");
         assert_eq!(phase(&shared, id), None);
     }
 
     #[test]
     fn files_closed_before_the_answer_is_read_still_count_as_opened() {
-        let (shared, requests) = shared_and_requests();
-        // The tabs close right after the answer, often before the connection
-        // reads it.
-        for _ in 0..50 {
-            let connection = {
-                let shared = Arc::clone(&shared);
-                thread::spawn(move || {
-                    carry_out(
-                        &shared,
-                        Valid {
-                            paths: Vec::new(),
-                            new_window: true,
-                            wait_until_closed: true,
-                            activation_token: None,
-                        },
-                    )
-                })
-            };
-            let Start::Started(active) = requests.recv_blocking().expect("a request").start() else {
-                panic!("not started");
-            };
-            drop(active.opened());
-            let (status, _, waiting) = connection.join().expect("connection thread");
-            assert_eq!(status, Some(Status::Opened));
-            wait_until_closed(&shared, waiting.expect("the client waits"));
-            assert!(shared.lock().tickets.is_empty());
-        }
+        let shared = shared();
+        let Start::Started(active) = pending(&shared, true).start() else {
+            panic!("not started");
+        };
+        let id = active.ticket.expect("ticket");
+        drop(active.opened());
+        let now = Instant::now();
+        let (status, _, waiting) = wait_for_answer(&shared, id, true, now, now);
+        assert_eq!((status, waiting), (Some(Status::Opened), Some(id)));
+        let waiting = Arc::clone(&shared);
+        in_time(move || wait_until_closed(&waiting, id)).expect("ends in time");
+        assert!(shared.lock().tickets.is_empty());
     }
 
     #[test]
