@@ -80,7 +80,8 @@
       "type": "process",
       "command": "cargo",
       "args": [
-        "test",
+        "nextest",
+        "run",
         "--workspace"
       ],
       "options": {
@@ -97,7 +98,8 @@
       "type": "process",
       "command": "cargo",
       "args": [
-        "test",
+        "nextest",
+        "run",
         "--package",
         "${input:package}"
       ],
@@ -112,12 +114,27 @@
       "type": "process",
       "command": "cargo",
       "args": [
-        "test",
+        "nextest",
+        "run",
         "--package",
         "${input:package}",
-        "--",
-        "--nocapture",
+        "--no-capture",
         "${selectedText}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": "$rustc",
+      "group": "test"
+    },
+    {
+      "label": "Test documentation",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "test",
+        "--doc",
+        "--workspace"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
