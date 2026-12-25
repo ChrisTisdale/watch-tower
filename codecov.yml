@@ -3,7 +3,9 @@ coverage:
     project: off
     patch: off
 
-comment: false
+comment:
+  layout: "diff, components, files"
+  require_changes: true
 
 component_management:
   individual_components:
