@@ -8,3 +8,6 @@
 
 # `cargo xtask schema --check` compares it byte for byte.
 /docs/config.v1.schema.json text eol=lf
+
+# `cargo xtask man --check` compares it byte for byte.
+/resources/man/watch-tower.1 text eol=lf
