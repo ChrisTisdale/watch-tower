@@ -157,7 +157,7 @@ mod tests {
     #[case("[logging]\nlevel = 3")]
     #[case("[logging]\nmax_log_size = 20")]
     #[case("[logging]\ntracing_span = 'Later'")]
-    #[case("[log_view]\nfont_size = 50")]
+    #[case("[log_view]\nfont_size = 100")]
     #[case("[[highlight_rules]]\nid = 'a'")]
     #[case("[[highlight_rules]]\nid = 'a'\nname = 'A'\npattern = 'a'\nregex = true")]
     fn mistakes_are_invalid(#[case] config: &str) {

@@ -16,23 +16,22 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use super::choice::{FontSize, TabWidth};
-use super::menu_button::MenuButton;
+use super::choice::TabWidth;
+use super::number_stepper::NumberStepper;
+use super::searchable_dropdown::SearchableDropdown;
 use super::widgets::{
-    PREVIEW_AFTER, PREVIEW_BEFORE, PREVIEW_FORMATTED, PREVIEW_SAMPLE, PREVIEW_WARNING, SettingDef, choice_item,
-    choice_menu, choice_row, render_log_view_choice, render_preview, setting_row, switch_row,
+    PREVIEW_AFTER, PREVIEW_BEFORE, PREVIEW_FORMATTED, PREVIEW_SAMPLE, PREVIEW_WARNING, SettingDef, choice_row,
+    render_log_view_choice, render_preview, setting_row, switch_row,
 };
 use super::{SettingsView, page_header_style};
 use crate::state::{AppState, Changed};
-use crate::style::{CONTROL_WIDTH, installed_font_families, match_installed_font};
+use crate::style::{installed_font_families, match_installed_font};
 use crate::theme;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, App, Entity, SharedString, Window, div};
+use gpui_kit::{AnyElement, App};
 use watch_tower_config::{AnsiMode, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE, RowDensity, ThemeSource};
 use watch_tower_localization::translate;
 
@@ -48,11 +47,6 @@ const CONTENT_FONT_SIZE: SettingDef = SettingDef::new(
 const ROW_DENSITY: SettingDef = SettingDef::titled("settings-row-density");
 const TAB_WIDTH: SettingDef = SettingDef::titled("settings-tab-width");
 const ANSI: SettingDef = SettingDef::new("settings-ansi", "settings-ansi-description");
-
-struct FontInputHolder {
-    input: Entity<InputState>,
-    _subscription: gpui_kit::Subscription,
-}
 
 #[derive(Clone, Copy)]
 enum ThemeSelection {
@@ -117,7 +111,6 @@ impl SettingsView {
     }
 
     fn render_theme_item(cx: &App, selection: ThemeSelection) -> AnyElement {
-        let theme_options = theme::available_themes(cx);
         let appearance = &AppState::config(cx).appearance.theme;
         let (id, title, current_theme) = match selection {
             ThemeSelection::Fixed => (
@@ -136,46 +129,28 @@ impl SettingsView {
                 appearance.dark_theme.clone(),
             ),
         };
-        let current_label = theme_options
-            .iter()
-            .find(|option| option.name.as_str() == current_theme.as_str())
-            .map_or_else(
-                || current_theme.clone().into(),
-                |option| option.label.clone(),
-            );
-
+        let options = theme::available_themes(cx)
+            .into_iter()
+            .map(|option| (Some(option.name.to_string()), option.label.to_string()));
         setting_row(
             title.clone(),
             None,
-            MenuButton::new(
-                Button::new(id)
-                    .w(CONTROL_WIDTH)
-                    .accessibility_label(format!("{title}: {current_label}"))
-                    .label(current_label)
-                    .dropdown_caret(true)
-                    .outline(),
-                Anchor::TopRight,
-                move |menu, _, _| {
-                    let menu = theme_options.iter().fold(menu, |menu, option| {
-                        let checked = option.name.as_str() == current_theme.as_str();
-                        let value = option.name.clone();
-                        menu.item(
-                            choice_item(option.label.clone(), checked).on_click(move |_, _, cx| {
-                                AppState::update(cx, Changed::THEME, |config| {
-                                    let theme = &mut config.appearance.theme;
-                                    let field = match selection {
-                                        ThemeSelection::Fixed => &mut theme.theme,
-                                        ThemeSelection::Light => &mut theme.light_theme,
-                                        ThemeSelection::Dark => &mut theme.dark_theme,
-                                    };
-                                    *field = value.to_string();
-                                });
-                            }),
-                        )
-                    });
-                    choice_menu(menu)
-                },
-            ),
+            SearchableDropdown::new(id, title, move |name, _, cx| {
+                let Some(name) = name else {
+                    return;
+                };
+                AppState::update(cx, Changed::THEME, |config| {
+                    let theme = &mut config.appearance.theme;
+                    let field = match selection {
+                        ThemeSelection::Fixed => &mut theme.theme,
+                        ThemeSelection::Light => &mut theme.light_theme,
+                        ThemeSelection::Dark => &mut theme.dark_theme,
+                    };
+                    *field = name;
+                });
+            })
+            .with_search_placeholder(translate!("settings-theme-search"))
+            .with_options(Some(current_theme), options),
         )
     }
 
@@ -248,24 +223,13 @@ impl SettingsView {
         SettingGroup::new()
             .title(translate!("settings-log-text"))
             .item(
-                SettingItem::render(|_, window, cx| Self::render_content_font_item(window, cx)).keywords(terms(
+                SettingItem::render(|_, _, cx| Self::render_content_font_item(cx)).keywords(terms(
                     translate!("settings-content-font"),
-                    Some(translate!("settings-content-font-description", { "fallback" => String::new() })),
+                    Some(translate!("settings-content-font-description")),
                 )),
             )
             .item(
-                SettingItem::render(|_, _, cx| {
-                    render_log_view_choice(
-                        "content-font-size",
-                        &CONTENT_FONT_SIZE,
-                        FontSize(AppState::log_view(cx).clamped_font_size()),
-                        (MIN_CONTENT_FONT_SIZE..=MAX_CONTENT_FONT_SIZE)
-                            .map(FontSize)
-                            .collect(),
-                        |log_view, size| log_view.font_size = size.0,
-                    )
-                })
-                .keywords(terms(
+                SettingItem::render(|_, _, cx| Self::render_font_size_item(cx)).keywords(terms(
                     CONTENT_FONT_SIZE.title(),
                     CONTENT_FONT_SIZE.description(),
                 )),
@@ -302,52 +266,79 @@ impl SettingsView {
             .item(Self::preview_item().keywords(terms(translate!("settings-preview"), None)))
     }
 
-    fn render_content_font_item(window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render_font_size_item(cx: &App) -> AnyElement {
+        let title = CONTENT_FONT_SIZE.title();
+        setting_row(
+            title.clone(),
+            CONTENT_FONT_SIZE.description(),
+            NumberStepper::new(
+                "content-font-size",
+                title,
+                AppState::log_view(cx).clamped_font_size(),
+                MIN_CONTENT_FONT_SIZE..=MAX_CONTENT_FONT_SIZE,
+                |size, _, cx| {
+                    AppState::update(cx, Changed::empty(), |config| {
+                        config.log_view.font_size = size;
+                    });
+                },
+            )
+            .with_button_names(
+                translate!("settings-font-size-increase"),
+                translate!("settings-font-size-decrease"),
+            ),
+        )
+    }
+
+    fn render_content_font_item(cx: &App) -> AnyElement {
+        let default_font = cx.theme().mono_font_family.to_string();
+        let installed = installed_font_families(cx);
         let configured = AppState::log_view(cx)
             .font_family
-            .clone()
-            .unwrap_or_default();
-        let default_font = cx.theme().mono_font_family.to_string();
-        // A new default makes a new input, to show it as the placeholder.
-        let key = SharedString::from(format!("content-font-input-{default_font}"));
-        let holder = window.use_keyed_state(key, cx, {
-            let configured = configured.clone();
-            let default_font = default_font.clone();
-            move |window, cx| {
-                let input = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .default_value(configured)
-                        .placeholder(default_font)
-                });
-                let subscription = cx.subscribe(&input, |_, input, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let value = input.read(cx).value().trim().to_string();
-                        AppState::update(cx, Changed::empty(), |config| {
-                            config.log_view.font_family = (!value.is_empty()).then_some(value);
-                        });
-                    }
-                });
-                FontInputHolder {
-                    input,
-                    _subscription: subscription,
-                }
+            .as_deref()
+            .map(str::trim)
+            .filter(|font| !font.is_empty());
+        let matched = configured.and_then(|font| match_installed_font(font, installed));
+        let description = match configured {
+            Some(font) if matched.is_none() => {
+                translate!("settings-content-font-missing", { "font" => font.to_owned(), "fallback" => default_font.clone() })
             }
-        });
-        let missing =
-            !configured.trim().is_empty() && match_installed_font(&configured, installed_font_families(cx)).is_none();
-        let description = if missing {
-            translate!("settings-content-font-missing", { "font" => configured.trim().to_string(), "fallback" => default_font })
-        } else {
-            translate!("settings-content-font-description", { "fallback" => default_font })
+            _ => translate!("settings-content-font-description"),
         };
-        let input = holder.read(cx).input.clone();
+        let current = matched.or(configured).map(str::to_owned);
+        let options = selectable_fonts(installed).map(|font| (Some(font.to_owned()), font.to_owned()));
+        let default_label = translate!("settings-content-font-default", { "font" => default_font.clone() });
+        let title = translate!("settings-content-font");
         setting_row(
-            translate!("settings-content-font"),
+            title.clone(),
             description,
-            div()
-                .w(CONTROL_WIDTH)
-                .flex_shrink_0()
-                .child(Input::new(&input)),
+            SearchableDropdown::new("content-font", title, |font, _, cx| {
+                AppState::update(cx, Changed::empty(), |config| {
+                    config.log_view.font_family = font;
+                });
+            })
+            .with_search_placeholder(translate!("settings-content-font-search"))
+            .with_options(current, options)
+            .with_default(default_font, default_label),
         )
+    }
+}
+
+/// The installed fonts to offer: macOS starts the names of its private ones
+/// with a dot.
+fn selectable_fonts(installed: &[String]) -> impl Iterator<Item = &str> {
+    installed
+        .iter()
+        .map(String::as_str)
+        .filter(|font| !font.starts_with('.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::selectable_fonts;
+
+    #[test]
+    fn private_system_fonts_are_not_offered() {
+        let installed = [".SF NS Mono", "Courier", "Menlo"].map(str::to_owned);
+        assert!(selectable_fonts(&installed).eq(["Courier", "Menlo"]));
     }
 }

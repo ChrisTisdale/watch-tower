@@ -374,12 +374,12 @@
           "type": "string"
         },
         "font_size": {
-          "description": "Font size of file content in pixels, from 11 to 20.",
+          "description": "Font size of file content in pixels, from 8 to 72.",
           "type": "integer",
           "format": "uint8",
           "default": 13,
-          "maximum": 20,
-          "minimum": 11
+          "maximum": 72,
+          "minimum": 8
         },
         "row_density": {
           "description": "How tall log rows are.",
