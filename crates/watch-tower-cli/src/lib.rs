@@ -190,6 +190,14 @@ where
     }
 }
 
+/// The definition of the command line, for generating documentation.
+#[must_use]
+pub fn command() -> clap::Command {
+    let mut command = Cli::command();
+    command.build();
+    command
+}
+
 /// Expands a leading `~` the shell left alone, as in a quoted `"~/app.log"`,
 /// and makes the path absolute, as the server has another working directory.
 fn absolute(path: PathBuf) -> PathBuf {
@@ -308,6 +316,35 @@ pub(crate) struct Cli {
 mod tests {
     use super::*;
     use rstest::rstest;
+    use std::collections::BTreeSet;
+
+    const COMMAND_LINE_DOC: &str = include_str!("../../../docs/command-line.md");
+
+    fn visible_flags() -> BTreeSet<String> {
+        let cli = command();
+        let mut flags = BTreeSet::new();
+        for command in std::iter::once(&cli).chain(cli.get_subcommands()) {
+            flags.extend(command.get_long_flag().map(|long| format!("--{long}")));
+            for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
+                flags.extend(arg.get_short().map(|short| format!("-{short}")));
+                flags.extend(arg.get_long().map(|long| format!("--{long}")));
+            }
+        }
+        flags
+    }
+
+    #[test]
+    fn the_command_line_doc_lists_every_flag() {
+        let flags: BTreeSet<_> = COMMAND_LINE_DOC
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .flat_map(str::split_whitespace)
+            .filter(|word| word.starts_with('-'))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(flags, visible_flags());
+    }
 
     fn open(files: &[&str], role: Role, new_window: bool) -> Command {
         Command::Open {

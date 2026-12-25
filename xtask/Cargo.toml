@@ -15,11 +15,14 @@ workspace = true
 
 [dependencies]
 clap = { workspace = true }
+clap_mangen = { version = "0.3.4" }
 png = { version = "0.18.1" }
 resvg = { version = "0.51.0", default-features = false }
+roff = { version = "1.1.1" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 snafu = { workspace = true }
+watch-tower-cli = { workspace = true }
 watch-tower-config = { workspace = true, features = ["schema"] }
 
 [dev-dependencies]

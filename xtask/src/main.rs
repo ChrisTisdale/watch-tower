@@ -21,6 +21,7 @@
 mod dev_profile;
 mod icons;
 mod licenses;
+mod man;
 mod schema;
 
 use clap::{Parser, Subcommand};
@@ -47,6 +48,12 @@ enum Task {
         #[arg(long)]
         check: bool,
     },
+    /// Generate the man page.
+    Man {
+        /// Fail if the man page is out of date, without writing.
+        #[arg(long)]
+        check: bool,
+    },
     /// Generate the JSON schema of the configuration file.
     Schema {
         /// Fail if the schema is out of date, without writing.
@@ -65,6 +72,8 @@ enum XtaskError {
     Icons { source: icons::IconError },
     #[snafu(display("Failed to collect the licenses"))]
     Licenses { source: licenses::LicenseError },
+    #[snafu(display("Failed to generate the man page"))]
+    Man { source: man::ManError },
     #[snafu(display("Failed to generate the configuration schema"))]
     Schema { source: schema::SchemaError },
 }
@@ -75,6 +84,7 @@ fn main() -> Result<(), XtaskError> {
         Task::ClearDevProfile => dev_profile::clear().context(ClearDevProfileSnafu),
         Task::Icons => icons::run().context(IconsSnafu),
         Task::Licenses { check } => licenses::run(check).context(LicensesSnafu),
+        Task::Man { check } => man::run(check).context(ManSnafu),
         Task::Schema { check } => schema::run(check).context(SchemaSnafu),
     }
 }

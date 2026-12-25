@@ -9,3 +9,7 @@ See [Getting started](docs/getting-started.md) for what you need to install and 
 ## Configuration
 
 Watch Tower is configured with a `config.toml` file. See [Configuration](docs/configuration.md) for where it lives and all of the options.
+
+## Command line
+
+Watch Tower can open files from a terminal with the `watch-tower` command. See [Command line](docs/command-line.md) for its options, shell completions and exit codes.
