@@ -33,7 +33,8 @@ use gpui_kit::component::dock::{
     AnyDrag, BasePanelView, DockAreaRenderer, DockContext, DockPlacement, DockSkin, DragPanel, DropIndicator, NodeId,
     PanelId, PanelState, TabGroupContext, TabGroupRenderer,
 };
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
@@ -53,6 +54,7 @@ use watch_tower_localization::isolate;
 use watch_tower_localization::translate;
 use watch_tower_text::escape_controls;
 
+const CLOSE_BUTTON_SIZE: Pixels = px(24.0);
 const TAB_LABEL_CHARS: usize = 22;
 const TAB_FADE_WIDTH: Pixels = px(16.0);
 const TOP_EDGE_TOLERANCE: Pixels = px(1.0);
@@ -241,6 +243,23 @@ enum Closes {
     Never,
 }
 
+impl TabView {
+    fn spoken_label(&self) -> SharedString {
+        if self.unseen {
+            translate!("tab-new-lines-label", { "path" => isolate(&self.path) }).into()
+        } else {
+            self.path.clone()
+        }
+    }
+
+    fn full_label(&self) -> String {
+        self.parent.as_ref().map_or_else(
+            || self.label.clone(),
+            |parent| format!("{} — {parent}", self.label),
+        )
+    }
+}
+
 impl Closes {
     fn of(group: &TabGroupContext, ix: usize, cx: &App) -> Self {
         let Some(panel) = group.panels().get(ix) else {
@@ -258,6 +277,15 @@ impl Closes {
 
 fn new_lines_mark(color: Hsla) -> Div {
     div().size(px(6.0)).flex_shrink_0().rounded_full().bg(color)
+}
+
+fn parent_folder(parent: &str, color: Hsla) -> Div {
+    div()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .text_xs()
+        .text_color(color)
+        .child(format!("— {}", middle_ellipsis(parent, 16)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,7 +311,9 @@ struct TabFinder {
     query: Entity<InputState>,
     open: bool,
     entries: Vec<TabEntry>,
+    current: usize,
     group: Option<TabGroupContext>,
+    scroll: ScrollHandle,
     _subscription: gpui_kit::Subscription,
 }
 
@@ -296,10 +326,22 @@ impl TabFinder {
         cx.notify();
     }
 
-    fn open_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).value().to_string();
+        let last = filter_tabs(&self.entries, &query).len().saturating_sub(1);
+        self.current = if down {
+            (self.current + 1).min(last)
+        } else {
+            self.current.saturating_sub(1)
+        };
+        self.scroll.scroll_to_item(self.current);
+        cx.notify();
+    }
+
+    fn open_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.query.read(cx).value().to_string();
         if let Some(ix) = filter_tabs(&self.entries, &query)
-            .first()
+            .get(self.current)
             .map(|entry| entry.ix)
         {
             self.select(ix, window, cx);
@@ -311,15 +353,23 @@ impl Render for TabFinder {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let query = self.query.read(cx).value().to_string();
-        let rows: Vec<AnyElement> = filter_tabs(&self.entries, &query)
+        let matches = filter_tabs(&self.entries, &query);
+        let count = matches.len();
+        let rows: Vec<AnyElement> = matches
             .into_iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(place, entry)| {
                 let ix = entry.ix;
+                let current = place == self.current;
                 h_flex()
                     .id(("tab-finder-row", ix))
                     .role(gpui_kit::Role::ListBoxOption)
                     .aria_label(entry.label.clone())
-                    .aria_selected(entry.active)
+                    .aria_selected(current)
+                    .aria_position_in_set(place + 1)
+                    .when(current, |row| {
+                        row.bg(theme.list_active).aria_active_descendant()
+                    })
                     .w_full()
                     .px_2()
                     .py_1()
@@ -350,8 +400,20 @@ impl Render for TabFinder {
             .collect();
         let empty = rows.is_empty();
         v_flex()
+            .id("tab-finder")
+            .role(gpui_kit::Role::ListBox)
+            .aria_label(translate!("tab-list-label"))
+            .aria_size_of_set(count)
             .w(px(320.0))
             .gap_1()
+            .capture_action(cx.listener(|finder, _: &MoveUp, _, cx| {
+                cx.stop_propagation();
+                finder.step(false, cx);
+            }))
+            .capture_action(cx.listener(|finder, _: &MoveDown, _, cx| {
+                cx.stop_propagation();
+                finder.step(true, cx);
+            }))
             .child(
                 Input::new(&self.query)
                     .small()
@@ -362,6 +424,7 @@ impl Render for TabFinder {
                     .id("tab-finder-list")
                     .max_h(px(360.0))
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .children(rows)
                     .when(empty, |list| {
                         list.child(
@@ -369,8 +432,15 @@ impl Render for TabFinder {
                                 .px_2()
                                 .py_1()
                                 .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(translate!("tab-list-no-match")),
+                                .text_color(ensure_contrast(
+                                    theme.muted_foreground,
+                                    theme.popover,
+                                    MIN_TEXT_CONTRAST,
+                                ))
+                                .child(LiveRegion::new(
+                                    "tab-finder-empty",
+                                    translate!("tab-list-no-match"),
+                                )),
                         )
                     }),
             )
@@ -468,9 +538,9 @@ impl SessionTabs {
         let panel_id = tab.panel;
         let app_closes = tab.closes == Closes::ByApp;
         let closable = tab.closes != Closes::Never;
-        let close_name = tab.label.clone();
+        let close_name = tab.full_label();
         div()
-            .size(px(16.0))
+            .size(CLOSE_BUTTON_SIZE)
             .flex_shrink_0()
             .when(!tab.active, |slot| {
                 slot.opacity(0.0)
@@ -482,7 +552,9 @@ impl SessionTabs {
                         .xsmall()
                         .ghost()
                         .icon(IconName::Close)
-                        .size(px(16.0))
+                        .size(CLOSE_BUTTON_SIZE)
+                        // Hidden on most tabs. Close Tab is the keyboard's way.
+                        .tab_stop(false)
                         .accessibility_label(translate!("tab-close-tooltip", { "name" => isolate(&close_name) }))
                         .tooltip(translate!("tab-close-tooltip", { "name" => isolate(&close_name) }))
                         .on_click({
@@ -612,7 +684,8 @@ impl SessionTabs {
         let tab_el = div()
             .id(("session-tab", ix))
             .role(gpui_kit::Role::Tab)
-            .aria_label(tab.path.clone())
+            .aria_label(tab.spoken_label())
+            .aria_position_in_set(ix + 1)
             .aria_selected(tab.active)
             .group(hover_group)
             .relative()
@@ -645,14 +718,7 @@ impl SessionTabs {
                     .text_ellipsis()
                     .child(label),
             )
-            .children(tab.parent.map(|parent| {
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!("— {}", middle_ellipsis(&parent, 16)))
-            }))
+            .children(tab.parent.map(|parent| parent_folder(&parent, muted)))
             .child(close_slot)
             .when(tab.active, |tab_el| {
                 tab_el.child(active_underline(active_bar))
@@ -696,10 +762,7 @@ impl SessionTabs {
             .iter()
             .map(|tab| TabEntry {
                 ix: tab.ix,
-                label: tab.parent.as_ref().map_or_else(
-                    || tab.label.clone(),
-                    |parent| format!("{} — {parent}", tab.label),
-                ),
+                label: tab.full_label(),
                 path: tab.path.to_string(),
                 active: tab.active,
             })
@@ -713,8 +776,11 @@ impl SessionTabs {
                     &query,
                     window,
                     |finder: &mut TabFinder, _, event: &InputEvent, window, cx| match event {
-                        InputEvent::Change => cx.notify(),
-                        InputEvent::PressEnter { .. } => finder.open_first(window, cx),
+                        InputEvent::Change => {
+                            finder.current = 0;
+                            cx.notify();
+                        }
+                        InputEvent::PressEnter { .. } => finder.open_current(window, cx),
                         _ => {}
                     },
                 );
@@ -722,7 +788,9 @@ impl SessionTabs {
                     query,
                     open: false,
                     entries: Vec::new(),
+                    current: 0,
                     group: None,
+                    scroll: ScrollHandle::new(),
                     _subscription: subscription,
                 }
             },
@@ -741,6 +809,11 @@ impl SessionTabs {
                 let open = *open;
                 on_change.update(cx, |finder, cx| {
                     finder.open = open;
+                    finder.current = finder
+                        .entries
+                        .iter()
+                        .position(|entry| entry.active)
+                        .unwrap_or_default();
                     if open {
                         finder
                             .query
@@ -941,6 +1014,9 @@ impl TabGroupRenderer for SessionTabs {
                     .child(
                         h_flex()
                             .id("session-tabs")
+                            .role(gpui_kit::Role::TabList)
+                            .aria_label(translate!("tab-list-label"))
+                            .aria_size_of_set(tab_elements.len())
                             .h_full()
                             .overflow_x_scroll()
                             .track_scroll(&state.scroll)

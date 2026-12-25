@@ -310,6 +310,7 @@ mod tests {
     fn open(cx: &mut TestAppContext) -> &mut VisualTestContext {
         cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|_, _| TitleBar);
+        cx.simulate_accessibility_activation();
         cx.run_until_parked();
         cx
     }

@@ -16,19 +16,19 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use super::SettingsView;
 use super::choice::TabWidth;
 use super::number_stepper::NumberStepper;
 use super::searchable_dropdown::SearchableDropdown;
 use super::widgets::{
-    PREVIEW_AFTER, PREVIEW_BEFORE, PREVIEW_FORMATTED, PREVIEW_SAMPLE, PREVIEW_WARNING, SettingDef, choice_row,
-    render_log_view_choice, render_preview, setting_row, switch_row,
+    PREVIEW_AFTER, PREVIEW_BEFORE, PREVIEW_FORMATTED, PREVIEW_SAMPLE, PREVIEW_WARNING, PageBuilder, PageGroup,
+    SettingDef, choice_row, render_log_view_choice, render_preview, setting_row, switch_row,
 };
-use super::{SettingsView, page_header_style};
 use crate::state::{AppState, Changed};
 use crate::style::{installed_font_families, match_installed_font};
 use crate::theme;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::setting::{SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App};
@@ -56,39 +56,41 @@ enum ThemeSelection {
 }
 
 impl SettingsView {
-    pub(super) fn appearance_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> SettingPage {
+    pub(super) fn appearance_page(
+        keywords: &impl Fn(Vec<String>) -> Vec<&'static str>,
+        flat: bool,
+        cx: &App,
+    ) -> SettingPage {
         let theme_item = |selection: ThemeSelection, title: String| {
             SettingItem::render(move |_opts, _window, cx| Self::render_theme_item(cx, selection)).keywords(keywords(
                 vec![translate!("settings-appearance"), translate!("settings-theme"), title],
             ))
         };
-        let themes = SettingGroup::new()
-            .title(translate!("settings-theme"))
-            .item(
-                SettingItem::render(|_, _, cx| Self::render_theme_source_item(cx)).keywords(keywords(
-                    THEME_SOURCE.terms(&[translate!("settings-appearance"), translate!("settings-theme")]),
-                )),
-            );
+        let themes = PageGroup::new(translate!("settings-theme")).with_item(
+            SettingItem::render(|_, _, cx| Self::render_theme_source_item(cx)).keywords(keywords(
+                THEME_SOURCE.terms(&[translate!("settings-appearance"), translate!("settings-theme")]),
+            )),
+        );
         let themes = match theme::desktop::theme_source(cx) {
             ThemeSource::Desktop => themes,
             ThemeSource::System => themes
-                .item(theme_item(
+                .with_item(theme_item(
                     ThemeSelection::Light,
                     translate!("settings-light-theme"),
                 ))
-                .item(theme_item(
+                .with_item(theme_item(
                     ThemeSelection::Dark,
                     translate!("settings-dark-theme"),
                 )),
-            ThemeSource::Fixed => themes.item(theme_item(
+            ThemeSource::Fixed => themes.with_item(theme_item(
                 ThemeSelection::Fixed,
                 translate!("settings-color-theme"),
             )),
         };
-        SettingPage::new(translate!("settings-appearance"))
-            .header_style(&page_header_style())
-            .group(themes)
-            .group(Self::log_text_group(keywords))
+        PageBuilder::new(translate!("settings-appearance"), flat)
+            .with_group(themes)
+            .with_group(Self::log_text_group(keywords))
+            .build()
     }
 
     fn render_theme_source_item(cx: &App) -> AnyElement {
@@ -210,7 +212,7 @@ impl SettingsView {
         })
     }
 
-    fn log_text_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingGroup {
+    fn log_text_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> PageGroup {
         let terms = |title: String, description: Option<String>| {
             let mut terms = vec![
                 translate!("settings-appearance"),
@@ -220,21 +222,20 @@ impl SettingsView {
             terms.extend(description);
             keywords(terms)
         };
-        SettingGroup::new()
-            .title(translate!("settings-log-text"))
-            .item(
+        PageGroup::new(translate!("settings-log-text"))
+            .with_item(
                 SettingItem::render(|_, _, cx| Self::render_content_font_item(cx)).keywords(terms(
                     translate!("settings-content-font"),
                     Some(translate!("settings-content-font-description")),
                 )),
             )
-            .item(
+            .with_item(
                 SettingItem::render(|_, _, cx| Self::render_font_size_item(cx)).keywords(terms(
                     CONTENT_FONT_SIZE.title(),
                     CONTENT_FONT_SIZE.description(),
                 )),
             )
-            .item(
+            .with_item(
                 SettingItem::render(|_, _, cx| {
                     render_log_view_choice(
                         "row-density",
@@ -246,8 +247,8 @@ impl SettingsView {
                 })
                 .keywords(terms(ROW_DENSITY.title(), ROW_DENSITY.description())),
             )
-            .item(Self::tab_width_item().keywords(terms(TAB_WIDTH.title(), TAB_WIDTH.description())))
-            .item(
+            .with_item(Self::tab_width_item().keywords(terms(TAB_WIDTH.title(), TAB_WIDTH.description())))
+            .with_item(
                 SettingItem::render(|_, _, cx| {
                     render_log_view_choice(
                         "ansi-mode",
@@ -259,11 +260,11 @@ impl SettingsView {
                 })
                 .keywords(terms(ANSI.title(), ANSI.description())),
             )
-            .item(Self::show_whitespace_item().keywords(terms(
+            .with_item(Self::show_whitespace_item().keywords(terms(
                 SHOW_WHITESPACE.title(),
                 SHOW_WHITESPACE.description(),
             )))
-            .item(Self::preview_item().keywords(terms(translate!("settings-preview"), None)))
+            .with_item(Self::preview_item().keywords(terms(translate!("settings-preview"), None)))
     }
 
     fn render_font_size_item(cx: &App) -> AnyElement {

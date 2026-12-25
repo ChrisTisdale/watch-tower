@@ -65,8 +65,12 @@ If you share one config between platforms, use `Mod`, which is Cmd on macOS and 
 | `rows.extend_down` | Extend Selection Down | `Shift+Down` | Yes |
 | `rows.extend_page_up` | Extend Selection a Page Up | `Shift+PageUp` | Yes |
 | `rows.extend_page_down` | Extend Selection a Page Down | `Shift+PageDown` | Yes |
+| `rows.scroll_left` | Scroll Left | `Left` | Yes |
+| `rows.scroll_right` | Scroll Right | `Right` | Yes |
 | `tabs.next` | Next Tab | `Cmd+Shift+]`, `Ctrl+Tab` | Yes |
 | `tabs.previous` | Previous Tab | `Cmd+Shift+[`, `Ctrl+Shift+Tab` | Yes |
+| `tabs.move_left` | Move Tab Left | `Cmd+Shift+PageUp` | Yes |
+| `tabs.move_right` | Move Tab Right | `Cmd+Shift+PageDown` | Yes |
 | `tabs.go_to_1` to `tabs.go_to_8` | Go to Tab 1 to 8 | `Cmd+1` to `Cmd+8` | Yes |
 | `tabs.go_to_last` | Go to Last Tab | `Cmd+9` | Yes |
 | `view.zoom_in` | Larger Text | `Cmd+=`, `Cmd+Plus` | Yes |
@@ -117,8 +121,12 @@ If you share one config between platforms, use `Mod`, which is Cmd on macOS and 
 | `rows.extend_down` | Extend Selection Down | `Shift+Down` | Yes |
 | `rows.extend_page_up` | Extend Selection a Page Up | `Shift+PageUp` | Yes |
 | `rows.extend_page_down` | Extend Selection a Page Down | `Shift+PageDown` | Yes |
+| `rows.scroll_left` | Scroll Left | `Left` | Yes |
+| `rows.scroll_right` | Scroll Right | `Right` | Yes |
 | `tabs.next` | Next Tab | `Ctrl+Shift+]`, `Ctrl+Tab` | Yes |
 | `tabs.previous` | Previous Tab | `Ctrl+Shift+[`, `Ctrl+Shift+Tab` | Yes |
+| `tabs.move_left` | Move Tab Left | `Ctrl+Shift+PageUp` | Yes |
+| `tabs.move_right` | Move Tab Right | `Ctrl+Shift+PageDown` | Yes |
 | `tabs.go_to_1` to `tabs.go_to_8` | Go to Tab 1 to 8 | `Ctrl+1` to `Ctrl+8` | Yes |
 | `tabs.go_to_last` | Go to Last Tab | `Ctrl+9` | Yes |
 | `view.zoom_in` | Larger Text | `Ctrl+=`, `Ctrl+Plus` | Yes |
@@ -169,8 +177,12 @@ If you share one config between platforms, use `Mod`, which is Cmd on macOS and 
 | `rows.extend_down` | Extend Selection Down | `Shift+Down` | Yes |
 | `rows.extend_page_up` | Extend Selection a Page Up | `Shift+PageUp` | Yes |
 | `rows.extend_page_down` | Extend Selection a Page Down | `Shift+PageDown` | Yes |
+| `rows.scroll_left` | Scroll Left | `Left` | Yes |
+| `rows.scroll_right` | Scroll Right | `Right` | Yes |
 | `tabs.next` | Next Tab | `Ctrl+Shift+]`, `Ctrl+Tab` | Yes |
 | `tabs.previous` | Previous Tab | `Ctrl+Shift+[`, `Ctrl+Shift+Tab` | Yes |
+| `tabs.move_left` | Move Tab Left | `Ctrl+Shift+PageUp` | Yes |
+| `tabs.move_right` | Move Tab Right | `Ctrl+Shift+PageDown` | Yes |
 | `tabs.go_to_1` to `tabs.go_to_8` | Go to Tab 1 to 8 | `Ctrl+1` to `Ctrl+8` | Yes |
 | `tabs.go_to_last` | Go to Last Tab | `Ctrl+9` | Yes |
 | `view.zoom_in` | Larger Text | `Ctrl+=`, `Ctrl+Plus` | Yes |

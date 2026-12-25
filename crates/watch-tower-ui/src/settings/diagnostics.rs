@@ -16,19 +16,21 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use super::SettingsView;
 use super::choice::Choice;
-use super::widgets::{SettingDef, choice_row, setting_row};
-use super::{SettingsView, page_header_style};
+use super::widgets::{PageBuilder, PageGroup, SettingDef, choice_row, setting_row};
+use crate::controls::readable;
 use crate::notice::Notice;
 use crate::state::AppState;
 use crate::style::CONTROL_WIDTH;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::live_region::LiveRegion;
+use gpui_kit::component::setting::{SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Entity, Window, div};
+use gpui_kit::{AnyElement, App, Entity, Window, div, text};
 use tracing::debug;
 use watch_tower_config::{
     LogSizeLimit, LoggingConfig, LoggingFormat, LoggingLevel, RotationType, TimestampFormat, TracingSpan,
@@ -55,24 +57,27 @@ struct TimestampInputHolder {
 }
 
 impl SettingsView {
-    pub(super) fn diagnostics_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> SettingPage {
+    pub(super) fn diagnostics_page(
+        keywords: &impl Fn(Vec<String>) -> Vec<&'static str>,
+        flat: bool,
+        cx: &App,
+    ) -> SettingPage {
         let logging = Self::logging_group(keywords, cx);
         let advanced = Self::advanced_logging_group(keywords);
-        SettingPage::new(translate!("settings-diagnostics"))
-            .header_style(&page_header_style())
-            .group(logging)
-            .group(advanced)
+        PageBuilder::new(translate!("settings-diagnostics"), flat)
+            .with_group(logging)
+            .with_group(advanced)
+            .build()
     }
 
-    fn logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> SettingGroup {
-        let group = SettingGroup::new()
-            .title(translate!("settings-logging"))
-            .item(
+    fn logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> PageGroup {
+        let group = PageGroup::new(translate!("settings-logging"))
+            .with_item(
                 SettingItem::render(|_, _, cx| Self::render_log_level_item(cx)).keywords(keywords(
                     LOG_LEVEL.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
                 )),
             )
-            .item(
+            .with_item(
                 SettingItem::render(|_, _, cx| {
                     Self::render_logging_choice(
                         "logging-rotation",
@@ -87,7 +92,7 @@ impl SettingsView {
                 )),
             );
         let group = if AppState::config(cx).logging.rotation.uses_size() {
-            group.item(
+            group.with_item(
                 SettingItem::render(|_, _, cx| {
                     Self::render_logging_choice(
                         "logging-size-limit",
@@ -105,7 +110,7 @@ impl SettingsView {
             group
         };
         group
-            .item(
+            .with_item(
                 SettingItem::render(|_, _, cx| {
                     let current = AppState::config(cx).logging.max_log_files;
                     let mut options = vec![1, 3, 5, 10, 20, 50];
@@ -125,7 +130,7 @@ impl SettingsView {
                     LOG_RETENTION.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
                 )),
             )
-            .item(
+            .with_item(
                 SettingItem::render(|_, _, cx| Self::render_log_folder_item(cx)).keywords(keywords(
                     LOG_FOLDER.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
                 )),
@@ -160,7 +165,7 @@ impl SettingsView {
 
     fn render_log_folder_item(cx: &App) -> AnyElement {
         let folder = AppState::log_folder(cx);
-        let muted = cx.theme().muted_foreground;
+        let muted = readable(cx.theme().muted_foreground, cx);
         let shown = folder.as_ref().map_or_else(
             || translate!("settings-log-folder-unknown"),
             |folder| folder.display().to_string(),
@@ -171,7 +176,7 @@ impl SettingsView {
             v_flex()
                 .w(CONTROL_WIDTH)
                 .gap_1()
-                .child(div().text_xs().text_color(muted).child(shown))
+                .child(div().text_xs().text_color(muted).child(text!(shown)))
                 .when_some(folder, |column, folder| {
                     column.child(
                         h_flex().child(
@@ -189,11 +194,10 @@ impl SettingsView {
         )
     }
 
-    fn advanced_logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingGroup {
-        SettingGroup::new()
-            .title(translate!("settings-advanced"))
-            .description(translate!("settings-advanced-description"))
-            .item(
+    fn advanced_logging_group(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> PageGroup {
+        PageGroup::new(translate!("settings-advanced"))
+            .with_description(translate!("settings-advanced-description"))
+            .with_item(
                 SettingItem::render(|_, _, cx| {
                     Self::render_logging_choice(
                         "logging-format",
@@ -207,12 +211,12 @@ impl SettingsView {
                     LOG_FORMAT.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
                 )),
             )
-            .item(
+            .with_item(
                 SettingItem::render(|_, window, cx| Self::render_timestamp_format_item(window, cx)).keywords(keywords(
                     TIMESTAMP_FORMAT.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
                 )),
             )
-            .item(
+            .with_item(
                 SettingItem::render(|_, _, cx| Self::render_span_events_item(cx)).keywords(keywords({
                     let mut terms =
                         LOG_SPANS.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]);
@@ -339,13 +343,20 @@ impl SettingsView {
             v_flex()
                 .w(CONTROL_WIDTH)
                 .gap_1()
-                .child(Input::new(&input).when(invalid, |input| input.border_color(danger)))
+                .child(
+                    Input::new(&input)
+                        .aria_label(TIMESTAMP_FORMAT.title())
+                        .when(invalid, |input| input.border_color(danger)),
+                )
                 .when(invalid, |column| {
                     column.child(
                         div()
                             .text_xs()
-                            .text_color(danger)
-                            .child(translate!("settings-log-timestamp-format-invalid")),
+                            .text_color(readable(danger, cx))
+                            .child(LiveRegion::new(
+                                "logging-timestamp-invalid",
+                                translate!("settings-log-timestamp-format-invalid"),
+                            )),
                     )
                 })
                 .child(
@@ -396,6 +407,7 @@ mod tests {
                         titles.borrow_mut().extend(terms);
                         Vec::new()
                     },
+                    false,
                     cx,
                 );
             });
@@ -423,6 +435,7 @@ mod tests {
         cx.update(gpui_kit::init);
         cx.update(|cx| cx.set_global(crate::test_support::app_state(tmp.path())));
         let (_, cx) = cx.add_window_view(|_, _| TestView);
+        cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         // The info button, the field, then the link.

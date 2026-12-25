@@ -18,6 +18,9 @@
 
 use super::choice::Choice;
 use super::menu_button::MenuButton;
+use super::page_header_style;
+use super::reveal::revealed_text;
+use crate::controls::readable;
 use crate::highlight_engine::CompiledHighlightRule;
 use crate::session::line_gutter::gutter_width;
 use crate::session::log_row::{HorizontalScroll, RowContext, RowSpec, render_row};
@@ -27,12 +30,14 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, App, SharedString, Window, div};
+use gpui_kit::{Anchor, AnyElement, App, Entity, Role, SharedString, TestSupportExt as _, Window, div, relative, text};
 use std::sync::Arc;
 use watch_tower_config::LogViewConfig;
+use watch_tower_localization::translate;
 
 pub(super) fn choice_menu(menu: PopupMenu) -> PopupMenu {
     menu.min_w(CONTROL_WIDTH)
@@ -41,6 +46,8 @@ pub(super) fn choice_menu(menu: PopupMenu) -> PopupMenu {
 }
 
 pub(super) fn choice_item(label: impl Into<SharedString>, current: bool) -> PopupMenuItem {
+    // Not `checked`: on macOS that gives the item a yes or no value, and
+    // `VoiceOver` stops at it.
     let item = PopupMenuItem::new(label);
     if current {
         item.icon(IconName::Check)
@@ -56,6 +63,111 @@ pub(super) const PREVIEW_WARNING: &str = "2026-12-04T09:00:32Z WARN  [db] slow q
 pub(super) const PREVIEW_FORMATTED: &str =
     "2026-12-04T09:00:33Z INFO  [job]\tstatus=\u{1b}[32mok\u{1b}[0m\tduration=\u{1b}[1;33m42ms\u{1b}[0m";
 pub(super) const PREVIEW_SAMPLES: [&str; 4] = [PREVIEW_SAMPLE, PREVIEW_WARNING, PREVIEW_BEFORE, PREVIEW_AFTER];
+
+/// Builds a page from its groups.
+///
+/// The page is a list that only has the groups in view, and the sidebar lists
+/// the titled ones below the page. Neither works with assistive technology: it
+/// can't reach what isn't there, and it deselects the page's row on moving to a
+/// group, which arrives as a click that folds the page. A `flat` page is one
+/// group, with each title drawn as an item.
+pub(super) struct PageBuilder {
+    page: SettingPage,
+    flat: bool,
+    items: Vec<SettingItem>,
+}
+
+impl PageBuilder {
+    pub(super) fn new(title: String, flat: bool) -> Self {
+        Self {
+            page: SettingPage::new(title).header_style(&page_header_style()),
+            flat,
+            items: Vec::new(),
+        }
+    }
+
+    pub(super) fn with_group(mut self, group: PageGroup) -> Self {
+        let PageGroup {
+            title,
+            description,
+            items,
+        } = group;
+        if !self.flat {
+            let mut group = SettingGroup::new().items(items);
+            if let Some(title) = title {
+                group = group.title(title);
+            }
+            if let Some(description) = description {
+                group = group.description(description);
+            }
+            self.page = self.page.group(group);
+            return self;
+        }
+        if let Some(title) = title {
+            let mut keywords: Vec<SharedString> = Vec::new();
+            for item in &items {
+                if let SettingItem::Element { keywords: own, .. } = item {
+                    keywords.extend(own.iter().cloned());
+                }
+            }
+            let first = self.items.is_empty();
+            let heading = SettingItem::render(move |_, _, cx| group_heading(&title, description.clone(), first, cx));
+            self.items.push(heading.keywords(keywords));
+        }
+        self.items.extend(items);
+        self
+    }
+
+    pub(super) fn build(self) -> SettingPage {
+        if self.flat {
+            self.page.group(SettingGroup::new().items(self.items))
+        } else {
+            self.page
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PageGroup {
+    title: Option<String>,
+    description: Option<String>,
+    items: Vec<SettingItem>,
+}
+
+impl PageGroup {
+    pub(super) fn new(title: String) -> Self {
+        Self {
+            title: Some(title),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn with_description(mut self, description: String) -> Self {
+        self.description = Some(description);
+        self
+    }
+
+    pub(super) fn with_item(mut self, item: SettingItem) -> Self {
+        self.items.push(item);
+        self
+    }
+}
+
+fn group_heading(title: &str, description: Option<String>, first: bool, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    v_flex()
+        .gap_1()
+        .when(!first, Styled::pt_4)
+        .text_color(muted)
+        .line_height(relative(1.25))
+        .child(
+            revealed_text("group-heading", Role::Heading, title.to_owned())
+                .aria_level(2)
+                .test_support(),
+        )
+        .children(description.map(|description| Label::new(description).text_sm().text_color(muted)))
+        .into_any_element()
+}
 
 #[derive(Clone)]
 pub(super) struct SettingDef {
@@ -79,12 +191,11 @@ impl SettingDef {
     }
 
     pub(super) fn title(&self) -> String {
-        watch_tower_localization::translate(self.title_key, None)
+        translate(self.title_key, None)
     }
 
     pub(super) fn description(&self) -> Option<String> {
-        self.description_key
-            .map(|key| watch_tower_localization::translate(key, None))
+        self.description_key.map(|key| translate(key, None))
     }
 
     pub(super) fn terms(&self, context: &[String]) -> Vec<String> {
@@ -104,9 +215,53 @@ pub(super) fn setting_row(
     description: impl Into<Option<String>>,
     control: impl IntoElement,
 ) -> AnyElement {
-    let details = description
-        .into()
-        .map(|description| setting_details(&title, description));
+    SettingRow {
+        title,
+        description: description.into(),
+        control: control.into_any_element(),
+    }
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct SettingRow {
+    title: String,
+    description: Option<String>,
+    control: AnyElement,
+}
+
+impl RenderOnce for SettingRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            title,
+            description,
+            control,
+        } = self;
+        let expanded = window.use_keyed_state(
+            SharedString::from(format!("setting-expanded-{title}")),
+            cx,
+            |_, _| false,
+        );
+        let below = description
+            .clone()
+            .filter(|_| *expanded.read(cx))
+            .map(|description| {
+                div()
+                    .text_xs()
+                    .text_color(readable(cx.theme().muted_foreground, cx))
+                    .child(text!(description))
+            });
+        let details = description.map(|description| setting_details(&title, description, expanded, cx));
+        v_flex()
+            .id(SharedString::from(format!("setting-{title}")))
+            .w_full()
+            .gap_1()
+            .child(setting_header(title, details, control))
+            .children(below)
+    }
+}
+
+fn setting_header(title: String, details: Option<HoverCard>, control: AnyElement) -> impl IntoElement {
     h_flex()
         .w_full()
         .justify_between()
@@ -118,19 +273,21 @@ pub(super) fn setting_row(
                 .min_w_0()
                 .gap_1()
                 .items_center()
-                .child(Label::new(title).text_sm())
+                .child(revealed_text("setting-title", Role::Label, title).text_sm())
                 .children(details),
         )
         .child(div().flex_shrink_0().child(control))
-        .into_any_element()
 }
 
-fn setting_details(title: &str, description: String) -> HoverCard {
+fn setting_details(title: &str, description: String, expanded: Entity<bool>, cx: &App) -> HoverCard {
+    let is_expanded = *expanded.read(cx);
     let info = Button::new(SharedString::from(format!("setting-info-{title}")))
         .icon(IconName::Info)
         .ghost()
         .xsmall()
-        .accessibility_label(description.clone());
+        .accessibility_label(translate!("settings-about-setting", { "setting" => title }))
+        .aria_expanded(is_expanded)
+        .on_click(move |_, _, cx| expanded.write(cx, !is_expanded));
     HoverCard::new(SharedString::from(format!("setting-details-{title}")))
         .anchor(Anchor::TopLeft)
         .open_delay(DETAILS_DELAY)
@@ -265,6 +422,8 @@ pub(super) fn render_preview(
                 },
                 &row_cx,
             )
+            .role(Role::Label)
+            .aria_label((*text).to_owned())
             .into_any_element()
         })
         .collect();
@@ -317,6 +476,7 @@ mod tests {
             .block_test(opening)
             .expect("the window opens");
         let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });

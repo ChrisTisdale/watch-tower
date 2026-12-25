@@ -25,8 +25,9 @@ use crate::app::pending_drop::{self, Proposal};
 use crate::app::status_bar::{render_status_bar, updated_label};
 use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
-    ActivateTab7, ActivateTab8, ClearRecentFiles, CloseActiveTab, JumpToBottom, JumpToTop, MoveTabToNewWindow, NextTab,
-    OpenFile, OpenInTextEditor, OpenRecentFile, PreviousTab, RemoveRecentFile, SearchAllFiles, ToggleTailFollow,
+    ActivateTab7, ActivateTab8, ClearRecentFiles, CloseActiveTab, JumpToBottom, JumpToTop, MoveTabLeft, MoveTabRight,
+    MoveTabToNewWindow, NextTab, OpenFile, OpenInTextEditor, OpenRecentFile, PreviousTab, RemoveRecentFile,
+    SearchAllFiles, ToggleTailFollow,
 };
 use crate::controls::display_path;
 use crate::notice::{Notice, NoticeTimeout};
@@ -349,6 +350,16 @@ pub const fn target_tab(target: TabTarget, current: usize, count: usize) -> Opti
         TabTarget::Index(ix) if ix < count => Some(ix),
         TabTarget::Index(_) => None,
         TabTarget::Last => Some(count - 1),
+    }
+}
+
+const fn shifted_tab(ix: usize, count: usize, left: bool) -> Option<usize> {
+    if left {
+        ix.checked_sub(1)
+    } else if ix + 1 < count {
+        Some(ix + 1)
+    } else {
+        None
     }
 }
 
@@ -1255,6 +1266,32 @@ impl WatchTower {
         cx.notify();
     }
 
+    fn shift_tab(&self, left: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.active_panel else {
+            return;
+        };
+        let groups = self.tab_groups(cx);
+        let Some(group) = groups.iter().find(|group| group.panels.contains(&panel)) else {
+            return;
+        };
+        let node = self
+            .dock_area
+            .read(cx)
+            .layout(DockPlacement::Center)
+            .and_then(|tree| tree.find_panel_node(panel));
+        let (Some(node), Some(ix)) = (node, shifted_tab(group.active_ix, group.panels.len(), left)) else {
+            return;
+        };
+        let target = InsertTarget::Tabs {
+            node,
+            ix: Some(ix),
+            activate: true,
+        };
+        self.dock_area
+            .update(cx, |area, cx| area.move_panel(panel, target, window, cx));
+        cx.notify();
+    }
+
     /// Moves the focus to a tab that was just shown, as clicking it does, and
     /// makes it the active one. An open dialog keeps the focus.
     fn focus_tab(&mut self, panel: PanelId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1733,6 +1770,8 @@ impl WatchTower {
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.switch_tab(TabTarget::Previous, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &MoveTabLeft, window, cx| this.shift_tab(true, window, cx)))
+            .on_action(cx.listener(|this, _: &MoveTabRight, window, cx| this.shift_tab(false, window, cx)))
             .on_action(
                 cx.listener(|this, _: &ActivateTab1, window, cx| this.switch_tab(TabTarget::Index(0), window, cx)),
             )
@@ -1938,7 +1977,9 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
 
 #[cfg(test)]
 mod tests {
-    use super::{TabGroup, TabTarget, WatchTower, choose_active_panel, displayed_panels, file_key, target_tab};
+    use super::{
+        TabGroup, TabTarget, WatchTower, choose_active_panel, displayed_panels, file_key, shifted_tab, target_tab,
+    };
     use crate::commands::actions::{CloseActiveTab, OpenInTextEditor, SearchAllFiles};
     use crate::controls::display_file_name;
     use crate::search::all_files::AllFilesSearch;
@@ -1972,6 +2013,7 @@ mod tests {
             app = Some(view.clone());
             Root::new(view, window, cx)
         });
+        cx.simulate_accessibility_activation();
         let app = app.expect("the window was built");
         cx.update(|window, _| window.activate_window());
         app.update_in(cx, |app, window, cx| {
@@ -2022,6 +2064,7 @@ mod tests {
             app = Some(view.clone());
             Root::new(view, window, cx)
         });
+        cx.simulate_accessibility_activation();
         let app = app.expect("the window was built");
         cx.update(|window, _| window.activate_window());
         for name in names {
@@ -2101,6 +2144,10 @@ mod tests {
         assert!(open_names(&app, cx).is_empty(), "the last tab closes too");
     }
 
+    fn in_tab_finder(row: &gpui_kit::test::ElementSnapshot) -> bool {
+        row.path().contains(&"tab-finder-list".into())
+    }
+
     #[gpui_kit::test]
     fn the_tab_list_shows_every_tab_and_opens_the_one_chosen(cx: &mut TestAppContext) {
         use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -2112,6 +2159,7 @@ mod tests {
             window
                 .find_all_by_role(gpui_kit::Role::ListBoxOption)
                 .iter()
+                .filter(|row| in_tab_finder(row))
                 .map(|row| (row.label().map(str::to_owned), row.selected()))
                 .collect::<Vec<_>>()
         });
@@ -2143,12 +2191,50 @@ mod tests {
         cx.run_until_parked();
         let rows = cx.update(|window, cx| {
             window.render_frame(cx);
-            window.find_all_by_role(gpui_kit::Role::ListBoxOption).len()
+            window
+                .find_all_by_role(gpui_kit::Role::ListBoxOption)
+                .iter()
+                .filter(|row| in_tab_finder(row))
+                .count()
         });
         assert_eq!(rows, 1);
         cx.update(|window, cx| window.press("enter", cx));
         cx.run_until_parked();
         assert_eq!(selected_tab(cx), Some(1));
+    }
+
+    #[gpui_kit::test]
+    fn arrow_keys_choose_a_tab_in_the_tab_list(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        let named = (watch_tower_localization::translate!("tab-list-label"), 3);
+        assert!(cx.update(crate::test_support::list_sizes).contains(&named));
+        click(cx, "tab-list");
+        let sizes = cx.update(crate::test_support::list_sizes);
+        assert_eq!(
+            sizes.iter().filter(|size| **size == named).count(),
+            2,
+            "{sizes:?}"
+        );
+        for key in ["up", "up", "up", "down", "enter"] {
+            cx.update(|window, cx| window.press(key, cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(selected_tab(cx), Some(1));
+    }
+
+    #[gpui_kit::test]
+    fn the_active_tab_moves_along_the_strip_by_command(cx: &mut TestAppContext) {
+        use crate::commands::actions::{MoveTabLeft, MoveTabRight};
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log", "c.log"]);
+        cx.dispatch_action(MoveTabLeft);
+        assert_eq!(tab_order(cx), ["a.log", "c.log", "b.log"]);
+        assert_eq!(selected_tab(cx), Some(1), "it stays shown");
+        cx.dispatch_action(MoveTabRight);
+        cx.dispatch_action(MoveTabRight);
+        assert_eq!(tab_order(cx), ["a.log", "b.log", "c.log"]);
     }
 
     #[gpui_kit::test]
@@ -2350,6 +2436,20 @@ mod tests {
         #[case] expected: Option<usize>,
     ) {
         assert_eq!(target_tab(target, current, count), expected);
+    }
+
+    #[rstest]
+    #[case(1, 3, true, Some(0))]
+    #[case(1, 3, false, Some(2))]
+    #[case(0, 3, true, None)]
+    #[case(2, 3, false, None)]
+    fn a_tab_moves_one_place_and_stops_at_the_ends(
+        #[case] ix: usize,
+        #[case] count: usize,
+        #[case] left: bool,
+        #[case] expected: Option<usize>,
+    ) {
+        assert_eq!(shifted_tab(ix, count, left), expected);
     }
 
     #[test]

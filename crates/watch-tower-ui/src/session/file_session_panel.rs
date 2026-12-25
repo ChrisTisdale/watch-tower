@@ -20,7 +20,7 @@ use crate::commands::actions::{
     CopyAllResults, FocusSearch, JumpToBottom, JumpToTop, NextMatch, PreviousMatch, ToggleCaseSensitive,
     ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow,
 };
-use crate::controls::{display_file_name, display_path, short_path, toggle_button, toolbar_button};
+use crate::controls::{display_file_name, display_path, highlighted_button, short_path, toggle_button, toolbar_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::search::bar::SearchScope;
 use crate::search::pane::{AllFilesToggled, SavedSearch, SearchPane};
@@ -39,8 +39,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt as _, App, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Window, div,
-    px, relative,
+    Animation, AnimationExt as _, App, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, SharedString,
+    Window, div, px, relative,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -421,6 +421,7 @@ impl FileSessionPanel {
         let muted = ensure_contrast(theme.muted_foreground, theme.tab_bar, MIN_TEXT_CONTRAST);
         let narrow = window.viewport_size().width < NARROW_WINDOW_WIDTH;
         let full_path = display_path(&self.path);
+        let tooltip_path = full_path.clone();
         let shown_path = if narrow {
             self.title.to_string()
         } else {
@@ -449,7 +450,9 @@ impl FileSessionPanel {
                     .text_ellipsis()
                     .text_sm()
                     .text_color(muted)
-                    .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
+                    .tooltip(move |window, cx| Tooltip::new(tooltip_path.clone()).build(window, cx))
+                    .role(Role::Label)
+                    .aria_label(full_path)
                     .child(shown_path),
             )
             .child(
@@ -461,7 +464,7 @@ impl FileSessionPanel {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_follow(cx))),
             )
             .child(
-                toggle_button(Button::new("session-pause"), paused, cx)
+                highlighted_button(Button::new("session-pause"), paused, cx)
                     .icon(pause_icon)
                     .when(!narrow, |b| b.label(pause_label.clone()))
                     .accessibility_label(pause_label)
@@ -492,6 +495,9 @@ impl FileSessionPanel {
     fn render_progress(cx: &Context<Self>) -> impl IntoElement {
         let primary = cx.theme().primary;
         div()
+            .id("indexing-progress-bar")
+            .role(Role::ProgressIndicator)
+            .aria_label(translate!("status-indexing"))
             .w_full()
             .h(px(2.0))
             .flex_shrink_0()
@@ -655,6 +661,7 @@ mod tests {
         });
         let path = path.to_path_buf();
         let (panel, cx) = cx.add_window_view(|window, cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
+        cx.simulate_accessibility_activation();
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         (panel, cx)
@@ -693,15 +700,16 @@ mod tests {
         std::fs::write(&path, "one\ntwo\n").expect("write the log");
         let (panel, cx) = open_panel(cx, &path);
         assert_eq!(lines(&panel, cx), 2);
-        assert_eq!(pressed(cx, "session-pause"), Some(false));
+        let label = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.find("session-pause").label().map(str::to_owned)
+            })
+        };
+        assert_eq!(label(cx), Some(translate!("monitoring-pause")));
 
         click(cx, "session-pause");
-        assert_eq!(pressed(cx, "session-pause"), Some(true));
-        let label = cx.update(|window, cx| {
-            window.render_frame(cx);
-            window.find("session-pause").label().map(str::to_owned)
-        });
-        assert_eq!(label, Some(translate!("monitoring-resume")));
+        assert_eq!(label(cx), Some(translate!("monitoring-resume")));
         append(&path, cx, "three\n");
         assert_eq!(lines(&panel, cx), 2, "paused");
 
@@ -804,6 +812,7 @@ mod tests {
             cx.set_global(crate::test_support::app_state(tmp.path()));
         });
         let (panel, cx) = cx.add_window_view(|window, cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
+        cx.simulate_accessibility_activation();
         let (tab, log, search) = panel.read_with(cx, |panel, cx| {
             (
                 panel.focus_handle(cx),
@@ -1262,6 +1271,36 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(focused_stop(&panel, cx).as_ref(), Some(expected));
         }
+    }
+
+    #[gpui_kit::test]
+    fn log_rows_are_options_that_say_their_text_and_place(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestQueryExt as _;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), "first\n\nthird\n");
+        focus_log(&panel, cx);
+        press(cx, "home");
+        let rows: Vec<(String, Option<bool>)> = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(gpui_kit::Role::ListBoxOption)
+                .iter()
+                .map(|row| (row.label().unwrap_or_default().to_owned(), row.selected()))
+                .collect()
+        });
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(rows[0].0.contains("first") && rows[0].0.ends_with("line 1"));
+        assert_eq!(
+            rows[1].0,
+            translate!("log-row-label-empty", { "line" => "2" })
+        );
+        assert_eq!(rows[0].1, Some(true), "the row at the cursor");
+        assert_eq!(rows[2].1, Some(false));
+        let sizes = cx.update(crate::test_support::list_sizes);
+        assert!(
+            sizes.contains(&(translate!("log-view-label"), 3)),
+            "{sizes:?}"
+        );
     }
 
     #[gpui_kit::test]

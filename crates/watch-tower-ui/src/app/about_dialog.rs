@@ -17,10 +17,11 @@
  */
 
 use crate::app::license_dialog;
+use crate::controls::readable;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, FontWeight, Image, ImageFormat, Window, div, img, px};
+use gpui_kit::{App, FontWeight, Image, ImageFormat, Window, div, img, px, text};
 use std::sync::Arc;
 use tracing::debug;
 use watch_tower_localization::translate;
@@ -35,51 +36,44 @@ const BUG_REPORT_URL: &str = concat!(
 
 pub fn open(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, _, cx| {
-        dialog.w(px(DIALOG_WIDTH)).centered().child(content(cx))
+        dialog
+            .w(px(DIALOG_WIDTH))
+            .centered()
+            .title(translate!("about-title"))
+            .child(content(cx))
     });
 }
 
 fn content(cx: &App) -> impl IntoElement {
     const PNG: &[u8] = include_bytes!("../../../../resources/icons/watch-tower.png");
     let icon = Arc::new(Image::from_bytes(ImageFormat::Png, PNG.to_vec()));
-    let muted = cx.theme().muted_foreground;
+    let muted = readable(cx.theme().muted_foreground, cx);
 
     v_flex()
         .w_full()
         .items_center()
         .gap_1()
         .pb_2()
-        // Drawn here, not as the dialog's title, which can't be centered.
-        .child(
-            div()
-                .mb_2()
-                .text_base()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(translate!("about-title")),
-        )
         .child(img(icon).size(px(ICON_SIZE)).mb_2())
         .child(
             div()
                 .text_xl()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(translate!("app-name")),
+                .child(text!(translate!("app-name"))),
         )
-        .child(
-            div()
-                .text_sm()
-                .text_color(muted)
-                .child(translate!("about-version", { "version" => env!("CARGO_PKG_VERSION") })),
-        )
-        .child(div().text_xs().text_color(muted).child(translate!(
+        .child(div().text_sm().text_color(muted).child(text!(
+            translate!("about-version", { "version" => env!("CARGO_PKG_VERSION") })
+        )))
+        .child(div().text_xs().text_color(muted).child(text!(translate!(
             "about-copyright",
             { "year" => COPYRIGHT_YEAR, "author" => env!("CARGO_PKG_AUTHORS") }
-        )))
+        ))))
         .child(
             div()
                 .pt_2()
                 .text_center()
                 .text_sm()
-                .child(translate!("about-description")),
+                .child(text!(translate!("about-description"))),
         )
         .child(
             h_flex()
@@ -126,6 +120,7 @@ mod tests {
             let host = cx.new(|_| Host);
             Root::new(host, window, cx)
         });
+        cx.simulate_accessibility_activation();
         cx.update(open);
         settle(cx);
         cx

@@ -18,11 +18,11 @@
 
 use crate::commands::actions::{
     CopySelection, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp,
-    JumpToBottom, JumpToTop, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow,
-    SelectPreviousPage, SelectPreviousRow, ToggleTailFollow,
+    JumpToBottom, JumpToTop, ScrollLeft, ScrollRight, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage,
+    SelectNextRow, SelectPreviousPage, SelectPreviousRow, ToggleTailFollow,
 };
 use crate::commands::registry::LOG_VIEW_CONTEXT;
-use crate::controls::{display_file_name, focus_outline};
+use crate::controls::{announcement, display_file_name, focus_outline};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast, match_ranges};
 use crate::search::bar::SearchScope;
 use crate::session::clipboard::finish_copy;
@@ -30,19 +30,20 @@ use crate::session::file_buffer::FileBufferModel;
 use crate::session::line_gutter::gutter_width;
 use crate::session::line_render::shown_text;
 use crate::session::log_row::{
-    HorizontalScroll, RestrictScrollAxis as _, RowContext, RowSpec, is_measure_pass, render_row,
+    HorizontalScroll, RestrictScrollAxis as _, RowAccess, RowContext, RowSpec, is_measure_pass, list_option, render_row,
 };
 use crate::session::row_selection::{Movement, RowSelection};
 use crate::state::AppState;
 use crate::style::{ContentMetrics, whole_rows};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, Entity, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Role,
     ScrollEvent, ScrollStrategy, Size, Task, TestSupportExt as _, UniformList, UniformListScrollHandle, Window, div,
-    px, uniform_list,
+    px, text, uniform_list,
 };
 use std::cell::Cell;
 use std::ops::Range;
@@ -51,7 +52,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, trace};
 use watch_tower_config::error_field;
-use watch_tower_localization::{isolate, translate};
+use watch_tower_localization::{format_line_number, isolate, translate};
 use watch_tower_search::RegexMatcher;
 use watch_tower_tail::{MAX_COPY_BYTES, ReadProblem};
 
@@ -227,6 +228,17 @@ pub fn search_ranges(matcher: Option<&SearchMatcher>, text: &str) -> Vec<Range<u
     matcher.map_or_else(Vec::new, |matcher| match_ranges(matcher, text))
 }
 
+fn row_label(loaded: bool, text: &str, line_number: usize) -> String {
+    let line = format_line_number(line_number);
+    if !loaded {
+        translate!("log-row-label-loading", { "line" => line })
+    } else if text.trim().is_empty() {
+        translate!("log-row-label-empty", { "line" => line })
+    } else {
+        translate!("log-row-label", { "text" => isolate(text), "line" => line })
+    }
+}
+
 #[derive(Debug)]
 pub struct LogOutputView {
     buffer: Entity<FileBufferModel>,
@@ -244,6 +256,7 @@ pub struct LogOutputView {
     scrollbar_moved: Rc<Cell<bool>>,
     highlights: SearchHighlights,
     copy_task: Option<Task<()>>,
+    follow_change: Option<bool>,
 }
 
 impl LogOutputView {
@@ -311,6 +324,7 @@ impl LogOutputView {
             scrollbar_moved: Rc::default(),
             highlights: SearchHighlights::default(),
             copy_task: None,
+            follow_change: None,
         }
     }
 
@@ -370,6 +384,7 @@ impl LogOutputView {
             return;
         }
         self.follow_tail = follow;
+        self.follow_change = Some(follow);
         if follow {
             self.paused_at = None;
             self.scroll_to_end(cx);
@@ -398,6 +413,7 @@ impl LogOutputView {
             FollowChange::Stop => {
                 debug!("Scrolled away from the end; no longer following");
                 self.follow_tail = false;
+                self.follow_change = Some(false);
                 self.stopped_by_scroll = true;
                 self.paused_at = Some(self.buffer.read(cx).len());
                 // A scroll to the end queued by a write must not undo the user's.
@@ -407,6 +423,7 @@ impl LogOutputView {
             FollowChange::Resume => {
                 debug!("Scrolled back to the end; following again");
                 self.follow_tail = true;
+                self.follow_change = Some(true);
                 self.stopped_by_scroll = false;
                 self.paused_at = None;
                 true
@@ -541,6 +558,13 @@ impl LogOutputView {
         whole_rows(offset, row_height)
     }
 
+    fn scroll_columns(&self, left: bool, window: &Window, cx: &mut Context<Self>) {
+        let advance = ContentMetrics::current(window, cx).char_advance;
+        if self.h_scroll.scroll_by_columns(left, advance) {
+            cx.notify();
+        }
+    }
+
     fn move_cursor(&mut self, movement: Movement, extend: bool, window: &Window, cx: &mut Context<Self>) {
         let row_height = ContentMetrics::current(window, cx).row_height;
         let count = self.buffer.read(cx).len();
@@ -598,6 +622,15 @@ impl LogOutputView {
         )
     }
 
+    fn follow_status(&self) -> impl IntoElement {
+        let status = match self.follow_change {
+            None => String::new(),
+            Some(true) => translate!("follow-on"),
+            Some(false) => translate!("follow-off"),
+        };
+        announcement("follow-status", status)
+    }
+
     fn error_banner(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let model = self.buffer.read(cx);
         let error = model.last_error()?;
@@ -628,21 +661,24 @@ impl LogOutputView {
                         .flex_1()
                         .min_w_0()
                         .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ensure_contrast(
-                                    theme.danger,
-                                    theme.background,
-                                    MIN_TEXT_CONTRAST,
-                                ))
-                                .child(translate!("file-read-error", { "name" => name, "error" => reason })),
+                            LiveRegion::new(
+                                "file-read-error-text",
+                                translate!("file-read-error", { "name" => name, "error" => reason }),
+                            )
+                            .assertive()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ensure_contrast(
+                                theme.danger,
+                                theme.background,
+                                MIN_TEXT_CONTRAST,
+                            )),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(muted)
-                                .child(translate!("file-read-error-retry-hint")),
+                                .child(text!(translate!("file-read-error-retry-hint"))),
                         ),
                 )
                 .child(
@@ -692,17 +728,18 @@ impl LogOutputView {
                     div()
                         .text_base()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(title),
+                        .child(text!(title)),
                 )
-                .child(div().text_sm().text_color(muted).child(detail)),
+                .child(div().text_sm().text_color(muted).child(text!(detail))),
         )
     }
 
-    fn container(&self, cx: &Context<Self>) -> impl ParentElement + IntoElement {
+    fn container(&self, line_count: usize, cx: &Context<Self>) -> impl ParentElement + IntoElement {
         div()
             .id("log-output-container")
             .role(Role::ListBox)
             .aria_label(translate!("log-view-label"))
+            .aria_size_of_set(line_count)
             .key_context(LOG_VIEW_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
@@ -756,6 +793,8 @@ impl LogOutputView {
                     this.move_cursor(Movement::PageDown, true, window, cx);
                 }),
             )
+            .on_action(cx.listener(|this, _: &ScrollLeft, window, cx| this.scroll_columns(true, window, cx)))
+            .on_action(cx.listener(|this, _: &ScrollRight, window, cx| this.scroll_columns(false, window, cx)))
             .children(self.error_banner(cx))
     }
 }
@@ -767,10 +806,10 @@ impl Focusable for LogOutputView {
 }
 
 impl LogOutputView {
-    fn current_flash(&mut self, window: &Window) -> Option<FlashFrame> {
+    fn current_flash(&mut self, window: &Window, cx: &App) -> Option<FlashFrame> {
         let flash = self.flash_row.as_ref().and_then(|flash| {
             let opacity = flash_opacity(flash.started.elapsed());
-            if opacity.is_some() {
+            if opacity.is_some() && !cx.reduce_motion() {
                 window.request_animation_frame();
             }
             opacity.map(|opacity| FlashFrame {
@@ -824,20 +863,34 @@ impl LogOutputView {
                         let row = row_cx.prepare(shown.as_deref().unwrap_or_default());
                         widest = widest.max(row_cx.text_width(&row.line));
                         let search = search_ranges(view.highlights.shown(), &row.line.text);
+                        let access = RowAccess {
+                            label: row_label(raw.is_some(), &row.line.text, ix + 1),
+                            description: None,
+                            index: ix,
+                            selected: view.selection.contains(ix),
+                            cursor: view.selection.cursor == Some(ix),
+                        };
                         let spec = RowSpec {
                             id: ("log-row", ix).into(),
                             line_number: ix + 1,
                             line: row.line,
                             style: row.style,
-                            selected: view.selection.contains(ix),
-                            cursor: view.selection.cursor == Some(ix),
+                            selected: access.selected,
+                            cursor: access.cursor,
                             flash: flash
                                 .as_ref()
                                 .and_then(|frame| (frame.row == ix).then_some(frame.opacity)),
                             search,
                             current_search: None,
                         };
-                        render_row(spec, &row_cx)
+                        let log = cx.entity();
+                        let choose = move |window: &mut Window, cx: &mut App| {
+                            log.update(cx, |this, cx| {
+                                window.focus(&this.focus_handle, cx);
+                                this.handle_row_click(ix, false, false, cx);
+                            });
+                        };
+                        list_option(render_row(spec, &row_cx), access, choose)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -887,10 +940,10 @@ impl Render for LogOutputView {
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
         let focused = self.focus_handle.contains_focused(window, cx);
-        let flash = self.current_flash(window);
+        let flash = self.current_flash(window, cx);
         let list = self.render_list(line_count, metrics, gutter, focused, flash, cx);
 
-        self.container(cx).child(
+        self.container(line_count, cx).child(
             div()
                 .flex_1()
                 .min_h_0()
@@ -931,6 +984,7 @@ impl Render for LogOutputView {
                         .child(Scrollbar::horizontal(&self.h_scroll)),
                 )
                 .children(self.empty_message(cx))
+                .child(self.follow_status())
                 .children(self.resume_control(line_count, cx))
                 .children(focus_outline(focused, cx)),
         )

@@ -16,17 +16,24 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::style::{NOTICE_WIDTH, STATUS_BAR_HEIGHT};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::notification::{Notification, NotificationType};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, Theme, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, App, SharedString, Window, div, px};
+use gpui_kit::{
+    Anchor, AnyElement, App, Bounds, FocusHandle, Pixels, Rems, SharedString, Window, canvas, div, px, text,
+};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use watch_tower_localization::translate;
+use watch_tower_localization::{isolate, translate};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeTimeout {
     After(Duration),
@@ -57,6 +64,24 @@ pub struct Notice {
 }
 
 struct NoticeId;
+
+/// Matches the library's own notice text, which assistive technology can't
+/// read.
+const TEXT_LINE_HEIGHT: Rems = Rems(1.25);
+
+const IN_USE_RECHECK: Duration = Duration::from_secs(1);
+
+#[derive(Clone)]
+struct Usage {
+    focus: FocusHandle,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Usage {
+    fn in_use(&self, window: &Window, cx: &App) -> bool {
+        self.bounds.get().contains(&window.mouse_position()) || self.focus.contains_focused(window, cx)
+    }
+}
 
 impl FluentBuilder for Notice {}
 
@@ -148,20 +173,65 @@ impl Notice {
             actions,
         } = self;
         let details_open = Rc::new(Cell::new(false));
+        let usage = Usage {
+            focus: cx.focus_handle(),
+            bounds: Rc::default(),
+        };
         let notification = Notification::new()
             .id1::<NoticeId>(key.clone())
-            .message(message)
             .placement(Anchor::BottomRight)
             .autohide(false)
             .when_some(kind, Notification::with_type)
-            .when_some(title, Notification::title)
-            .content(move |_, _, cx| render_buttons(&actions, details.as_ref(), &details_open, cx));
+            .content({
+                let usage = usage.clone();
+                move |_, _, cx| {
+                    let urgent = matches!(kind, Some(NotificationType::Error));
+                    let line = |id: &'static str, text: &SharedString| {
+                        LiveRegion::new(id, text.clone())
+                            .when(urgent, LiveRegion::assertive)
+                            .text_sm()
+                            .line_height(TEXT_LINE_HEIGHT)
+                    };
+                    let bounds = Rc::clone(&usage.bounds);
+                    div()
+                        .id("notice-content")
+                        .track_focus(&usage.focus)
+                        // Pressing the notice must not take the focus from the log.
+                        .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                        .relative()
+                        .child(
+                            canvas(move |area, _, _| bounds.set(area), |_, (), _, _| {})
+                                .absolute()
+                                .size_full(),
+                        )
+                        .children(
+                            title
+                                .as_ref()
+                                .map(|title| line("notice-title", title).font_semibold()),
+                        )
+                        .child(line("notice-message", &message))
+                        .child(render_buttons(
+                            &message,
+                            &actions,
+                            details.as_ref(),
+                            &details_open,
+                            cx,
+                        ))
+                        .into_any_element()
+                }
+            });
         window.push_notification(notification, cx);
 
         if let NoticeTimeout::After(timeout) = timeout {
             window
                 .spawn(cx, async move |cx| {
                     cx.background_executor().timer(timeout).await;
+                    while cx
+                        .update(|window, cx| usage.in_use(window, cx))
+                        .unwrap_or_default()
+                    {
+                        cx.background_executor().timer(IN_USE_RECHECK).await;
+                    }
                     cx.update(|window, cx| window.remove_notification1::<NoticeId>(key, cx))
                         .ok();
                 })
@@ -171,12 +241,15 @@ impl Notice {
 }
 
 fn render_buttons(
+    message: &SharedString,
     actions: &[NoticeAction],
     details: Option<&SharedString>,
     details_open: &Rc<Cell<bool>>,
     cx: &Context<Notification>,
 ) -> AnyElement {
     let open = details_open.get();
+    let spoken =
+        |button: &str| translate!("notice-button-label", { "button" => button, "message" => isolate(message) });
     let buttons = actions.iter().map(|action| {
         let run = Rc::clone(&action.run);
         let closes = action.closes;
@@ -184,6 +257,7 @@ fn render_buttons(
             .small()
             .outline()
             .label(action.label.clone())
+            .accessibility_label(spoken(&action.label))
             .on_click(cx.listener(move |notification, _, window, cx| {
                 run(window, cx);
                 if closes {
@@ -206,7 +280,9 @@ fn render_buttons(
                             .small()
                             .ghost()
                             .label(translate!("notice-details"))
+                            .accessibility_label(spoken(&translate!("notice-details")))
                             .selected(open)
+                            .aria_expanded(open)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 details_open.set(!details_open.get());
                                 cx.notify();
@@ -218,6 +294,7 @@ fn render_buttons(
                         .small()
                         .ghost()
                         .label(translate!("notice-dismiss"))
+                        .accessibility_label(spoken(&translate!("notice-dismiss")))
                         .on_click(cx.listener(|notification, _, window, cx| notification.dismiss(window, cx))),
                 ),
         )
@@ -226,9 +303,13 @@ fn render_buttons(
                 div()
                     .id("notice-details-text")
                     .font_family(cx.theme().mono_font_family.clone())
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(details.clone()),
+                    .text_xs()
+                    .text_color(ensure_contrast(
+                        cx.theme().muted_foreground,
+                        cx.theme().popover,
+                        MIN_TEXT_CONTRAST,
+                    ))
+                    .child(text!(details.clone())),
             )
         })
         .into_any_element()
@@ -240,7 +321,8 @@ mod tests {
     use crate::test_support::assert_controls_are_named;
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::prelude::*;
-    use gpui_kit::{TestAppContext, VisualTestContext, Window, div};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, Window, div, point, px};
     use std::time::Duration;
 
     struct Blank;
@@ -257,6 +339,7 @@ mod tests {
             let view = cx.new(|_| Blank);
             Root::new(view, window, cx)
         });
+        cx.simulate_accessibility_activation();
         cx
     }
 
@@ -340,5 +423,27 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.update(assert_controls_are_named) >= 3);
+    }
+
+    #[gpui_kit::test]
+    fn a_notice_in_use_stays_past_its_timeout(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        cx.update(|window, cx| {
+            Notice::plain("brief").show(window, cx);
+            window.render_frame(cx);
+        });
+        wait(cx, Duration::from_secs(1));
+        let button = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("notice-dismiss").bounds().center()
+        });
+        cx.simulate_mouse_move(button, None, Modifiers::default());
+        wait(cx, Duration::from_secs(30));
+        assert_eq!(shown(cx), 1, "the pointer is over it");
+
+        cx.simulate_mouse_move(point(px(1.0), px(1.0)), None, Modifiers::default());
+        wait(cx, Duration::from_secs(1));
+        wait(cx, Duration::from_secs(1));
+        assert_eq!(shown(cx), 0);
     }
 }

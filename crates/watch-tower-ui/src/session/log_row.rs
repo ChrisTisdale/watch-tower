@@ -25,8 +25,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Div, ElementId, Hsla, Pixels, Point, ScrollEvent, Size, Stateful, StyledText, Window, canvas, div,
-    linear_color_stop, linear_gradient, point, px, size,
+    AccessibleAction, App, Bounds, Div, ElementId, Hsla, Pixels, Point, Role, ScrollEvent, Size, Stateful, StyledText,
+    Window, canvas, div, linear_color_stop, linear_gradient, point, px, size,
 };
 use std::cell::Cell;
 use std::ops::Range;
@@ -37,6 +37,7 @@ use watch_tower_text::{PreparedLine, prepare_line};
 const TEXT_PADDING: f32 = 8.0;
 const CLIP_FADE_WIDTH: f32 = 12.0;
 const END_PADDING: f32 = 24.0;
+const KEY_SCROLL_COLUMNS: f32 = 8.0;
 pub const ROW_GROUP: &str = "log-row";
 
 #[derive(Debug, Clone, Default)]
@@ -82,6 +83,12 @@ impl HorizontalScroll {
         self.offset
             .set((before - delta).clamp(px(0.0), self.max_offset()));
         self.offset.get() != before
+    }
+
+    #[must_use]
+    pub fn scroll_by_columns(&self, left: bool, char_advance: Pixels) -> bool {
+        let step = KEY_SCROLL_COLUMNS * char_advance;
+        self.scroll_by(if left { step } else { -step })
     }
 
     #[must_use]
@@ -230,6 +237,39 @@ pub struct RowSpec {
     pub flash: Option<f32>,
     pub search: Vec<Range<usize>>,
     pub current_search: Option<usize>,
+}
+
+#[derive(Debug)]
+pub struct RowAccess {
+    pub label: String,
+    pub description: Option<String>,
+    pub index: usize,
+    pub selected: bool,
+    pub cursor: bool,
+}
+
+pub fn list_option(
+    row: Stateful<Div>,
+    access: RowAccess,
+    choose: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    row.role(Role::ListBoxOption)
+        .aria_label(access.label)
+        .when_some(
+            access.description,
+            StatefulInteractiveElement::aria_description,
+        )
+        .aria_selected(access.selected)
+        .aria_position_in_set(access.index + 1)
+        .when(
+            access.cursor,
+            StatefulInteractiveElement::aria_active_descendant,
+        )
+        // Assistive technology only offers to choose a row that says it can be
+        // clicked.
+        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+            choose(window, cx);
+        })
 }
 
 fn token_colors(style: &RowStyle) -> Option<TokenColors> {

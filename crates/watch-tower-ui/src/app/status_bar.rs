@@ -23,7 +23,7 @@ use crate::style::{STATUS_BAR_HEIGHT, VERY_NARROW_WINDOW_WIDTH};
 use crate::theme::desktop::bar_background;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Window, div, px};
+use gpui_kit::{AnyElement, App, ElementId, Window, div, px, text};
 use std::time::{Duration, SystemTime};
 use watch_tower_localization::translate;
 
@@ -76,11 +76,11 @@ fn separator(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn item(text: String) -> AnyElement {
+fn item(id: ElementId, text: String) -> AnyElement {
     div()
         .flex_shrink_0()
         .whitespace_nowrap()
-        .child(text)
+        .child(text!(id = id, text))
         .into_any_element()
 }
 
@@ -126,13 +126,13 @@ pub fn status_items(session: Option<&FileSessionPanel>, cx: &App) -> StatusItems
     items
 }
 
-fn separated(texts: Vec<String>, cx: &App) -> Vec<AnyElement> {
+fn separated(side: &'static str, texts: Vec<String>, cx: &App) -> Vec<AnyElement> {
     let mut elements = Vec::with_capacity(texts.len() * 2);
-    for text in texts {
+    for (ix, text) in texts.into_iter().enumerate() {
         if !elements.is_empty() {
             elements.push(separator(cx));
         }
-        elements.push(item(text));
+        elements.push(item((side, ix).into(), text));
     }
     elements
 }
@@ -143,8 +143,8 @@ pub fn render_status_bar(session: Option<&FileSessionPanel>, window: &Window, cx
     let muted = ensure_contrast(theme.muted_foreground, background, MIN_TEXT_CONTRAST);
     let narrow = window.viewport_size().width < VERY_NARROW_WINDOW_WIDTH;
     let items = status_items(session, cx);
-    let left = separated(items.left, cx);
-    let right = separated(items.right, cx);
+    let left = separated("status-left", items.left, cx);
+    let right = separated("status-right", items.right, cx);
 
     h_flex()
         .w_full()
@@ -228,6 +228,7 @@ mod tests {
             let path = path.to_path_buf();
             let (panel, cx) =
                 cx.add_window_view(|window, cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
+            cx.simulate_accessibility_activation();
             cx.executor().advance_clock(Duration::from_secs(1));
             cx.run_until_parked();
             (panel, cx)

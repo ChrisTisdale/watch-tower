@@ -97,6 +97,7 @@ mod tests {
     fn a_tooltip_goes_when_the_pointer_leaves_the_window(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|_, _| TestView);
+        cx.simulate_accessibility_activation();
         hover(cx);
         wait_for_tooltip(cx);
         assert!(is_shown(cx));
@@ -113,6 +114,7 @@ mod tests {
     fn no_tooltip_appears_after_the_pointer_left(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|_, _| TestView);
+        cx.simulate_accessibility_activation();
         hover(cx);
         cx.simulate_event(MouseExitEvent::default());
         wait_for_tooltip(cx);
@@ -123,6 +125,7 @@ mod tests {
     fn the_pointer_is_followed_while_a_button_is_held(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|_, _| TestView);
+        cx.simulate_accessibility_activation();
         hover(cx);
         cx.simulate_event(MouseExitEvent {
             pressed_button: Some(MouseButton::Left),

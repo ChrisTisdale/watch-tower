@@ -17,19 +17,20 @@
  */
 
 use crate::app::licenses::{License, licenses};
+use crate::controls::readable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, FontWeight, Window, div, px};
+use gpui_kit::{App, FocusHandle, FontWeight, Window, div, px, text};
 use tracing::debug;
 use watch_tower_localization::translate;
 
 pub fn open(window: &mut Window, cx: &mut App) {
     debug!("Opening the license dialog");
-    let view = cx.new(|_| LicenseView::new());
+    let view = cx.new(|cx| LicenseView::new(cx));
     window.open_dialog(cx, move |dialog, window, _| {
         let height = (window.viewport_size().height * WINDOW_HEIGHT_SHARE).min(px(MAX_HEIGHT));
         dialog
@@ -54,18 +55,24 @@ struct LicenseView {
     licenses: Vec<License>,
     /// The index of the license shown; none for the table.
     shown: Option<usize>,
+    last_shown: Option<usize>,
+    focus: FocusHandle,
 }
 
 impl LicenseView {
-    fn new() -> Self {
+    fn new(cx: &Context<Self>) -> Self {
         Self {
             licenses: licenses(),
             shown: None,
+            last_shown: None,
+            focus: cx.focus_handle(),
         }
     }
 
-    fn show(&mut self, shown: Option<usize>, cx: &mut Context<Self>) {
+    fn show(&mut self, shown: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_shown = shown.or(self.shown);
         self.shown = shown;
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -84,23 +91,27 @@ impl LicenseView {
                                     .small()
                                     .px_0()
                                     .label(license.name.clone())
-                                    .on_click(cx.listener(move |view, _, _, cx| view.show(Some(index), cx))),
+                                    .when(self.last_shown == Some(index), |link| {
+                                        link.track_focus(&self.focus)
+                                    })
+                                    .on_click(
+                                        cx.listener(move |view, _, window, cx| view.show(Some(index), window, cx)),
+                                    ),
                             ),
                         ),
                 )
-                .child(
-                    TableCell::new()
-                        .flex_1()
-                        .child(div().min_w_0().child(users_summary(&license.users))),
-                )
+                .child(TableCell::new().flex_1().child(div().min_w_0().child(text!(
+                    id = ("license-users", index),
+                    users_summary(&license.users)
+                ))))
         });
         v_flex()
             .size_full()
             .gap_3()
             .child(
                 div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(translate!("license-description")),
+                    .text_color(readable(cx.theme().muted_foreground, cx))
+                    .child(text!(translate!("license-description"))),
             )
             .child(
                 div().flex_1().min_h_0().overflow_y_scrollbar().child(
@@ -147,12 +158,13 @@ impl Render for LicenseView {
                             .small()
                             .icon(IconName::ArrowLeft)
                             .label(translate!("license-back"))
-                            .on_click(cx.listener(|view, _, _, cx| view.show(None, cx))),
+                            .track_focus(&self.focus)
+                            .on_click(cx.listener(|view, _, window, cx| view.show(None, window, cx))),
                     )
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(license.name.clone()),
+                            .child(text!(license.name.clone())),
                     ),
             )
             .child(
@@ -184,7 +196,8 @@ mod tests {
     #[gpui_kit::test]
     fn clicking_a_license_shows_it_and_back_returns_to_the_table(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (view, cx) = cx.add_window_view(|_, _| LicenseView::new());
+        let (view, cx) = cx.add_window_view(|_, cx| LicenseView::new(cx));
+        cx.simulate_accessibility_activation();
         assert_eq!(view.read_with(cx, |view, _| view.shown), None);
 
         let link = cx.debug_bounds("license-2").unwrap();
@@ -199,7 +212,8 @@ mod tests {
     fn every_license_opens_from_its_named_link_and_the_keyboard_works(cx: &mut TestAppContext) {
         use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
         cx.update(gpui_kit::init);
-        let (view, cx) = cx.add_window_view(|_, _| LicenseView::new());
+        let (view, cx) = cx.add_window_view(|_, cx| LicenseView::new(cx));
+        cx.simulate_accessibility_activation();
         cx.update(|window, _| window.activate_window());
         let count = view.read_with(cx, |view, _| view.licenses.len());
         let links = cx.update(|window, cx| {

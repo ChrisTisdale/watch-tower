@@ -16,22 +16,23 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use super::page_header_style;
-use super::widgets::{SettingDef, choice_row};
+use super::reveal::revealed_text;
+use super::widgets::{PageBuilder, PageGroup, SettingDef, choice_row};
 use crate::commands::accelerator::ShortcutOs;
 use crate::commands::conflicts::{BlockReason, Warning};
 use crate::commands::recorder::{CaptureMode, Feedback, ShortcutRecorder};
 use crate::commands::registry::{EffectiveShortcut, Group, SHORTCUTS, ShortcutDef, Source, effective_shortcuts};
+use crate::controls::readable;
 use crate::notice::{Notice, NoticeTimeout};
 use crate::press_focus::FocusButton;
 use crate::state::{AppState, Changed};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::label::Label;
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::live_region::LiveRegion;
+use gpui_kit::component::setting::{SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Hsla, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, Hsla, Role, SharedString, Window, div, text};
 use tracing::debug;
 use watch_tower_config::{ShortcutDisplay, ShortcutsConfig};
 use watch_tower_localization::translate;
@@ -79,7 +80,7 @@ const fn primary_modifier_name(os: ShortcutOs) -> &'static str {
 }
 
 impl ShortcutsEditor {
-    pub fn page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, cx: &App) -> SettingPage {
+    pub fn page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, flat: bool, cx: &App) -> SettingPage {
         let os = ShortcutOs::current();
         let style = display_style(cx);
         let effective = effective_shortcuts(config(cx), os);
@@ -95,17 +96,15 @@ impl ShortcutsEditor {
                 })
         };
         let page_title = translate!("settings-shortcuts");
-        let mut page = SettingPage::new(page_title.clone())
-            .header_style(&page_header_style())
-            .group(SettingGroup::new().item(
-                SettingItem::render(|_, _, cx| Self::render_intro(cx)).keywords(keywords(vec![
-                    page_title.clone(),
-                    translate!("shortcuts-intro"),
-                    translate!("shortcuts-reset-all"),
-                ])),
-            ));
+        let mut page = PageBuilder::new(page_title.clone(), flat).with_group(PageGroup::default().with_item(
+            SettingItem::render(|_, _, cx| Self::render_intro(cx)).keywords(keywords(vec![
+                page_title.clone(),
+                translate!("shortcuts-intro"),
+                translate!("shortcuts-reset-all"),
+            ])),
+        ));
         if os == ShortcutOs::Mac {
-            page = page.group(SettingGroup::new().item(
+            page = page.with_group(PageGroup::default().with_item(
                 SettingItem::render(|_, _, cx| render_shortcut_display_item(cx)).keywords(keywords(
                     SHORTCUT_DISPLAY.terms(std::slice::from_ref(&page_title)),
                 )),
@@ -117,29 +116,30 @@ impl ShortcutsEditor {
                 continue;
             }
             let group_title = translate!(group.label_key());
-            let mut setting_group = SettingGroup::new().title(group_title.clone());
+            let mut setting_group = PageGroup::new(group_title.clone());
             if let Some(key) = group.description_key() {
-                setting_group = setting_group.description(translate!(key));
+                setting_group = setting_group.with_description(translate!(key));
             }
             for def in defs {
                 let mut terms = vec![page_title.clone(), group_title.clone(), translate!(&def.label_key())];
                 terms.extend(keys_of(def));
-                setting_group = setting_group
-                    .item(SettingItem::render(move |_, _, cx| Self::render_row(def, cx)).keywords(keywords(terms)));
+                setting_group = setting_group.with_item(
+                    SettingItem::render(move |_, _, cx| Self::render_row(def, cx)).keywords(keywords(terms)),
+                );
             }
-            page = page.group(setting_group);
+            page = page.with_group(setting_group);
         }
         let system_title = translate!("shortcuts-group-system");
-        let mut system = SettingGroup::new()
-            .title(system_title.clone())
-            .description(translate!("shortcuts-group-system-description"));
+        let mut system =
+            PageGroup::new(system_title.clone()).with_description(translate!("shortcuts-group-system-description"));
         for def in fixed_on(os) {
             let mut terms = vec![page_title.clone(), system_title.clone(), translate!(&def.label_key())];
             terms.extend(keys_of(def));
-            system = system
-                .item(SettingItem::render(move |_, _, cx| Self::render_fixed_row(def, cx)).keywords(keywords(terms)));
+            system = system.with_item(
+                SettingItem::render(move |_, _, cx| Self::render_fixed_row(def, cx)).keywords(keywords(terms)),
+            );
         }
-        page.group(system)
+        page.with_group(system).build()
     }
 
     fn render_intro(cx: &App) -> AnyElement {
@@ -154,8 +154,8 @@ impl ShortcutsEditor {
                     .flex_1()
                     .min_w_0()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(translate!("shortcuts-intro")),
+                    .text_color(readable(cx.theme().muted_foreground, cx))
+                    .child(text!(translate!("shortcuts-intro"))),
             )
             .child(
                 Button::new("shortcuts-reset-all")
@@ -205,13 +205,23 @@ impl ShortcutsEditor {
             .min_w_0()
             .gap_2()
             .items_center()
-            .child(Label::new(translate!(&def.label_key())).text_sm())
+            .child(
+                revealed_text(
+                    SharedString::from(format!("shortcut-title-{}", def.id)),
+                    Role::Label,
+                    translate!(&def.label_key()),
+                )
+                .text_sm(),
+            )
             .when(changed, |title| {
                 title.child(
                     div()
                         .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(translate!("shortcuts-customized")),
+                        .text_color(readable(theme.muted_foreground, cx))
+                        .child(text!(
+                            id = SharedString::from(format!("shortcut-{}-customized", def.id)),
+                            translate!("shortcuts-customized")
+                        )),
                 )
             });
 
@@ -234,10 +244,13 @@ impl ShortcutsEditor {
     fn render_keys(def: &'static ShortcutDef, shortcut: &EffectiveShortcut, changed: bool, cx: &App) -> AnyElement {
         let os = ShortcutOs::current();
         let adding = ShortcutRecorder::is_recording(def.id, CaptureMode::Add, cx);
+        let name = translate!(&def.label_key());
+        let count = shortcut.accelerators.len();
         let mut keys = h_flex().gap_1().items_center().flex_shrink_0();
         for (index, accel) in shortcut.accelerators.iter().enumerate() {
             let recording = ShortcutRecorder::is_recording(def.id, CaptureMode::Replace(index), cx);
             let label = accel.display(os, display_style(cx));
+            let spoken = accel.display(os, ShortcutDisplay::Text);
             keys = keys.child(
                 h_flex()
                     .items_center()
@@ -251,6 +264,11 @@ impl ShortcutsEditor {
                             } else {
                                 label.clone()
                             })
+                            .accessibility_label(if recording {
+                                translate!("shortcuts-recording-label", { "name" => &name })
+                            } else {
+                                translate!("shortcuts-change-label", { "name" => &name, "keys" => &spoken })
+                            })
                             .on_click(move |_, window, cx| {
                                 ShortcutRecorder::start(def, CaptureMode::Replace(index), window, cx);
                             }),
@@ -263,9 +281,20 @@ impl ShortcutsEditor {
                         .xsmall()
                         .ghost()
                         .icon(IconName::Close)
-                        .accessibility_label(translate!("shortcuts-remove", { "keys" => label.clone() }))
+                        .accessibility_label(
+                            translate!("shortcuts-remove-label", { "name" => &name, "keys" => &spoken }),
+                        )
                         .tooltip(translate!("shortcuts-remove", { "keys" => label }))
-                        .on_click(move |_, _, cx| ShortcutRecorder::remove(def, index, cx)),
+                        .on_click(move |event, window, cx| {
+                            // On to the add button, past the two buttons of
+                            // each later key, as this one goes away.
+                            if event.is_keyboard() {
+                                for _ in 0..=2 * (count - 1 - index) {
+                                    window.focus_next(cx);
+                                }
+                            }
+                            ShortcutRecorder::remove(def, index, cx);
+                        }),
                     ),
             );
         }
@@ -276,6 +305,7 @@ impl ShortcutsEditor {
                     .outline()
                     .toggled(true)
                     .label(translate!("shortcuts-recording"))
+                    .accessibility_label(translate!("shortcuts-recording-label", { "name" => &name }))
                     .on_click(|_, _, cx| ShortcutRecorder::stop(cx)),
             );
         } else if shortcut.accelerators.is_empty() {
@@ -283,8 +313,11 @@ impl ShortcutsEditor {
                 div()
                     .px_2()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(translate!("shortcuts-none")),
+                    .text_color(readable(cx.theme().muted_foreground, cx))
+                    .child(text!(
+                        id = SharedString::from(format!("shortcut-{}-none", def.id)),
+                        translate!("shortcuts-none")
+                    )),
             );
         }
         keys.child(FocusButton::new(
@@ -292,7 +325,7 @@ impl ShortcutsEditor {
                 .small()
                 .ghost()
                 .label("+")
-                .accessibility_label(translate!("shortcuts-add"))
+                .accessibility_label(translate!("shortcuts-add-label", { "name" => &name }))
                 .tooltip(translate!("shortcuts-add"))
                 .on_click(move |_, window, cx| ShortcutRecorder::start(def, CaptureMode::Add, window, cx)),
         ))
@@ -302,7 +335,7 @@ impl ShortcutsEditor {
                 .ghost()
                 .label("↺")
                 .disabled(!changed)
-                .accessibility_label(translate!("shortcuts-reset"))
+                .accessibility_label(translate!("shortcuts-reset-label", { "name" => &name }))
                 .tooltip(translate!("shortcuts-reset"))
                 .on_click(move |_, _, cx| ShortcutRecorder::reset(def, cx)),
         )
@@ -312,7 +345,7 @@ impl ShortcutsEditor {
     fn render_note(def: &'static ShortcutDef, shortcut: &EffectiveShortcut, cx: &App) -> Option<AnyElement> {
         let os = ShortcutOs::current();
         let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let muted = readable(theme.muted_foreground, cx);
         let (text, color, use_here): (String, Hsla, bool) = match ShortcutRecorder::feedback(def.id, cx) {
             Some(Feedback::Blocked(reason, accel)) => {
                 let keys = accel.display(os, display_style(cx));
@@ -326,14 +359,14 @@ impl ShortcutsEditor {
                         { "keys" => keys, "name" => translate!(&other.label_key()) }
                     ),
                 };
-                (text, theme.danger, false)
+                (text, readable(theme.danger, cx), false)
             }
             Some(Feedback::Conflict { other, accel, .. }) => (
                 translate!(
                     "shortcuts-conflict",
                     { "keys" => accel.display(os, display_style(cx)), "name" => translate!(&other.label_key()) }
                 ),
-                theme.warning,
+                readable(theme.warning, cx),
                 true,
             ),
             Some(Feedback::Warn(warning, accel)) => {
@@ -344,7 +377,7 @@ impl ShortcutsEditor {
                         translate!("shortcuts-warn-system", { "keys" => accel.display(os, display_style(cx)) })
                     }
                 };
-                (text, theme.warning, false)
+                (text, readable(theme.warning, cx), false)
             }
             None if ShortcutRecorder::is_recording_any(def.id, cx) => {
                 (translate!("shortcuts-recording-hint"), muted, false)
@@ -352,7 +385,7 @@ impl ShortcutsEditor {
             None => match &shortcut.source {
                 Source::Invalid(values) => (
                     translate!("shortcuts-invalid-config", { "values" => values.join(", ") }),
-                    theme.warning,
+                    readable(theme.warning, cx),
                     false,
                 ),
                 _ => return None,
@@ -369,7 +402,10 @@ impl ShortcutsEditor {
                         .min_w_0()
                         .text_xs()
                         .text_color(color)
-                        .child(text),
+                        .child(LiveRegion::new(
+                            SharedString::from(format!("shortcut-{}-note", def.id)),
+                            text,
+                        )),
                 )
                 .when(use_here, |line| {
                     line.child(
@@ -377,6 +413,10 @@ impl ShortcutsEditor {
                             .xsmall()
                             .outline()
                             .label(translate!("shortcuts-use-here"))
+                            .accessibility_label(translate!(
+                                "shortcuts-use-here-label",
+                                { "name" => translate!(&def.label_key()) }
+                            ))
                             .on_click(move |_, _, cx| ShortcutRecorder::use_here(def.id, cx)),
                     )
                 })
@@ -393,13 +433,25 @@ impl ShortcutsEditor {
             .items_center()
             .gap_3()
             .child(
-                Label::new(translate!(&def.label_key()))
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground),
+                revealed_text(
+                    SharedString::from(format!("shortcut-title-{}", def.id)),
+                    Role::Label,
+                    translate!(&def.label_key()),
+                )
+                .text_sm()
+                .text_color(readable(cx.theme().muted_foreground, cx)),
             )
             .child(
                 h_flex()
                     .id(SharedString::from(format!("shortcut-{}-fixed", def.id)))
+                    .role(Role::Label)
+                    .aria_label(
+                        keys.iter()
+                            .map(|accel| accel.display(os, ShortcutDisplay::Text))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    )
+                    .aria_description(translate!("shortcuts-fixed"))
                     .gap_1()
                     .flex_shrink_0()
                     .tooltip(|window, cx| {

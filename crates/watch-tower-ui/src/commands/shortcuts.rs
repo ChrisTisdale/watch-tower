@@ -170,6 +170,28 @@ mod tests {
             .collect()
     }
 
+    fn expected_in_lists(m: &str) -> Vec<(String, &'static str, Option<&'static str>)> {
+        [
+            (format!("{m}-c").as_str(), "CopySelection"),
+            (format!("{m}-a").as_str(), "SelectAllRows"),
+            ("up", "SelectPreviousRow"),
+            ("down", "SelectNextRow"),
+            ("pageup", "SelectPreviousPage"),
+            ("pagedown", "SelectNextPage"),
+            ("home", "SelectFirstRow"),
+            ("end", "SelectLastRow"),
+            ("shift-up", "ExtendSelectionUp"),
+            ("shift-down", "ExtendSelectionDown"),
+            ("shift-pageup", "ExtendSelectionPageUp"),
+            ("shift-pagedown", "ExtendSelectionPageDown"),
+            ("left", "ScrollLeft"),
+            ("right", "ScrollRight"),
+        ]
+        .into_iter()
+        .flat_map(|(key, action)| ["LogView", "SearchResults"].map(|context| (key.to_owned(), action, Some(context))))
+        .collect()
+    }
+
     fn expected(os: ShortcutOs) -> BTreeSet<Binding> {
         let m = if os == ShortcutOs::Mac { "cmd" } else { "ctrl" };
         let mut list: Vec<(String, &str, Option<&str>)> = vec![
@@ -192,6 +214,8 @@ mod tests {
             (format!("{m}-shift-["), "PreviousTab", None),
             ("ctrl-tab".to_owned(), "NextTab", None),
             ("ctrl-shift-tab".to_owned(), "PreviousTab", None),
+            (format!("{m}-shift-pageup"), "MoveTabLeft", None),
+            (format!("{m}-shift-pagedown"), "MoveTabRight", None),
             (format!("{m}-9"), "ActivateLastTab", None),
             (format!("{m}-="), "ZoomIn", None),
             (format!("{m}-+"), "ZoomIn", None),
@@ -232,24 +256,7 @@ mod tests {
                 ("ctrl-end".to_owned(), "JumpToBottom", None),
             ]);
         }
-        for (key, action) in [
-            (format!("{m}-c").as_str(), "CopySelection"),
-            (format!("{m}-a").as_str(), "SelectAllRows"),
-            ("up", "SelectPreviousRow"),
-            ("down", "SelectNextRow"),
-            ("pageup", "SelectPreviousPage"),
-            ("pagedown", "SelectNextPage"),
-            ("home", "SelectFirstRow"),
-            ("end", "SelectLastRow"),
-            ("shift-up", "ExtendSelectionUp"),
-            ("shift-down", "ExtendSelectionDown"),
-            ("shift-pageup", "ExtendSelectionPageUp"),
-            ("shift-pagedown", "ExtendSelectionPageDown"),
-        ] {
-            for context in ["LogView", "SearchResults"] {
-                list.push((key.to_owned(), action, Some(context)));
-            }
-        }
+        list.extend(expected_in_lists(m));
         let mut set: BTreeSet<Binding> = list
             .into_iter()
             .map(|(keys, action, context)| {

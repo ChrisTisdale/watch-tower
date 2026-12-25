@@ -16,13 +16,13 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use super::widgets::{SettingDef, choice_row, setting_row, switch_row};
-use super::{SettingsView, page_header_style};
+use super::SettingsView;
+use super::widgets::{PageBuilder, PageGroup, SettingDef, choice_row, setting_row, switch_row};
 use crate::session_state::SessionStore;
 use crate::state::{AppState, Changed};
 use crate::style::CONTROL_WIDTH;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::setting::{SettingItem, SettingPage};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Window, div};
 use tracing::debug;
@@ -77,77 +77,70 @@ struct TextEditorInputHolder {
 const RECENT_LIMITS: [usize; 4] = [5, 10, 20, 50];
 
 impl SettingsView {
-    pub(super) fn general_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>) -> SettingPage {
+    pub(super) fn general_page(keywords: &impl Fn(Vec<String>) -> Vec<&'static str>, flat: bool) -> SettingPage {
         let item = |def: &SettingDef, group: &str, render: fn(&App) -> AnyElement| {
             SettingItem::render(move |_, _, cx| render(cx)).keywords(keywords(
                 def.terms(&[translate!("settings-general"), translate!(group)]),
             ))
         };
-        let mut windows = SettingGroup::new()
-            .title(translate!("settings-windows"))
-            .item(item(
+        let mut windows = PageGroup::new(translate!("settings-windows"))
+            .with_item(item(
                 &CONFIRM_CLOSE,
                 "settings-windows",
                 Self::render_confirm_close,
             ))
-            .item(item(
+            .with_item(item(
                 &OPEN_FILES_IN,
                 "settings-windows",
                 Self::render_open_files_in,
             ));
         // Only macOS applications stay open without windows.
         if cfg!(target_os = "macos") {
-            windows = windows.item(item(
+            windows = windows.with_item(item(
                 &KEEP_RUNNING,
                 "settings-windows",
                 Self::render_keep_running,
             ));
         }
-        SettingPage::new(translate!("settings-general"))
-            .header_style(&page_header_style())
-            .group(
-                SettingGroup::new()
-                    .title(translate!("settings-startup"))
-                    .item(item(
+        PageBuilder::new(translate!("settings-general"), flat)
+            .with_group(
+                PageGroup::new(translate!("settings-startup"))
+                    .with_item(item(
                         &SESSION_RESTORE,
                         "settings-startup",
                         Self::render_session_restore,
                     ))
-                    .item(item(
+                    .with_item(item(
                         &RESTORE_SEARCH,
                         "settings-startup",
                         Self::render_restore_search,
                     )),
             )
-            .group(
-                SettingGroup::new()
-                    .title(translate!("settings-recent-files"))
-                    .item(item(
+            .with_group(
+                PageGroup::new(translate!("settings-recent-files"))
+                    .with_item(item(
                         &REMEMBER_RECENT,
                         "settings-recent-files",
                         Self::render_remember_recent,
                     ))
-                    .item(item(
+                    .with_item(item(
                         &RECENT_LIMIT,
                         "settings-recent-files",
                         Self::render_recent_limit,
                     ))
-                    .item(item(
+                    .with_item(item(
                         &MISSING_RECENT,
                         "settings-recent-files",
                         Self::render_missing_recent,
                     )),
             )
-            .group(windows)
-            .group(
-                SettingGroup::new()
-                    .title(translate!("settings-files"))
-                    .item(
-                        SettingItem::render(|_, window, cx| Self::render_text_editor(window, cx)).keywords(keywords(
-                            TEXT_EDITOR.terms(&[translate!("settings-general"), translate!("settings-files")]),
-                        )),
-                    ),
-            )
+            .with_group(windows)
+            .with_group(PageGroup::new(translate!("settings-files")).with_item(
+                SettingItem::render(|_, window, cx| Self::render_text_editor(window, cx)).keywords(keywords(
+                    TEXT_EDITOR.terms(&[translate!("settings-general"), translate!("settings-files")]),
+                )),
+            ))
+            .build()
     }
 
     fn render_session_restore(cx: &App) -> AnyElement {
@@ -278,7 +271,9 @@ impl SettingsView {
         setting_row(
             TEXT_EDITOR.title(),
             TEXT_EDITOR.description(),
-            div().w(CONTROL_WIDTH).child(Input::new(&input)),
+            div()
+                .w(CONTROL_WIDTH)
+                .child(Input::new(&input).aria_label(TEXT_EDITOR.title())),
         )
     }
 
@@ -337,6 +332,7 @@ mod tests {
             SessionStore::init_in(state_dir.to_path_buf(), cx);
         });
         let (_, cx) = cx.add_window_view(|_, _| Rows);
+        cx.simulate_accessibility_activation();
         cx
     }
 
