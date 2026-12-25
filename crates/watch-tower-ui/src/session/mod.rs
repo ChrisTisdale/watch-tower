@@ -23,6 +23,7 @@ pub mod line_gutter;
 pub mod line_render;
 pub mod log_output_view;
 pub mod log_row;
+pub mod row_menu;
 pub mod row_selection;
 pub mod tab_bar;
 pub mod text_editor;

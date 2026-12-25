@@ -21,6 +21,10 @@ Write the keys as they appear in the table for your platform. The modifiers are:
 
 If you share one config between platforms, use `Mod`, which is Cmd on macOS and Ctrl everywhere else.
 
+## Right-click menus
+
+Right-click a log line, a search result or a tab for the commands that apply to it. With the focus in the log or the search results, `Shift+F10` opens the same menu.
+
 ## macOS
 
 | Id | What it does | Default | Can be changed |

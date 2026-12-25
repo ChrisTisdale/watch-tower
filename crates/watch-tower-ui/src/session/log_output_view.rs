@@ -18,8 +18,8 @@
 
 use crate::commands::actions::{
     CopySelection, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp,
-    JumpToBottom, JumpToTop, ScrollLeft, ScrollRight, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage,
-    SelectNextRow, SelectPreviousPage, SelectPreviousRow, ToggleTailFollow,
+    JumpToBottom, JumpToTop, OpenInTextEditor, ScrollLeft, ScrollRight, SelectAllRows, SelectFirstRow, SelectLastRow,
+    SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow, ToggleTailFollow,
 };
 use crate::commands::registry::LOG_VIEW_CONTEXT;
 use crate::controls::{announcement, display_file_name, focus_outline};
@@ -32,11 +32,14 @@ use crate::session::line_render::shown_text;
 use crate::session::log_row::{
     HorizontalScroll, RestrictScrollAxis as _, RowAccess, RowContext, RowSpec, is_measure_pass, list_option, render_row,
 };
+use crate::session::row_menu::menu_command;
 use crate::session::row_selection::{Movement, RowSelection};
+use crate::session::text_editor;
 use crate::state::AppState;
 use crate::style::{ContentMetrics, whole_rows};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::live_region::LiveRegion;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -245,6 +248,7 @@ pub struct LogOutputView {
     scroll_handle: UniformListScrollHandle,
     h_scroll: HorizontalScroll,
     focus_handle: FocusHandle,
+    menu_focus: Option<FocusHandle>,
     selection: RowSelection,
     content_generation: u64,
     flash_row: Option<RowFlash>,
@@ -313,6 +317,7 @@ impl LogOutputView {
             scroll_handle,
             h_scroll: HorizontalScroll::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
+            menu_focus: None,
             selection: RowSelection::default(),
             content_generation,
             flash_row: None,
@@ -541,6 +546,64 @@ impl LogOutputView {
         cx.notify();
     }
 
+    fn handle_row_right_click(&mut self, row_ix: usize, cx: &mut Context<Self>) {
+        trace!(row_ix, "Log row right-clicked");
+        self.selection.select_for_menu(row_ix);
+        self.flash_row = None;
+        cx.notify();
+    }
+
+    /// An open menu counts from when it takes the focus: `contains_focused`
+    /// misses it until it has been drawn once, which made the list flash.
+    pub(crate) fn shows_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
+            || self
+                .menu_focus
+                .as_ref()
+                .is_some_and(|menu| menu.is_focused(window))
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let count = self.buffer.read(cx).len();
+        self.selection.select_all(count);
+        cx.notify();
+    }
+
+    fn row_menu(menu: PopupMenu, log: &Entity<Self>, cx: &mut App) -> PopupMenu {
+        let menu_focus = menu.focus_handle(cx);
+        log.update(cx, |this, _| this.menu_focus = Some(menu_focus));
+        let view = log.read(cx);
+        menu.item(
+            menu_command(
+                translate!("menu-copy"),
+                CopySelection,
+                log,
+                |this, window, cx| {
+                    this.copy_selection(window, cx);
+                },
+            )
+            .disabled(view.selection.is_empty()),
+        )
+        .item(
+            menu_command(
+                translate!("menu-select-all"),
+                SelectAllRows,
+                log,
+                |this, _, cx| {
+                    this.select_all(cx);
+                },
+            )
+            .disabled(view.buffer.read(cx).is_empty()),
+        )
+        .separator()
+        .item(menu_command(
+            translate!("menu-open-in-text-editor"),
+            OpenInTextEditor,
+            log,
+            |this, window, cx| text_editor::open(this.buffer.read(cx).path().to_path_buf(), window, cx),
+        ))
+    }
+
     fn page_rows(&self, row_height: Pixels) -> usize {
         let height = self
             .scroll_handle
@@ -750,9 +813,7 @@ impl LogOutputView {
                 this.copy_selection(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
-                let count = this.buffer.read(cx).len();
-                this.selection.select_all(count);
-                cx.notify();
+                this.select_all(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleTailFollow, _, cx| {
                 this.set_follow_tail(!this.follow_tail, cx);
@@ -796,6 +857,10 @@ impl LogOutputView {
             .on_action(cx.listener(|this, _: &ScrollLeft, window, cx| this.scroll_columns(true, window, cx)))
             .on_action(cx.listener(|this, _: &ScrollRight, window, cx| this.scroll_columns(false, window, cx)))
             .children(self.error_banner(cx))
+            .context_menu({
+                let log = cx.entity();
+                move |menu, _, cx| Self::row_menu(menu, &log, cx)
+            })
     }
 }
 
@@ -876,7 +941,7 @@ impl LogOutputView {
                             line: row.line,
                             style: row.style,
                             selected: access.selected,
-                            cursor: access.cursor,
+                            cursor: view.selection.marked_cursor() == Some(ix),
                             flash: flash
                                 .as_ref()
                                 .and_then(|frame| (frame.row == ix).then_some(frame.opacity)),
@@ -901,6 +966,13 @@ impl LogOutputView {
                                         ev.modifiers.platform || ev.modifiers.control,
                                         cx,
                                     );
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, window, cx| {
+                                    window.focus(&this.focus_handle, cx);
+                                    this.handle_row_right_click(ix, cx);
                                 }),
                             )
                             .test_support()
@@ -939,7 +1011,7 @@ impl Render for LogOutputView {
             // The toolbar observes this view; tell it after this frame.
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
-        let focused = self.focus_handle.contains_focused(window, cx);
+        let focused = self.shows_focus(window, cx);
         let flash = self.current_flash(window, cx);
         let list = self.render_list(line_count, metrics, gutter, focused, flash, cx);
 

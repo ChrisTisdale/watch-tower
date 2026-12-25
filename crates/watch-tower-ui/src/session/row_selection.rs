@@ -128,6 +128,8 @@ pub struct RowSelection {
     selected: RowSet,
     pub anchor: Option<usize>,
     pub cursor: Option<usize>,
+    /// Every row was selected at once, so none of them stands out.
+    selected_all: bool,
 }
 
 impl RowSelection {
@@ -135,6 +137,14 @@ impl RowSelection {
         self.selected.clear();
         self.anchor = None;
         self.cursor = None;
+        self.selected_all = false;
+    }
+
+    /// The cursor's row, if it is to be marked. After selecting everything, the
+    /// keyboard still goes on from the cursor, but it isn't marked.
+    #[must_use]
+    pub fn marked_cursor(&self) -> Option<usize> {
+        self.cursor.filter(|_| !self.selected_all)
     }
 
     #[must_use]
@@ -153,15 +163,24 @@ impl RowSelection {
     }
 
     pub fn select_only(&mut self, row: usize) {
+        self.selected_all = false;
         self.selected.clear();
         self.selected.insert(row);
         self.anchor = Some(row);
         self.cursor = Some(row);
     }
 
+    /// Keeps a selection that `row` is part of, for a menu about all of it.
+    pub fn select_for_menu(&mut self, row: usize) {
+        if !self.contains(row) {
+            self.select_only(row);
+        }
+    }
+
     pub fn select_all(&mut self, count: usize) {
         self.selected.clear();
         self.selected.insert_range(0..count);
+        self.selected_all = true;
     }
 
     /// Keeps the same rows selected after others were added or removed around
@@ -183,6 +202,7 @@ impl RowSelection {
     }
 
     pub fn click(&mut self, row: usize, shift: bool, toggle: bool) {
+        self.selected_all = false;
         if shift {
             let anchor = self.anchor.unwrap_or(row);
             if !toggle {
@@ -222,6 +242,7 @@ impl RowSelection {
             Movement::First => 0,
             Movement::Last => last,
         };
+        self.selected_all = false;
         if extend {
             let anchor = *self.anchor.get_or_insert(from);
             self.selected.clear();
@@ -309,6 +330,36 @@ mod tests {
         selection.click(4, false, true);
         assert_eq!(rows(&selection), vec![3, 5, 6, 10]);
         assert_eq!(selection.cursor, Some(4));
+    }
+
+    #[test]
+    fn a_menu_keeps_the_selection_it_is_opened_on() {
+        let mut selection = RowSelection::default();
+        selection.click(3, false, false);
+        selection.click(6, true, false);
+        let before = selection.clone();
+        selection.select_for_menu(4);
+        assert_eq!(selection, before);
+        selection.select_for_menu(8);
+        assert_eq!(rows(&selection), vec![8]);
+        assert_eq!(selection.cursor, Some(8));
+    }
+
+    #[test]
+    fn selecting_everything_marks_no_row_until_the_next_choice() {
+        let mut selection = RowSelection::default();
+        selection.click(3, false, false);
+        assert_eq!(selection.marked_cursor(), Some(3));
+        selection.select_all(10);
+        assert_eq!(selection.marked_cursor(), None);
+        selection.select_for_menu(5);
+        assert_eq!(selection.marked_cursor(), None, "all of it stays selected");
+        selection.move_cursor(Movement::Down, false, 10, 5, 0);
+        assert_eq!(selection.marked_cursor(), Some(4), "on from the cursor");
+        selection.select_all(10);
+        selection.click(7, false, false);
+        assert_eq!(rows(&selection), vec![7]);
+        assert_eq!(selection.marked_cursor(), Some(7));
     }
 
     #[test]

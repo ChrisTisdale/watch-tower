@@ -494,7 +494,8 @@ impl Render for AllFilesSearch {
 mod tests {
     use super::*;
     use crate::session::file_buffer::FileBufferModel;
-    use crate::test_support::settle;
+    use crate::session::text_editor::stand_in;
+    use crate::test_support::{choose_item, right_click, settle};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::io::Write as _;
@@ -827,5 +828,38 @@ mod tests {
         });
         settle(cx);
         assert_eq!(copied(cx), "b.log:3: Error 3");
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_acts_on_the_file_of_the_result_it_is_opened_on(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (view, _buffers, cx) = open(cx, tmp.path(), &LOGS, "error");
+        cx.update(|_, cx| stand_in::install(None, cx));
+        view.update(cx, |view, cx| view.step(true, cx));
+        right_click(cx, ("search-file-row", 1_usize));
+        choose_item(cx, "Open in Text Editor");
+        assert_eq!(
+            cx.update(|_, cx| stand_in::opened(cx)),
+            [(tmp.path().join("b.log"), String::new())]
+        );
+
+        right_click(cx, ("search-file-row", 2_usize));
+        choose_item(cx, "Select All");
+        right_click(cx, ("search-file-row", 0_usize));
+        choose_item(cx, "Open in Text Editor");
+        let opened = cx.update(|_, cx| stand_in::opened(cx));
+        assert_eq!(
+            opened.last(),
+            Some(&(tmp.path().join("a.log"), String::new())),
+            "the row clicked, not another selected one"
+        );
+
+        view.update(cx, |view, cx| view.step(false, cx));
+        right_click(cx, ("search-file-row", 2_usize));
+        choose_item(cx, "Copy");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("b.log:3: Error 3".to_owned())
+        );
     }
 }
