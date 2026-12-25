@@ -109,6 +109,7 @@ as_conversions = "warn"
 [profile.release]
 lto = true
 strip = true
+trim-paths = "object"
 codegen-units = 1
 panic = "abort"
 

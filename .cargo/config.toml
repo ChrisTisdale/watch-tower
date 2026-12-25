@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --package xtask --"
+
+[env]
+# ahash bakes random numbers into Linux builds; a fixed seed keeps them
+# reproducible.
+CONST_RANDOM_SEED = "watch-tower"
