@@ -4,7 +4,7 @@ coverage:
     patch: off
 
 comment:
-  layout: "diff, components, files"
+  layout: "header, diff, components, files"
   require_changes: true
 
 component_management:
