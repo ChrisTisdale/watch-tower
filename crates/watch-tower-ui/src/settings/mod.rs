@@ -484,6 +484,7 @@ impl Render for SettingsView {
                     .sidebar_size_range(SIDEBAR_WIDTH..SIDEBAR_WIDTH)
                     .pages(shown),
             )
+            .child(resize_handle_cover())
             .children(search)
     }
 }
@@ -491,6 +492,18 @@ impl Render for SettingsView {
 const SIDEBAR_WIDTH: Pixels = px(200.0);
 const SIDEBAR_INSET: Pixels = px(12.0);
 const SEARCH_FIELD_SPACE: Pixels = px(44.0);
+const RESIZE_HANDLE_REACH: Pixels = px(4.0);
+
+/// The library shows a resize handle even when the sidebar's width is fixed.
+fn resize_handle_cover() -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .left(SIDEBAR_WIDTH - RESIZE_HANDLE_REACH)
+        .w(RESIZE_HANDLE_REACH * 2.0 + px(1.0))
+        .h_full()
+        .occlude()
+}
 
 pub fn page_header_style() -> gpui_kit::StyleRefinement {
     div()
@@ -1281,6 +1294,26 @@ mod window_tests {
             .count();
         assert_eq!(fields, 1);
         assert_eq!(page.top(), px(72.0));
+    }
+
+    #[gpui_kit::test]
+    fn the_sidebar_edge_cannot_be_dragged(cx: &mut TestAppContext) {
+        use gpui_kit::{MouseButton, point, px};
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = settings_window(cx, tmp.path());
+        let handle = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(("resizable-handle", 0_usize)).bounds()
+        });
+        for x in [handle.left() + px(0.5), handle.center().x, handle.right() - px(0.5)] {
+            let start = point(x, handle.center().y);
+            cx.simulate_mouse_move(start, None, Modifiers::none());
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            let end = start + point(px(20.0), px(0.0));
+            cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+            assert!(!cx.update(|_, cx| cx.has_active_drag()), "{x:?}");
+            cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        }
     }
 
     #[gpui_kit::test]
