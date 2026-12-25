@@ -5,7 +5,6 @@ coverage:
 
 comment:
   layout: "header, diff, components, files"
-  require_changes: true
 
 component_management:
   individual_components:
