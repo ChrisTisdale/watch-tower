@@ -24,12 +24,11 @@ use grep::regex::{RegexMatcher, RegexMatcherBuilder};
 use grep::searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use snafu::Snafu;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{debug, trace};
 use watch_tower_config::MatchOptions;
 use watch_tower_tail::line_text::{DisplayLine, cap_line, trim_line_ending};
-use watch_tower_tail::to_offset;
+use watch_tower_tail::{LogSource, to_offset};
 
 const SEARCH_HEAP_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -264,7 +263,7 @@ impl Sink for LossyLineSink<'_> {
     }
 }
 
-/// Searches `path` from `start`, which must be the start of a line, numbering
+/// Searches `source` from `start`, which must be the start of a line, numbering
 /// lines from its line index.
 ///
 /// Only complete lines are searched: a final line without a newline is left
@@ -274,9 +273,9 @@ impl Sink for LossyLineSink<'_> {
 /// # Errors
 /// Returns [`SearchError::Cancelled`] if `cancel` was set,
 /// [`SearchError::InvalidPattern`] if the pattern does not compile, or
-/// [`SearchError::Failed`] if `path` cannot be read.
+/// [`SearchError::Failed`] if `source` cannot be read.
 pub fn search_file_from(
-    path: &Path,
+    source: &LogSource,
     query: &str,
     options: &MatchOptions,
     start: &SearchStart,
@@ -293,6 +292,7 @@ pub fn search_file_from(
     }
 
     let started = std::time::Instant::now();
+    let path = source.path();
     trace!(path = %path.display(), %options, start.byte, start.line, "Searching the file");
     let query_matcher = build_matcher(options, query)?;
     // Lines with an escape character are also matched, then checked again
@@ -301,7 +301,7 @@ pub fn search_file_from(
         .build_many(&[query, "\x1b"])
         .map_err(|err| SearchError::failed(&err))?;
 
-    let mut file = watch_tower_tail::open_regular_file(path).map_err(|err| SearchError::io(&err))?;
+    let mut file = source.open().map_err(|err| SearchError::io(&err))?;
     file.seek(SeekFrom::Start(start.byte))
         .map_err(|err| SearchError::io(&err))?;
     let mut reader = TrackingReader {
@@ -361,7 +361,7 @@ pub fn search_file_from(
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use watch_tower_tail::line_text::MAX_DISPLAY_LINE_BYTES;
 
     struct TempLog {
@@ -386,7 +386,7 @@ mod tests {
             case_sensitive: case_sensitive.into(),
         };
         search_file_from(
-            path,
+            &path.into(),
             query,
             &options,
             &SearchStart::BEGINNING,
@@ -398,7 +398,7 @@ mod tests {
 
     fn search_from(path: &Path, query: &str, byte: u64, line: usize) -> SearchProgress {
         search_file_from(
-            path,
+            &path.into(),
             query,
             &MatchOptions::default(),
             &SearchStart { byte, line },
@@ -553,7 +553,7 @@ mod tests {
         let temp = temp_log("cancel");
         fs::write(&temp.path, "error\n").expect("write log");
         let result = search_file_from(
-            &temp.path,
+            &temp.path.as_path().into(),
             "error",
             &MatchOptions::default(),
             &SearchStart::BEGINNING,
@@ -568,7 +568,7 @@ mod tests {
         let temp = temp_log("limit");
         fs::write(&temp.path, "error\nerror\nerror\n").expect("write log");
         let result = search_file_from(
-            &temp.path,
+            &temp.path.as_path().into(),
             "error",
             &MatchOptions::default(),
             &SearchStart::BEGINNING,

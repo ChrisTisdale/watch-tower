@@ -1434,10 +1434,9 @@ impl WatchTower {
         let files = sessions
             .iter()
             .zip(tab_labels(&paths))
-            .zip(&paths)
-            .map(|((session, label), path)| ResultFile {
+            .map(|(session, label)| ResultFile {
                 id: session.entity_id(),
-                path: path.clone(),
+                source: session.read(cx).buffer().read(cx).source().clone(),
                 label: match label.parent {
                     Some(parent) => format!("{parent}/{}", label.name).into(),
                     None => label.name.into(),

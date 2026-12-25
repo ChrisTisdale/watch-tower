@@ -505,11 +505,11 @@ mod tests {
         buffers
             .iter()
             .map(|buffer| {
-                let path = buffer.read(cx).path().to_path_buf();
+                let source = buffer.read(cx).source().clone();
                 ResultFile {
                     id: buffer.entity_id(),
-                    label: crate::controls::display_file_name(&path).into(),
-                    path,
+                    label: crate::controls::display_file_name(source.path()).into(),
+                    source,
                     buffer: buffer.downgrade(),
                 }
             })

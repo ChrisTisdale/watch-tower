@@ -49,13 +49,12 @@ use gpui_kit::{
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
 use std::rc::Rc;
 use tracing::{debug, trace};
 use watch_tower_config::{Toggle, error_field};
 use watch_tower_localization::{format_line_number, isolate, translate};
 use watch_tower_search::{SearchMatch, matches_per_file};
-use watch_tower_tail::{LineCopy, LineCopyError, MAX_COPY_BYTES};
+use watch_tower_tail::{LineCopy, LineCopyError, LogSource, MAX_COPY_BYTES};
 
 /// How much of a file's name its rows have room for.
 const FILE_NAME_CHARS: usize = 20;
@@ -67,7 +66,7 @@ pub struct ResultFile {
     /// Identifies the file while it is open, whatever its path or place among
     /// the tabs.
     pub id: EntityId,
-    pub path: PathBuf,
+    pub source: LogSource,
     /// Its name as shown beside its matches when several files are listed.
     pub label: SharedString,
     pub buffer: WeakEntity<FileBufferModel>,
@@ -827,7 +826,7 @@ impl FileColumn {
         let file = &results.file;
         let first = ix == results.first_row;
         let first_name = self.first_name;
-        let path = display_path(&file.path);
+        let path = display_path(file.source.path());
         let name = div()
             .id(("search-row-file", ix))
             .flex()
@@ -990,7 +989,7 @@ mod tests {
     fn file(id: u64) -> ResultFile {
         ResultFile {
             id: EntityId::from(id),
-            path: PathBuf::from(format!("/logs/{id}.log")),
+            source: std::path::PathBuf::from(format!("/logs/{id}.log")).into(),
             label: format!("{id}.log").into(),
             buffer: WeakEntity::new_invalid(),
         }

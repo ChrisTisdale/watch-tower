@@ -22,6 +22,7 @@ pub mod file_index;
 pub mod line_copy;
 pub mod line_text;
 pub mod regular_file;
+pub mod source;
 pub mod tail_state;
 pub mod watcher;
 
@@ -29,6 +30,7 @@ pub use file_index::PagedFileIndex;
 pub use line_copy::{LineCopy, LineCopyError, MAX_COPY_BYTES};
 pub use line_text::DisplayLine;
 pub use regular_file::{NotRegularFile, ReadProblem, open_regular_file};
+pub use source::{LogSource, SourceFacts, SourceReader};
 
 /// `n` as a file offset, saturating at `u64::MAX`.
 #[must_use]

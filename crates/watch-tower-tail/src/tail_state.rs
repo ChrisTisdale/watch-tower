@@ -23,13 +23,13 @@
 
 use crate::error_field;
 use crate::file_index::{PageLoad, PageRequest, ScanCursor, ScanDelta};
+use crate::source::{LogSource, SourceFacts};
 use crate::{DisplayLine, LineCopy, PagedFileIndex, ReadProblem};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::fs::Metadata;
 use std::io;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 use tracing::{debug, info, trace, warn};
 
@@ -77,15 +77,15 @@ impl ScanJob {
     pub fn run(self) -> ScanRun {
         let result = PagedFileIndex::scan(&self.cursor);
         let pages = result.as_ref().ok().and_then(|delta| {
-            let request = delta.changed_pages(self.cursor.path(), self.tail_pages)?;
+            let request = delta.changed_pages(self.cursor.source(), self.tail_pages)?;
             Some(request.read(&mut None))
         });
-        let metadata = std::fs::metadata(self.cursor.path()).ok();
+        let facts = self.cursor.source().facts();
         ScanRun {
             id: self.id,
             result,
             pages,
-            metadata,
+            facts,
         }
     }
 }
@@ -96,7 +96,7 @@ pub struct ScanRun {
     id: u64,
     result: io::Result<ScanDelta>,
     pages: Option<io::Result<PageLoad>>,
-    metadata: Option<Metadata>,
+    facts: Option<SourceFacts>,
 }
 
 /// Display pages to read off the UI thread with [`PageJob::read`].
@@ -159,11 +159,11 @@ pub struct TailState {
 }
 
 impl TailState {
-    /// The state of `path` before its first scan.
+    /// The state of `source` before its first scan.
     #[must_use]
-    pub fn new(path: PathBuf) -> Self {
+    pub fn new(source: impl Into<LogSource>) -> Self {
         Self {
-            index: PagedFileIndex::new(path),
+            index: PagedFileIndex::new(source),
             last_error: None,
             last_problem: None,
             last_page_error: None,
@@ -178,15 +178,21 @@ impl TailState {
         }
     }
 
-    fn set_metadata(&mut self, metadata: Option<&Metadata>) {
-        self.file_len = metadata.map(Metadata::len);
-        self.modified = metadata.and_then(|metadata| metadata.modified().ok());
+    fn set_facts(&mut self, facts: Option<SourceFacts>) {
+        self.file_len = facts.map(|facts| facts.len);
+        self.modified = facts.and_then(|facts| facts.modified);
     }
 
     /// The file's path.
     #[must_use]
     pub fn path(&self) -> &Path {
         self.index.path()
+    }
+
+    /// Where the log's text comes from.
+    #[must_use]
+    pub const fn source(&self) -> &LogSource {
+        self.index.source()
     }
 
     /// The file's size at the last scan, if it could be read.
@@ -304,7 +310,7 @@ impl TailState {
             id,
             result,
             pages,
-            metadata,
+            facts,
         } = run;
         let ScanState::Running { rescan, .. } = self.scan else {
             return ScanFinish::default();
@@ -317,7 +323,7 @@ impl TailState {
         self.scan = ScanState::Idle;
         let was_indexing = std::mem::replace(&mut self.indexing, false);
         let generation = self.index.generation();
-        self.set_metadata(metadata.as_ref());
+        self.set_facts(facts);
         let changed = match result {
             Ok(delta) => {
                 let had_error = self.last_error.take().is_some();

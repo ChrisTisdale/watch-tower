@@ -22,11 +22,12 @@
 use crate::error_field;
 use crate::line_copy::{LineCopy, LineSpan};
 use crate::line_text::{DisplayLine, MAX_DISPLAY_LINE_BYTES, trim_line_ending};
+use crate::source::{LogSource, SourceReader};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tracing::{debug, trace};
 
 const LINES_PER_PAGE: usize = 64;
@@ -107,7 +108,7 @@ pub(super) fn read_line_capped<R: BufRead>(
 /// on a background thread while the index stays on the UI thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanCursor {
-    path: PathBuf,
+    source: LogSource,
     indexed_bytes: u64,
     total_lines: usize,
     page_offsets_len: usize,
@@ -124,12 +125,18 @@ impl ScanCursor {
     /// The file to scan.
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.path
+        self.source.path()
     }
 
-    const fn start_of(path: PathBuf, generation: u64, scans: u64) -> Self {
+    /// The log to scan.
+    #[must_use]
+    pub const fn source(&self) -> &LogSource {
+        &self.source
+    }
+
+    const fn start_of(source: LogSource, generation: u64, scans: u64) -> Self {
         Self {
-            path,
+            source,
             indexed_bytes: 0,
             total_lines: 0,
             page_offsets_len: 1,
@@ -176,7 +183,7 @@ impl ScanDelta {
     /// their text, and new rows have theirs, in the frame that shows the
     /// scan. Returns `None` when the scan found nothing new.
     #[must_use]
-    pub fn changed_pages(&self, path: &Path, max_pages: usize) -> Option<PageRequest> {
+    pub fn changed_pages(&self, source: &LogSource, max_pages: usize) -> Option<PageRequest> {
         if !self.has_new_data || max_pages == 0 || self.total_lines == 0 {
             return None;
         }
@@ -196,7 +203,7 @@ impl ScanDelta {
             })
             .collect();
         Some(PageRequest {
-            path: path.to_path_buf(),
+            source: source.clone(),
             pages,
             stamp: PageStamp {
                 generation: self.generation,
@@ -222,7 +229,7 @@ const fn open_line_page(total_lines: usize, last_line_terminated: bool) -> usize
 /// read off the UI thread with [`PageRequest::read`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageRequest {
-    path: PathBuf,
+    source: LogSource,
     pages: Vec<(usize, u64)>,
     stamp: PageStamp,
 }
@@ -250,7 +257,7 @@ impl PageRequest {
     ///
     /// # Errors
     /// Returns [`io::Error`] if the file can't be opened, positioned or read.
-    pub fn read(&self, file: &mut Option<File>) -> io::Result<PageLoad> {
+    pub fn read(&self, file: &mut Option<SourceReader>) -> io::Result<PageLoad> {
         let result = self.read_with(file);
         if result.is_err() {
             *file = None;
@@ -258,14 +265,14 @@ impl PageRequest {
         result
     }
 
-    fn read_with(&self, file: &mut Option<File>) -> io::Result<PageLoad> {
+    fn read_with(&self, file: &mut Option<SourceReader>) -> io::Result<PageLoad> {
         let file = match file {
             Some(file) => file,
-            None => file.insert(super::open_regular_file(&self.path)?),
+            None => file.insert(self.source.open()?),
         };
         let mut pages = Vec::with_capacity(self.pages.len());
         for &(page_ix, start_byte) in &self.pages {
-            trace!(path = %self.path.display(), page_ix, start_byte, "Loading page from disk");
+            trace!(path = %self.source.path().display(), page_ix, start_byte, "Loading page from disk");
             pages.push((
                 page_ix,
                 PagedFileIndex::read_page_from_file(file, start_byte)?,
@@ -294,7 +301,7 @@ pub struct CachedRange {
 /// to be opened, scrolled, and tailed without loading the entire file.
 #[derive(Debug)]
 pub struct PagedFileIndex {
-    path: PathBuf,
+    source: LogSource,
     page_offsets: Vec<u64>,
     total_lines: usize,
     indexed_bytes: u64,
@@ -309,12 +316,12 @@ pub struct PagedFileIndex {
 }
 
 impl PagedFileIndex {
-    /// Creates an empty index for `path`; [`Self::scan`] and
+    /// Creates an empty index for `source`; [`Self::scan`] and
     /// [`Self::apply_scan`] fill it.
     #[must_use]
-    pub fn new(path: impl Into<PathBuf>) -> Self {
+    pub fn new(source: impl Into<LogSource>) -> Self {
         Self {
-            path: path.into(),
+            source: source.into(),
             page_offsets: vec![0],
             total_lines: 0,
             indexed_bytes: 0,
@@ -329,18 +336,18 @@ impl PagedFileIndex {
         }
     }
 
-    /// Opens `path` and builds the initial sparse byte-offset index on the
+    /// Opens `source` and builds the initial sparse byte-offset index on the
     /// calling thread. The app scans in the background ([`Self::scan`]);
     /// tests use this.
     ///
     /// # Errors
     /// Returns [`io::Error`] if the file cannot be opened or read.
-    pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
+    pub fn open(source: impl Into<LogSource>) -> io::Result<Self> {
         let started = std::time::Instant::now();
-        let mut index = Self::new(path);
+        let mut index = Self::new(source);
         index.scan_new_bytes()?;
         debug!(
-            path = %index.path.display(),
+            path = %index.source.path().display(),
             lines = index.total_lines,
             bytes = index.indexed_bytes,
             elapsed = ?started.elapsed(),
@@ -352,7 +359,13 @@ impl PagedFileIndex {
     /// The indexed file's path.
     #[must_use]
     pub fn path(&self) -> &Path {
-        self.path.as_path()
+        self.source.path()
+    }
+
+    /// Where the log's text comes from.
+    #[must_use]
+    pub const fn source(&self) -> &LogSource {
+        &self.source
     }
 
     /// The number of lines indexed.
@@ -389,7 +402,7 @@ impl PagedFileIndex {
     #[must_use]
     pub fn scan_cursor(&self) -> ScanCursor {
         ScanCursor {
-            path: self.path.clone(),
+            source: self.source.clone(),
             indexed_bytes: self.indexed_bytes,
             total_lines: self.total_lines,
             page_offsets_len: self.page_offsets.len(),
@@ -414,7 +427,7 @@ impl PagedFileIndex {
     /// # Errors
     /// Returns [`io::Error`] if opening, seeking, or reading fails.
     pub fn scan(cursor: &ScanCursor) -> io::Result<ScanDelta> {
-        let path = &cursor.path;
+        let path = cursor.path();
         trace!(path = %path.display(), indexed_bytes = cursor.indexed_bytes, "Scanning for new file bytes");
         let file = super::open_regular_file(path).inspect_err(
             |err| trace!(path = %path.display(), error = error_field(err), "Couldn't open the file to scan it"),
@@ -431,7 +444,7 @@ impl PagedFileIndex {
         file_len: u64,
         identity: Option<FileIdentity>,
     ) -> io::Result<ScanDelta> {
-        let path = &cursor.path;
+        let path = cursor.path();
         let replaced = matches!((cursor.identity, identity), (Some(known), Some(current)) if known != current);
         let mut rewritten = replaced || file_len < cursor.indexed_bytes;
         if !rewritten && !cursor.fingerprint.is_empty() {
@@ -450,7 +463,7 @@ impl PagedFileIndex {
                 debug!(path = %path.display(), old_bytes = cursor.indexed_bytes, new_bytes = file_len, "File truncated or replaced; indexing it again");
             }
             let generation = cursor.generation + u64::from(cursor.indexed_bytes > 0);
-            fresh = ScanCursor::start_of(path.clone(), generation, cursor.scans);
+            fresh = ScanCursor::start_of(cursor.source.clone(), generation, cursor.scans);
             &fresh
         } else {
             cursor
@@ -555,7 +568,7 @@ impl PagedFileIndex {
         self.fingerprint = delta.fingerprint;
         self.scans += 1;
         trace!(
-            path = %self.path.display(),
+            path = %self.source.path().display(),
             new_lines = self.total_lines.saturating_sub(previous_lines),
             total_lines = self.total_lines,
             indexed_bytes = self.indexed_bytes,
@@ -620,7 +633,7 @@ impl PagedFileIndex {
     pub fn page_request(&self, pages: impl IntoIterator<Item = usize>) -> PageRequest {
         let page_count = self.page_count();
         PageRequest {
-            path: self.path.clone(),
+            source: self.source.clone(),
             pages: pages
                 .into_iter()
                 .filter(|&page_ix| page_ix < page_count)
@@ -650,13 +663,13 @@ impl PagedFileIndex {
     pub fn insert_pages(&mut self, load: PageLoad) -> usize {
         let stamp = load.stamp;
         if stamp.generation != self.generation {
-            trace!(path = %self.path.display(), "File replaced since the pages were read; dropping them");
+            trace!(path = %self.source.path().display(), "File replaced since the pages were read; dropping them");
             return 0;
         }
         let mut inserted = 0;
         for (page_ix, lines) in load.pages {
             if page_ix >= stamp.stable_pages && stamp.scans != self.scans {
-                trace!(path = %self.path.display(), page_ix, "Page changed since it was read; dropping it");
+                trace!(path = %self.source.path().display(), page_ix, "Page changed since it was read; dropping it");
                 continue;
             }
             self.insert_page(page_ix, lines);
@@ -673,7 +686,7 @@ impl PagedFileIndex {
         if self.cache.len() > MAX_CACHED_PAGES
             && let Some(evict) = self.lru_order.pop_front()
         {
-            trace!(path = %self.path.display(), evicted_page = evict, "Evicting page from LRU cache");
+            trace!(path = %self.source.path().display(), evicted_page = evict, "Evicting page from LRU cache");
             self.cache.remove(&evict);
         }
         self.lru_order.push_back(page_ix);
@@ -686,7 +699,7 @@ impl PagedFileIndex {
     pub fn read_range(&mut self, range: Range<usize>) -> Vec<String> {
         let end = range.end.min(self.total_lines);
         let start = range.start.min(end);
-        trace!(path = %self.path.display(), start, end, total_lines = self.total_lines, "Reading line range from index");
+        trace!(path = %self.source.path().display(), start, end, total_lines = self.total_lines, "Reading line range from index");
         let mut out = Vec::with_capacity(end - start);
 
         for ix in start..end {
@@ -719,7 +732,7 @@ impl PagedFileIndex {
             })
             .collect();
         LineCopy {
-            path: self.path.clone(),
+            source: self.source.clone(),
             spans,
         }
     }
@@ -750,7 +763,7 @@ impl PagedFileIndex {
         Ok(())
     }
 
-    fn read_page_from_file(file: &mut File, start_byte: u64) -> io::Result<Vec<DisplayLine>> {
+    fn read_page_from_file(file: &mut SourceReader, start_byte: u64) -> io::Result<Vec<DisplayLine>> {
         file.seek(SeekFrom::Start(start_byte))?;
         let mut reader = BufReader::new(file);
         let mut lines = Vec::with_capacity(LINES_PER_PAGE);
@@ -802,6 +815,7 @@ mod tests {
     use std::fmt::Write as _;
     use std::fs::{self, OpenOptions};
     use std::io::Write;
+    use std::path::PathBuf;
 
     struct TempFile {
         _dir: tempfile::TempDir,

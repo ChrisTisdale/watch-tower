@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime};
 use tracing::{debug, trace};
 use watch_tower_tail::tail_state::{PageJob, TailState};
 use watch_tower_tail::watcher::start_watcher;
-use watch_tower_tail::{DisplayLine, LineCopy, ReadProblem};
+use watch_tower_tail::{DisplayLine, LineCopy, LogSource, ReadProblem};
 
 const POLL_COALESCE_INTERVAL: Duration = Duration::from_millis(100);
 /// Network shares send few change events or none, so the file is also scanned on this beat.
@@ -79,6 +79,11 @@ impl FileBufferModel {
     #[must_use]
     pub fn path(&self) -> &Path {
         self.state.path()
+    }
+
+    #[must_use]
+    pub const fn source(&self) -> &LogSource {
+        self.state.source()
     }
 
     #[must_use]
