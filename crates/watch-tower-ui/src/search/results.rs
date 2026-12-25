@@ -35,12 +35,12 @@ use crate::session::log_row::{
     HorizontalScroll, ROW_GROUP, RestrictScrollAxis as _, RowAccess, RowContext, RowSpec, is_measure_pass, list_option,
     render_row,
 };
-use crate::session::row_menu::menu_command;
+use crate::session::row_menu::{RowMenu, keyboard_menu_position, menu_command, open_menu_at};
 use crate::session::row_selection::{Movement, RowMove, RowSelection, moved_row};
 use crate::session::text_editor;
 use crate::state::AppState;
 use crate::style::{ContentMetrics, NARROW_WINDOW_WIDTH, whole_rows};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
@@ -107,7 +107,7 @@ pub struct SearchResultsView {
     scroll_handle: UniformListScrollHandle,
     h_scroll: HorizontalScroll,
     focus_handle: FocusHandle,
-    menu_focus: Option<FocusHandle>,
+    menu: RowMenu,
     /// The row right-clicked, until its menu is built.
     menu_row: Option<usize>,
     selection: RowSelection,
@@ -141,7 +141,7 @@ impl SearchResultsView {
             scroll_handle: UniformListScrollHandle::new(),
             h_scroll: HorizontalScroll::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
-            menu_focus: None,
+            menu: RowMenu::default(),
             menu_row: None,
             selection: RowSelection::default(),
             // Tailing the results is its own choice, so it starts off even
@@ -550,6 +550,22 @@ impl SearchResultsView {
         cx.notify();
     }
 
+    fn show_menu_from_keyboard(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let position = keyboard_menu_position(
+            &self.selection,
+            &self.scroll_handle,
+            &self.h_scroll,
+            ContentMetrics::current(window, cx).row_height,
+            window.mouse_position(),
+        );
+        self.menu.opening_from_keyboard = true;
+        let view = cx.entity();
+        window.defer(cx, move |window, cx| {
+            open_menu_at(position, window, cx);
+            view.update(cx, |this, _| this.menu.opening_from_keyboard = false);
+        });
+    }
+
     fn handle_row_right_click(&mut self, row_ix: usize, cx: &mut Context<Self>) {
         trace!(row_ix, "Search result row right-clicked");
         self.selection.select_for_menu(row_ix);
@@ -558,14 +574,8 @@ impl SearchResultsView {
         cx.notify();
     }
 
-    /// An open menu counts from when it takes the focus: `contains_focused`
-    /// misses it until it has been drawn once, which made the list flash.
     pub(crate) fn shows_focus(&self, window: &Window, cx: &App) -> bool {
-        self.focus_handle.contains_focused(window, cx)
-            || self
-                .menu_focus
-                .as_ref()
-                .is_some_and(|menu| menu.is_focused(window))
+        self.focus_handle.contains_focused(window, cx) || self.menu.is_focused(window)
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -578,7 +588,7 @@ impl SearchResultsView {
     fn row_menu(menu: PopupMenu, list: &Entity<Self>, cx: &mut App) -> PopupMenu {
         let menu_focus = menu.focus_handle(cx);
         let row = list.update(cx, |this, _| {
-            this.menu_focus = Some(menu_focus);
+            this.menu.focus = Some(menu_focus);
             this.menu_row.take().or(this.selection.cursor)
         });
         let view = list.read(cx);
@@ -807,8 +817,10 @@ impl SearchResultsView {
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, _, window, cx| {
-                                    window.focus(&this.focus_handle, cx);
-                                    this.handle_row_right_click(ix, cx);
+                                    if !this.menu.opening_from_keyboard {
+                                        window.focus(&this.focus_handle, cx);
+                                        this.handle_row_right_click(ix, cx);
+                                    }
                                 }),
                             )
                             .test_support()
@@ -1063,6 +1075,9 @@ impl Render for SearchResultsView {
             .when(self.stale, |this| this.opacity(0.5))
             .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
                 this.copy_selection(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                this.show_menu_from_keyboard(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
                 this.select_all(cx);

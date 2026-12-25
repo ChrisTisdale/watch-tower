@@ -32,14 +32,14 @@ use crate::session::line_render::shown_text;
 use crate::session::log_row::{
     HorizontalScroll, RestrictScrollAxis as _, RowAccess, RowContext, RowSpec, is_measure_pass, list_option, render_row,
 };
-use crate::session::row_menu::menu_command;
+use crate::session::row_menu::{RowMenu, keyboard_menu_position, menu_command, open_menu_at};
 use crate::session::row_selection::{Movement, RowSelection};
 use crate::session::text_editor;
 use crate::state::AppState;
 use crate::style::{ContentMetrics, whole_rows};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::live_region::LiveRegion;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -248,7 +248,7 @@ pub struct LogOutputView {
     scroll_handle: UniformListScrollHandle,
     h_scroll: HorizontalScroll,
     focus_handle: FocusHandle,
-    menu_focus: Option<FocusHandle>,
+    menu: RowMenu,
     selection: RowSelection,
     content_generation: u64,
     flash_row: Option<RowFlash>,
@@ -317,7 +317,7 @@ impl LogOutputView {
             scroll_handle,
             h_scroll: HorizontalScroll::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
-            menu_focus: None,
+            menu: RowMenu::default(),
             selection: RowSelection::default(),
             content_generation,
             flash_row: None,
@@ -546,6 +546,22 @@ impl LogOutputView {
         cx.notify();
     }
 
+    fn show_menu_from_keyboard(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let position = keyboard_menu_position(
+            &self.selection,
+            &self.scroll_handle,
+            &self.h_scroll,
+            ContentMetrics::current(window, cx).row_height,
+            window.mouse_position(),
+        );
+        self.menu.opening_from_keyboard = true;
+        let view = cx.entity();
+        window.defer(cx, move |window, cx| {
+            open_menu_at(position, window, cx);
+            view.update(cx, |this, _| this.menu.opening_from_keyboard = false);
+        });
+    }
+
     fn handle_row_right_click(&mut self, row_ix: usize, cx: &mut Context<Self>) {
         trace!(row_ix, "Log row right-clicked");
         self.selection.select_for_menu(row_ix);
@@ -553,14 +569,8 @@ impl LogOutputView {
         cx.notify();
     }
 
-    /// An open menu counts from when it takes the focus: `contains_focused`
-    /// misses it until it has been drawn once, which made the list flash.
     pub(crate) fn shows_focus(&self, window: &Window, cx: &App) -> bool {
-        self.focus_handle.contains_focused(window, cx)
-            || self
-                .menu_focus
-                .as_ref()
-                .is_some_and(|menu| menu.is_focused(window))
+        self.focus_handle.contains_focused(window, cx) || self.menu.is_focused(window)
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -571,7 +581,7 @@ impl LogOutputView {
 
     fn row_menu(menu: PopupMenu, log: &Entity<Self>, cx: &mut App) -> PopupMenu {
         let menu_focus = menu.focus_handle(cx);
-        log.update(cx, |this, _| this.menu_focus = Some(menu_focus));
+        log.update(cx, |this, _| this.menu.focus = Some(menu_focus));
         let view = log.read(cx);
         menu.item(
             menu_command(
@@ -812,6 +822,9 @@ impl LogOutputView {
             .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
                 this.copy_selection(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                this.show_menu_from_keyboard(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
                 this.select_all(cx);
             }))
@@ -971,8 +984,10 @@ impl LogOutputView {
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, _, window, cx| {
-                                    window.focus(&this.focus_handle, cx);
-                                    this.handle_row_right_click(ix, cx);
+                                    if !this.menu.opening_from_keyboard {
+                                        window.focus(&this.focus_handle, cx);
+                                        this.handle_row_right_click(ix, cx);
+                                    }
                                 }),
                             )
                             .test_support()

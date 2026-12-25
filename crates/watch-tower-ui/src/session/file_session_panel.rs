@@ -642,9 +642,10 @@ mod tests {
     use crate::session::text_editor::stand_in;
     use crate::style::{SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT};
     use crate::test_support::{choose_item, menu_items, right_click};
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
     use gpui_kit::{
-        Entity, Focusable as _, Modifiers, Pixels, ScrollDelta, TestAppContext, VisualTestContext, point, px, size,
+        Bounds, Entity, Focusable as _, Modifiers, Pixels, Point, Role, ScrollDelta, TestAppContext, VisualTestContext,
+        point, px, size,
     };
     use std::cell::Cell;
     use std::io::Write as _;
@@ -1045,6 +1046,62 @@ mod tests {
         );
     }
 
+    fn row_bounds(cx: &mut VisualTestContext, list: &'static str, row: usize) -> Bounds<Pixels> {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find((list, row)).bounds()
+        })
+    }
+
+    /// The top left of the open menu's first item and the bottom of its last.
+    fn menu_extent(cx: &mut VisualTestContext) -> (Point<Pixels>, Pixels) {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let items = window.find_all_by_role(Role::MenuItem);
+            let first = items.first().expect("the menu is open");
+            let last = items.last().expect("the menu is open");
+            (first.bounds().origin, last.bounds().bottom())
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_opens_the_menu_under_the_selection(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        cx.simulate_resize(size(px(900.0), px(900.0)));
+        search_for(&panel, cx, "o");
+        for list in ["log-row", "search-row"] {
+            click_row(cx, list, 0, Modifiers::none());
+            click_row(cx, list, 1, Modifiers::shift());
+            let pointer = cx.update(|window, _| window.mouse_position());
+            let row = row_bounds(cx, list, 1);
+            press(cx, "shift-f10");
+            let (start, bottom) = menu_extent(cx);
+            let along = start.x - pointer.x;
+            assert!(along >= px(0.0) && along < px(20.0), "{list}: {along}");
+            let below = start.y - row.bottom();
+            let is_under = below >= px(-1.0) && below < row.size.height;
+            // The results are at the window's bottom, which the menu stays above.
+            let at_window_bottom = list == "search-row" && bottom > px(880.0);
+            assert!(is_under || at_window_bottom, "{list}: {below} {bottom}");
+            assert_eq!(cx.update(|window, _| window.mouse_position()), pointer);
+            choose_item(cx, "Copy");
+            assert_eq!(clipboard(cx), ["zero", "one"], "{list}: still selected");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_menu_keeps_a_selection_out_of_view(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        click_row(cx, "log-row", 1, Modifiers::none());
+        append(&tmp.path().join("app.log"), cx, &numbered_lines(500));
+        assert!(!row_shown(cx, "log-row", 1), "the log followed its end");
+        press(cx, "shift-f10");
+        choose_item(cx, "Copy");
+        assert_eq!(clipboard(cx), ["one"]);
+    }
+
     #[gpui_kit::test]
     fn the_log_menu_stays_open_while_lines_are_added(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");
@@ -1318,10 +1375,8 @@ mod tests {
                 .elements()
                 .into_iter()
                 .filter(|element| {
-                    matches!(
-                        element.role(),
-                        Some(gpui_kit::Role::Button | gpui_kit::Role::TextInput)
-                    ) && element.disabled() != Some(true)
+                    matches!(element.role(), Some(Role::Button | Role::TextInput))
+                        && element.disabled() != Some(true)
                         && element.visible()
                 })
                 .filter_map(|element| element.label().map(str::to_owned))
@@ -1385,7 +1440,7 @@ mod tests {
         let rows: Vec<(String, Option<bool>)> = cx.update(|window, cx| {
             window.render_frame(cx);
             window
-                .find_all_by_role(gpui_kit::Role::ListBoxOption)
+                .find_all_by_role(Role::ListBoxOption)
                 .iter()
                 .map(|row| (row.label().unwrap_or_default().to_owned(), row.selected()))
                 .collect()
