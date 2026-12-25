@@ -539,34 +539,43 @@ mod window_tests {
             .collect()
     }
 
+    /// Where the open dropdown and its item `label` are.
+    fn menu_and_item(cx: &mut VisualTestContext, label: &str) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        let elements = snapshot(cx);
+        let menu = elements
+            .iter()
+            .find(|element| element.role() == Some(Role::Menu))
+            .expect("the dropdown is open");
+        let item = elements
+            .iter()
+            .find(|element| element.role() == Some(Role::MenuItem) && element.label() == Some(label))
+            .unwrap_or_else(|| panic!("the dropdown offers {label:?}"));
+        (menu.bounds(), item.bounds())
+    }
+
     /// Picks `label` from the open dropdown, scrolling it into view first.
     fn pick(cx: &mut VisualTestContext, label: &str) {
-        for _ in 0..200 {
-            let elements = snapshot(cx);
-            let menu = elements
-                .iter()
-                .find(|element| element.role() == Some(Role::Menu))
-                .expect("the dropdown is open")
-                .bounds();
-            let item = elements
-                .iter()
-                .find(|element| element.role() == Some(Role::MenuItem) && element.label() == Some(label))
-                .unwrap_or_else(|| panic!("the dropdown offers {label:?}"))
-                .bounds();
-            if item.top() >= menu.top() && item.bottom() <= menu.bottom() {
-                cx.simulate_click(item.center(), Modifiers::default());
-                cx.run_until_parked();
-                return;
-            }
-            let lines = if item.top() < menu.top() { 1.0 } else { -1.0 };
+        let (menu, mut item) = menu_and_item(cx, label);
+        let distance = if item.top() < menu.top() {
+            menu.top() - item.top()
+        } else {
+            (menu.bottom() - item.bottom()).min(px(0.0))
+        };
+        if distance != px(0.0) {
             cx.simulate_event(ScrollEvent {
                 position: menu.center(),
-                delta: ScrollDelta::Lines(point(0.0, lines)),
+                delta: ScrollDelta::Pixels(point(px(0.0), distance)),
                 ..Default::default()
             });
             cx.run_until_parked();
+            item = menu_and_item(cx, label).1;
         }
-        panic!("{label:?} never scrolled into view");
+        assert!(
+            item.top() >= menu.top() && item.bottom() <= menu.bottom(),
+            "{label:?} scrolls into view"
+        );
+        cx.simulate_click(item.center(), Modifiers::default());
+        cx.run_until_parked();
     }
 
     fn shown(cx: &mut VisualTestContext, id: &ElementId) -> String {
@@ -861,43 +870,13 @@ mod window_tests {
         cx.update(|_, cx| ShortcutRecorder::feedback(id, cx))
     }
 
-    /// Starts recording another key for `id`, scrolling its row into view.
+    /// Starts recording another key for `id`, in a window tall enough to show
+    /// every row.
     fn record(cx: &mut VisualTestContext, id: &str) {
-        let add = format!("shortcut-{id}-add");
-        let mut first_shown: Option<Bounds<Pixels>> = None;
-        let mut last_top = None;
-        for _ in 0..200 {
-            let (button, page) = cx.update(|window, cx| {
-                window.render_frame(cx);
-                let size = window.viewport_size();
-                let page = point(size.width * 0.7, size.height * 0.5);
-                // Rows far below the visible part aren't drawn until scrolled near.
-                (
-                    window.try_find(gpui_kit::SharedString::from(add.clone())),
-                    page,
-                )
-            });
-            if let Some(button) = &button
-                && button.visible()
-            {
-                let bounds = button.bounds();
-                let first = *first_shown.get_or_insert(bounds);
-                let risen = first.top() - bounds.top() >= bounds.size.height;
-                if risen || last_top == Some(bounds.top()) {
-                    click_id(cx, &add);
-                    assert!(recording(cx, id), "{id} records");
-                    return;
-                }
-            }
-            last_top = button.map(|button| button.bounds().top());
-            cx.simulate_event(ScrollEvent {
-                position: page,
-                delta: ScrollDelta::Lines(point(0.0, -1.0)),
-                ..Default::default()
-            });
-            cx.run_until_parked();
-        }
-        panic!("{add} never scrolled into view");
+        cx.simulate_resize(size(px(1000.0), px(5000.0)));
+        cx.run_until_parked();
+        click_id(cx, &format!("shortcut-{id}-add"));
+        assert!(recording(cx, id), "{id} records");
     }
 
     #[gpui_kit::test]

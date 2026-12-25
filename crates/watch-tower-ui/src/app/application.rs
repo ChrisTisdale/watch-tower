@@ -1948,6 +1948,7 @@ mod tests {
     use crate::session::text_editor::stand_in;
     use crate::session_state::{SavedWindow, SessionStore};
     use crate::style::SEARCH_PANE_HEIGHT;
+    use crate::test_support::settle;
     use gpui_kit::component::Root;
     use gpui_kit::component::dock::{DockPlacement, panel_handle};
     use gpui_kit::prelude::*;
@@ -2399,14 +2400,6 @@ mod tests {
             choose_active_panel(&groups, None, Some(PanelId::from_u64(2))),
             Some(PanelId::from_u64(3))
         );
-    }
-
-    fn settle(cx: &gpui_kit::VisualTestContext) {
-        for _ in 0..3 {
-            cx.executor()
-                .advance_clock(std::time::Duration::from_secs(1));
-            cx.run_until_parked();
-        }
     }
 
     fn search_all(

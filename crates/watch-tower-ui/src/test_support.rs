@@ -20,8 +20,9 @@
 
 use crate::state::AppState;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{App, Role, Window};
+use gpui_kit::{App, Role, TestAppContext, Window};
 use std::path::Path;
+use std::time::Duration;
 use watch_tower_config::AppConfig;
 use watch_tower_directories::AppDirectories;
 
@@ -36,6 +37,13 @@ pub fn app_state(dir: &Path) -> AppState {
             state_dir: dir.join("state"),
         },
     )
+}
+
+/// Lets the timers that are running end, such as the pause before a search,
+/// and the work they start.
+pub fn settle(cx: &TestAppContext) {
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
 }
 
 /// Roles a person reaches and operates, which a screen reader must be able

@@ -491,16 +491,14 @@ mod tests {
 
     #[test]
     fn recent_entries_keep_missing_files_and_mark_them() {
-        let dir = std::env::temp_dir().join(format!("wt-recent-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let present = dir.join("present.log");
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let present = tmp.path().join("present.log");
         std::fs::write(&present, "x").unwrap();
-        let missing = dir.join("missing.log");
+        let missing = tmp.path().join("missing.log");
         let mut state = SessionState::default();
         state.add_recent(&missing, DEFAULT_RECENT_FILES_LIMIT);
         state.add_recent(&present, DEFAULT_RECENT_FILES_LIMIT);
         let entries = state.recent_entries(Path::is_file);
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             entries,
             [

@@ -1038,6 +1038,7 @@ mod tests {
     use crate::search::pane::{SavedResults, SavedSearch};
     use crate::session::file_session_panel::{FileSessionPanel, SavedTab};
     use crate::state::Changed;
+    use crate::test_support::settle;
     use gpui_kit::{TestAppContext, size};
     use std::path::{Path, PathBuf};
     use watch_tower_config::{ConfirmClose, MatchOptions, Toggle};
@@ -1551,10 +1552,7 @@ mod tests {
         );
         let window = second.update(|cx| most_recent(cx)).expect("restored");
         assert_eq!(tab_count(window, second), 2, "it isn't a file");
-        for _ in 0..3 {
-            second.executor().advance_clock(Duration::from_secs(1));
-            second.run_until_parked();
-        }
+        settle(second);
         let search = view(window, second)
             .read_with(second, |view, _| view.all_files().cloned())
             .expect("the search is back");
@@ -1973,6 +1971,7 @@ mod tests {
         use watch_tower_ipc::client::{self, Opened};
         use watch_tower_ipc::scope::Scope;
         use watch_tower_ipc::server::{self, Requests, Start};
+        use watch_tower_platform::test_support::in_time;
 
         pub(super) fn serve() -> (Server, Requests) {
             serve_scope().1
@@ -1980,9 +1979,9 @@ mod tests {
 
         pub(super) fn serve_scope() -> (Scope, (Server, Requests)) {
             static NEXT: AtomicU32 = AtomicU32::new(0);
-            // Repeats from run to run, so that endpoint files don't pile up on macOS.
             let dir = format!(
-                "/watch-tower-ui-test/{}",
+                "/watch-tower-ui-test/{}/{}",
+                watch_tower_platform::ipc::test_process_number().expect("process number"),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
             let scope = watch_tower_ipc::scope::current(Path::new(&dir));
@@ -2155,7 +2154,8 @@ mod tests {
                 };
                 done.send(waiting.wait()).expect("send");
             });
-            let request = requests.recv_blocking().expect("a request");
+            let requests = requests.clone();
+            let request = in_time(move || requests.recv_blocking().expect("a request")).expect("arrives in time");
             let Start::Started(active) = request.start() else {
                 panic!("not started");
             };
@@ -2275,13 +2275,6 @@ mod tests {
             assert_eq!(opened.len(), 1, "one window opened");
             assert_eq!(names(opened[0], cx), [name]);
             opened[0]
-        }
-
-        pub(super) fn settle(cx: &TestAppContext) {
-            for _ in 0..3 {
-                cx.executor().advance_clock(Duration::from_secs(1));
-                cx.run_until_parked();
-            }
         }
 
         pub(super) fn draw(window: AnyWindowHandle, cx: &TestAppContext) {
@@ -2804,7 +2797,7 @@ mod tests {
     }
 
     mod dragging {
-        use super::moving::{names, open_tabs, settle, tab};
+        use super::moving::{names, open_tabs, tab};
         use super::*;
         use crate::commands::actions::About;
         use gpui_kit::test::TestWindowExt as _;
@@ -3068,18 +3061,12 @@ mod tests {
             reorder(&mut visual);
             assert_ne!(tab_order(&mut visual), ["a.log", "b.log", "c.log"]);
 
-            let height = visual.update(|window, _| window.viewport_size().height);
-            let mut y = px(100.0);
-            while y < height {
-                let position = point(px(300.0), y);
-                visual.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
-                move_to(&mut visual, position + point(px(0.0), px(6.0)), LEFT);
-                if drag_active(&mut visual) {
-                    break;
-                }
-                release(&mut visual, position);
-                y += px(2.0);
-            }
+            let splitter = visual.update(|window, cx| {
+                window.render_frame(cx);
+                window.find(("resizable-handle", 0_usize)).bounds().center()
+            });
+            visual.simulate_mouse_down(splitter, MouseButton::Left, Modifiers::none());
+            move_to(&mut visual, splitter + point(px(0.0), px(6.0)), LEFT);
             assert!(drag_active(&mut visual), "the splitter is dragged");
             let outside = below(&mut visual, 200.0);
             move_to(&mut visual, outside, LEFT);
@@ -3143,7 +3130,7 @@ mod tests {
 
     mod joining {
         use super::dragging::{LEFT, across_content, below, drag_active, move_to, pick_up, release, tab_center};
-        use super::moving::{close_tab, draw, names, open_tabs, request_move, settle, tab};
+        use super::moving::{close_tab, draw, names, open_tabs, request_move, tab};
         use super::*;
         use crate::app::drop_target::{Targeting, stand_in};
         use crate::commands::actions::{About, SearchAllFiles};

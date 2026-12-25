@@ -293,10 +293,7 @@ mod tests {
     #[test]
     fn a_leftover_socket_is_replaced() {
         let _guard = no_other_processes();
-        let name = EndpointName {
-            protocol: "watch-tower-test".to_owned(),
-            scope: "leftover".to_owned(),
-        };
+        let name = crate::ipc::tests::unique_name();
         let (_, socket) = paths(&name).expect("paths");
         if let Some(dir) = socket.parent() {
             private_directory(dir).expect("private");

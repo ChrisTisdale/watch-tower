@@ -145,11 +145,16 @@ fn a_long_thread_name_does_not_indent_other_compact_lines() {
     let output = logged(CompactLine(Noon), FmtSpan::NONE, || {
         for name in ["a thread with a long name", "short"] {
             let dispatch = tracing::dispatcher::get_default(Clone::clone);
+            let (done, logged) = std::sync::mpsc::channel();
             thread::Builder::new()
                 .name(name.to_owned())
-                .spawn(move || tracing::dispatcher::with_default(&dispatch, || tracing::warn!("hello")))
-                .unwrap()
-                .join()
+                .spawn(move || {
+                    tracing::dispatcher::with_default(&dispatch, || tracing::warn!("hello"));
+                    done.send(()).unwrap();
+                })
+                .unwrap();
+            logged
+                .recv_timeout(std::time::Duration::from_secs(10))
                 .unwrap();
         }
     });

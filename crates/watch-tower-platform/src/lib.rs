@@ -41,8 +41,8 @@ pub mod editor;
 pub mod ipc;
 pub mod launch;
 pub mod plasma;
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod wayland;
 

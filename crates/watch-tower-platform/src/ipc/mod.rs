@@ -129,6 +129,36 @@ pub fn bind(name: &EndpointName) -> io::Result<Bind> {
     sys::bind(name)
 }
 
+/// A number that no other running process has, for tests to put in the names
+/// of their endpoints, so that test runs at the same time don't meet.
+///
+/// The process keeps the number by holding an endpoint named after it. Later
+/// processes use it again, so that endpoint files don't pile up on macOS.
+///
+/// # Errors
+/// Returns the error if the endpoint can't be created.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_process_number() -> io::Result<u32> {
+    use std::sync::{LazyLock, Mutex};
+    static HELD: LazyLock<io::Result<(u32, Mutex<Listener>)>> = LazyLock::new(|| {
+        let mut number = 0;
+        loop {
+            let name = EndpointName {
+                protocol: "watch-tower-test".to_owned(),
+                scope: format!("process-{number}"),
+            };
+            if let Bind::Bound(listener) = bind(&name)? {
+                return Ok((number, Mutex::new(listener)));
+            }
+            number += 1;
+        }
+    });
+    match &*HELD {
+        Ok((number, _)) => Ok(*number),
+        Err(err) => Err(io::Error::new(err.kind(), err.to_string())),
+    }
+}
+
 /// The endpoint this process has bound.
 #[derive(Debug)]
 pub struct Listener(sys::Listener);
@@ -305,17 +335,19 @@ fn timed_out() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::no_other_processes;
+    use crate::test_support::{in_time, no_other_processes};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::thread;
 
-    /// Names repeat from run to run, so that on macOS the files of each run
-    /// replace those of the last instead of piling up.
-    fn unique_name() -> EndpointName {
+    pub(super) fn unique_name() -> EndpointName {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         EndpointName {
             protocol: "watch-tower-test".to_owned(),
-            scope: format!("platform-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+            scope: format!(
+                "platform-{}-{}",
+                test_process_number().expect("process number"),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ),
         }
     }
 
@@ -385,7 +417,10 @@ mod tests {
         client.send(&large, soon()).expect("send large");
         assert_eq!(client.receive(16, Some(soon())).expect("reply"), [5]);
         drop(client);
-        assert_eq!(server.join().expect("server"), large);
+        assert_eq!(
+            in_time(move || server.join().expect("server")).expect("ends in time"),
+            large
+        );
     }
 
     #[test]
@@ -399,7 +434,7 @@ mod tests {
         let client = connect(&name, soon()).expect("connect");
         client.send(b"too long", soon()).expect("send");
         assert!(matches!(
-            server.join().expect("server"),
+            in_time(move || server.join().expect("server")).expect("ends in time"),
             Err(ReceiveError::BadLength)
         ));
     }
@@ -414,7 +449,7 @@ mod tests {
         });
         let client = connect(&name, soon()).expect("connect");
         assert!(matches!(
-            server.join().expect("server"),
+            in_time(move || server.join().expect("server")).expect("ends in time"),
             Err(ReceiveError::TimedOut)
         ));
         drop(client);
