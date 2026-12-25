@@ -298,6 +298,7 @@ mod tests {
         if let Some(dir) = socket.parent() {
             private_directory(dir).expect("private");
         }
+        fs::remove_file(&socket).ok();
         drop(UnixListener::bind(&socket).expect("leftover"));
         assert!(matches!(
             connect(&name, Instant::now() + std::time::Duration::from_secs(1)),
