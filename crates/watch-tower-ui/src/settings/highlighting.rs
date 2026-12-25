@@ -17,6 +17,7 @@
  */
 
 use super::menu_button::MenuButton;
+use super::number_stepper::NumberStepper;
 use super::widgets::{PREVIEW_SAMPLES, render_preview};
 use super::{SettingsView, page_header_style};
 use crate::controls::toggle_button;
@@ -39,7 +40,7 @@ use tracing::debug;
 use watch_tower_config::{HighlightRuleConfig, HighlightScope, MatchOptions, Toggle, next_highlight_rule_number};
 use watch_tower_localization::translate;
 
-const TINT_OPACITIES: [u8; 6] = [5, 8, 10, 15, 20, 30];
+const TINT_OPACITIES: [u8; 4] = [5, 10, 20, 30];
 const DEFAULT_TINT_OPACITY: u8 = 10;
 const DETAIL_INDENT: gpui_kit::Pixels = px(64.0);
 const NAME_WIDTH: gpui_kit::Pixels = px(150.0);
@@ -753,11 +754,7 @@ impl HighlightRulesEditor {
                     .accessibility_label(label.clone())
                     .tooltip(label)
                     .on_click(move |_, _, cx| {
-                        let percent = if foreground {
-                            100
-                        } else {
-                            current_opacity.min(99)
-                        };
+                        let percent = if foreground { 100 } else { current_opacity };
                         set_color(&id, foreground, Some(theme_color_value(token, percent)), cx);
                     }),
             );
@@ -827,7 +824,34 @@ impl HighlightRulesEditor {
                 }),
             );
         }
+        let title = translate!("settings-rule-opacity");
+        let rule_id = id.to_string();
         opacities
+            .child(
+                NumberStepper::new(
+                    format!("rule-bg-opacity-{id}"),
+                    title,
+                    percent,
+                    0..=100,
+                    move |percent, _, cx| {
+                        if let ColorChoice::Theme(token, _) = ColorChoice::of(value_of(&rule_id, false, cx).as_deref())
+                        {
+                            set_color(&rule_id, false, Some(theme_color_value(token, percent)), cx);
+                        }
+                    },
+                )
+                .with_button_names(
+                    translate!("settings-rule-opacity-increase"),
+                    translate!("settings-rule-opacity-decrease"),
+                )
+                .compact(),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("%"),
+            )
     }
 
     fn render_custom_color(

@@ -20,11 +20,11 @@ use serde::{Deserialize, Serialize};
 pub use watch_tower_text::AnsiMode;
 
 /// Smallest font size of file content, in pixels.
-pub const MIN_CONTENT_FONT_SIZE: u8 = 11;
+pub const MIN_CONTENT_FONT_SIZE: u8 = 8;
 /// Default font size of file content, in pixels.
 pub const DEFAULT_CONTENT_FONT_SIZE: u8 = 13;
 /// Largest font size of file content, in pixels.
-pub const MAX_CONTENT_FONT_SIZE: u8 = 20;
+pub const MAX_CONTENT_FONT_SIZE: u8 = 72;
 const DEFAULT_TAB_WIDTH: u8 = 4;
 const MAX_TAB_WIDTH: u8 = 16;
 
@@ -62,7 +62,7 @@ impl RowDensity {
 pub struct LogViewConfig {
     /// Whether a new tab scrolls to new lines as the file grows.
     pub follow_tail: bool,
-    /// Font size of file content in pixels, from 11 to 20.
+    /// Font size of file content in pixels, from 8 to 72.
     #[cfg_attr(feature = "schema", schemars(range(min = MIN_CONTENT_FONT_SIZE, max = MAX_CONTENT_FONT_SIZE)))]
     pub font_size: u8,
     /// Font of file content; absent to use the theme's monospace font.
@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(default.font_family, None);
         assert!(!default.show_whitespace);
         let parsed: LogViewConfig =
-            toml::from_str("font_size = 40\ntab_width = 0\nrow_density = 'compact'\nansi = 'strip'").unwrap();
+            toml::from_str("font_size = 100\ntab_width = 0\nrow_density = 'compact'\nansi = 'strip'").unwrap();
         assert_eq!(parsed.clamped_font_size(), MAX_CONTENT_FONT_SIZE);
         assert_eq!(parsed.tab_stop(), 1);
         assert_eq!(parsed.row_density, RowDensity::Compact);

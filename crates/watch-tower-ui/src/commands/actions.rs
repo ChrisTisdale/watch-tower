@@ -256,8 +256,8 @@ mod tests {
     #[test]
     fn zoom_steps_stay_in_range() {
         assert_eq!(zoomed_font_size(13, 1), 14);
-        assert_eq!(zoomed_font_size(20, 1), 20);
-        assert_eq!(zoomed_font_size(11, -1), 11);
+        assert_eq!(zoomed_font_size(72, 1), 72);
+        assert_eq!(zoomed_font_size(8, -1), 8);
         assert_eq!(zoomed_font_size(17, 0), 13);
     }
 }

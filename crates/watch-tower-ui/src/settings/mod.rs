@@ -23,6 +23,8 @@ mod general;
 mod highlighting;
 mod language;
 mod menu_button;
+mod number_stepper;
+mod searchable_dropdown;
 mod shortcuts;
 mod tailing;
 mod widgets;
@@ -637,13 +639,63 @@ mod window_tests {
         menus.len()
     }
 
+    fn chosen(cx: &mut VisualTestContext, id: &ElementId) -> String {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .find(id.clone())
+                .value()
+                .expect("the dropdown shows a choice")
+                .to_owned()
+        })
+    }
+
+    fn search_and_pick(cx: &mut VisualTestContext, id: &ElementId, choice: &str) {
+        cx.update(|window, cx| window.click(id.clone(), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.input(choice, cx));
+        cx.run_until_parked();
+        let row = by_label(cx, Role::ListItem, choice);
+        click_at(cx, &row);
+    }
+
+    /// Searches for and picks the choices each searchable dropdown shows when
+    /// it opens, then the one it had. Returns how many dropdowns it tried.
+    fn searches_change_their_setting_and_back(cx: &mut VisualTestContext, page: &str) -> usize {
+        let dropdowns = controls(cx, |element| element.role() == Some(Role::ComboBox));
+        for id in &dropdowns {
+            let before = config(cx);
+            let current = chosen(cx, id);
+            cx.update(|window, cx| window.click(id.clone(), cx));
+            cx.run_until_parked();
+            let offered: Vec<_> = snapshot(cx)
+                .iter()
+                .filter(|element| element.role() == Some(Role::ListItem))
+                .filter_map(|element| element.label().map(str::to_owned))
+                .collect();
+            press(cx, "escape");
+            assert!(
+                offered.contains(&current),
+                "{page}: {id:?} offers {current}"
+            );
+            for choice in offered.iter().filter(|choice| **choice != current) {
+                search_and_pick(cx, id, choice);
+                assert_ne!(config(cx), before, "{page}: {id:?} writes {choice}");
+                assert_eq!(chosen(cx, id), *choice, "{page}: {id:?} shows {choice}");
+            }
+            search_and_pick(cx, id, &current);
+            assert_eq!(config(cx), before, "{page}: {id:?} changes back");
+        }
+        dropdowns.len()
+    }
+
     #[gpui_kit::test]
     fn every_settings_page_names_its_controls_and_its_controls_change_settings(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let cx = open_settings(cx, tmp.path());
         let pages = page_names(cx);
         assert!(pages.len() >= 7, "{pages:?}");
-        let (mut switches, mut menus) = (0, 0);
+        let (mut switches, mut menus, mut searches) = (0, 0, 0);
         for page in &pages {
             let item = by_label(cx, Role::TreeItem, page);
             click_at(cx, &item);
@@ -655,12 +707,130 @@ mod window_tests {
             cx.update(crate::test_support::assert_controls_are_named);
             switches += switches_change_their_setting_and_back(cx, page);
             menus += choices_change_their_setting_and_back(cx, page);
+            searches += searches_change_their_setting_and_back(cx, page);
         }
         let min_switches = if cfg!(target_os = "macos") { 10 } else { 9 };
         assert!(
-            switches >= min_switches && menus >= 14,
-            "tried {switches} switches and {menus} menus"
+            switches >= min_switches && menus >= 9 && searches >= 5,
+            "tried {switches} switches, {menus} menus and {searches} searchable dropdowns"
         );
+    }
+
+    #[gpui_kit::test]
+    fn the_text_size_is_stepped_typed_and_kept_in_range(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        let set_size = |cx: &mut VisualTestContext, size: u8| {
+            cx.update(|_, cx| {
+                AppState::update(cx, crate::state::Changed::empty(), |config| {
+                    config.log_view.font_size = size;
+                });
+            });
+            cx.run_until_parked();
+        };
+        let size = |cx: &mut VisualTestContext| cx.update(|_, cx| AppState::log_view(cx).font_size);
+        let shown = |cx: &mut VisualTestContext| {
+            by_label(
+                cx,
+                Role::SpinButton,
+                &translate!("settings-content-font-size"),
+            )
+            .numeric_value()
+        };
+        let retype = |cx: &mut VisualTestContext, text: &str| {
+            press(cx, "backspace");
+            press(cx, "backspace");
+            cx.update(|window, cx| window.input(text, cx));
+            cx.run_until_parked();
+        };
+        let page = by_label(cx, Role::TreeItem, &translate!("settings-appearance"));
+        click_at(cx, &page);
+        set_size(cx, 14);
+        assert_eq!(shown(cx), Some(14.0), "a size set elsewhere shows");
+
+        click_id(cx, "increment");
+        assert_eq!(size(cx), 15);
+        click_id(cx, "decrement");
+        click_id(cx, "decrement");
+        assert_eq!(size(cx), 13);
+        press(cx, "up");
+        assert_eq!((size(cx), shown(cx)), (14, Some(14.0)));
+
+        press(cx, "end");
+        retype(cx, "1");
+        assert_eq!(size(cx), 14, "a size half typed is not stored");
+        cx.update(|window, cx| window.input("8", cx));
+        cx.run_until_parked();
+        assert_eq!(size(cx), 18);
+
+        retype(cx, "");
+        press(cx, "enter");
+        assert_eq!(
+            (size(cx), shown(cx)),
+            (18, Some(18.0)),
+            "an empty field goes back"
+        );
+
+        set_size(cx, 72);
+        press(cx, "up");
+        assert_eq!((size(cx), shown(cx)), (72, Some(72.0)));
+    }
+
+    fn font_family(cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|_, cx| AppState::log_view(cx).font_family.clone())
+    }
+
+    fn shown_font(cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("content-font").value().map(str::to_owned)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_font_dropdown_shows_a_missing_font_and_searches_for_another(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        let set_font = |cx: &mut VisualTestContext, font: &str| {
+            let font = font.to_owned();
+            cx.update(|_, cx| {
+                AppState::update(cx, crate::state::Changed::empty(), |config| {
+                    config.log_view.font_family = Some(font);
+                });
+            });
+            cx.run_until_parked();
+        };
+        set_font(cx, "Not A Font");
+        let page = by_label(cx, Role::TreeItem, &translate!("settings-appearance"));
+        click_at(cx, &page);
+        assert_eq!(shown_font(cx).as_deref(), Some("Not A Font"));
+
+        cx.simulate_resize(size(px(600.0), px(400.0)));
+        click_id(cx, "content-font");
+        let row = by_label(cx, Role::ListItem, "Not A Font").bounds();
+        assert!(
+            row.size.width > px(300.0),
+            "the list is wider than its control: {row:?}"
+        );
+        assert!(
+            row.left() >= px(0.0) && row.right() <= px(600.0),
+            "the list stays in the window: {row:?}"
+        );
+        cx.update(|window, cx| window.input("not a", cx));
+        cx.run_until_parked();
+        press(cx, "escape");
+        assert_eq!(font_family(cx).as_deref(), Some("Not A Font"));
+
+        click_id(cx, "content-font");
+        cx.update(|window, cx| window.input("default", cx));
+        cx.run_until_parked();
+        press(cx, "enter");
+        assert_eq!(font_family(cx), None);
+        let default_font = cx.update(|_, cx| cx.theme().mono_font_family.to_string());
+        assert_eq!(shown_font(cx), Some(format!("{default_font} (default)")));
+
+        set_font(cx, "Another Font");
+        assert_eq!(shown_font(cx).as_deref(), Some("Another Font"));
     }
 
     fn keys(cx: &mut VisualTestContext, id: &str) -> Option<Vec<String>> {
@@ -787,6 +957,45 @@ mod window_tests {
             before[..],
             "the other rules are untouched"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_tint_takes_any_opacity_and_keeps_it_with_another_color(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_highlighting(cx, tmp.path());
+        let background = |cx: &mut VisualTestContext| highlight_rules(cx)[0].background.clone();
+        let retype = |cx: &mut VisualTestContext, text: &str| {
+            for _ in 0..3 {
+                press(cx, "backspace");
+            }
+            cx.update(|window, cx| window.input(text, cx));
+            cx.run_until_parked();
+        };
+        click_rule(cx, "rule-disclosure", 0);
+        cx.update(crate::test_support::assert_controls_are_named);
+        assert_eq!(background(cx).as_deref(), Some("theme:danger/10"));
+
+        click_id(cx, "increment");
+        assert_eq!(background(cx).as_deref(), Some("theme:danger/11"));
+        press(cx, "end");
+        retype(cx, "42");
+        assert_eq!(background(cx).as_deref(), Some("theme:danger/42"));
+
+        click_id(cx, "rule-bg-info-0");
+        assert_eq!(background(cx).as_deref(), Some("theme:info/42"));
+        click_id(cx, "increment");
+        assert_eq!(background(cx).as_deref(), Some("theme:info/43"));
+
+        press(cx, "end");
+        retype(cx, "250");
+        press(cx, "enter");
+        assert_eq!(background(cx).as_deref(), Some("theme:info"));
+        click_id(cx, "rule-bg-danger-0");
+        assert_eq!(background(cx).as_deref(), Some("theme:danger"));
+
+        click_id(cx, "rule-bg-opacity-20-0");
+        let shown = by_label(cx, Role::SpinButton, &translate!("settings-rule-opacity")).numeric_value();
+        assert_eq!(shown, Some(20.0));
     }
 
     #[gpui_kit::test]

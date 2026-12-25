@@ -175,7 +175,7 @@ Settings lists the available themes under Appearance.
 ### Log view (`[log_view]`)
 
 - `follow_tail`: Scroll to new lines as the file grows (default: `true`)
-- `font_size`: Text size in pixels, from 11 to 20 (default: `13`)
+- `font_size`: Text size in pixels, from 8 to 72 (default: `13`)
 - `font_family`: Any installed font (default: the theme's monospace font)
 - `row_density`: Line spacing (default: `"normal"`)
   - Possible values: `"compact"`, `"normal"`, `"relaxed"`

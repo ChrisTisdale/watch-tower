@@ -166,42 +166,6 @@ pub(super) fn switch_row(
     )
 }
 
-pub(super) fn dropdown(
-    id: &'static str,
-    title: &str,
-    current: Option<String>,
-    options: Vec<(Option<String>, String)>,
-    select: fn(Option<String>, &mut Window, &mut App),
-) -> impl IntoElement {
-    let current_label = options
-        .iter()
-        .find(|(value, _)| *value == current)
-        .map_or_else(
-            || current.clone().unwrap_or_default(),
-            |(_, label)| label.clone(),
-        );
-    MenuButton::new(
-        Button::new(id)
-            .w(CONTROL_WIDTH)
-            .accessibility_label(format!("{title}: {current_label}"))
-            .label(current_label)
-            .dropdown_caret(true)
-            .outline(),
-        Anchor::TopRight,
-        move |menu, _, _| {
-            options
-                .iter()
-                .fold(choice_menu(menu), |menu, (value, label)| {
-                    let value = value.clone();
-                    menu.item(
-                        choice_item(label.clone(), value == current)
-                            .on_click(move |_, window, cx| select(value.clone(), window, cx)),
-                    )
-                })
-        },
-    )
-}
-
 pub(super) fn choice_row<T>(
     id: &'static str,
     title: String,

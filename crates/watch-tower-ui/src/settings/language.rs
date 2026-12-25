@@ -16,7 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use super::widgets::{SettingDef, dropdown, setting_row, switch_row};
+use super::searchable_dropdown::SearchableDropdown;
+use super::widgets::{SettingDef, setting_row, switch_row};
 use super::{SettingsView, page_header_style};
 use crate::state::{AppState, Changed};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
@@ -82,16 +83,12 @@ impl SettingsView {
         setting_row(
             title.clone(),
             translate!("settings-locale-description", { "language" => watch_tower_localization::current_language_name() }),
-            dropdown(
-                "locale-dropdown-btn",
-                &title,
-                Self::locale_config(cx).locale.clone(),
-                options,
-                |value, window, cx| {
-                    AppState::update(cx, Changed::LOCALE, |config| config.locale.locale = value);
-                    window.set_window_title(&translate!("settings-title"));
-                },
-            ),
+            SearchableDropdown::new("locale-dropdown-btn", title, |value, window, cx| {
+                AppState::update(cx, Changed::LOCALE, |config| config.locale.locale = value);
+                window.set_window_title(&translate!("settings-title"));
+            })
+            .with_search_placeholder(translate!("settings-locale-search"))
+            .with_options(Self::locale_config(cx).locale.clone(), options),
         )
     }
 
@@ -113,17 +110,13 @@ impl SettingsView {
         setting_row(
             title.clone(),
             translate!("settings-number-format-description", { "example" => 1_234_567 }),
-            dropdown(
-                "number-format-dropdown-btn",
-                &title,
-                Self::locale_config(cx).number_format.clone(),
-                options,
-                |value, _, cx| {
-                    AppState::update(cx, Changed::LOCALE, |config| {
-                        config.locale.number_format = value;
-                    });
-                },
-            ),
+            SearchableDropdown::new("number-format-dropdown-btn", title, |value, _, cx| {
+                AppState::update(cx, Changed::LOCALE, |config| {
+                    config.locale.number_format = value;
+                });
+            })
+            .with_search_placeholder(translate!("settings-number-format-search"))
+            .with_options(Self::locale_config(cx).number_format.clone(), options),
         )
     }
 

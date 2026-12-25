@@ -149,15 +149,6 @@ impl Choice for AnsiMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct FontSize(pub(super) u8);
-
-impl Choice for FontSize {
-    fn label(self) -> String {
-        translate!("settings-font-size-value", { "size" => self.0 })
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct TabWidth(pub(super) u8);
 
 impl Choice for TabWidth {
