@@ -17,9 +17,9 @@
  */
 
 use crate::commands::actions::{
-    CopySelection, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp,
-    OpenSelectedResult, ScrollLeft, ScrollRight, SelectAllRows, SelectFirstRow, SelectLastRow, SelectNextPage,
-    SelectNextRow, SelectPreviousPage, SelectPreviousRow,
+    CopyAllResults, CopySelection, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
+    ExtendSelectionUp, OpenInTextEditor, OpenSelectedResult, ScrollLeft, ScrollRight, SelectAllRows, SelectFirstRow,
+    SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow, ShowRowMenu,
 };
 use crate::commands::registry::SEARCH_RESULTS_CONTEXT;
 use crate::controls::{display_path, focus_outline, middle_ellipsis};
@@ -35,16 +35,19 @@ use crate::session::log_row::{
     HorizontalScroll, ROW_GROUP, RestrictScrollAxis as _, RowAccess, RowContext, RowSpec, is_measure_pass, list_option,
     render_row,
 };
+use crate::session::row_menu::{RowMenu, keyboard_menu_position, menu_command, open_menu_at};
 use crate::session::row_selection::{Movement, RowMove, RowSelection, moved_row};
+use crate::session::text_editor;
 use crate::state::AppState;
 use crate::style::{ContentMetrics, NARROW_WINDOW_WIDTH, whole_rows};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Div, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels,
-    Role, ScrollEvent, ScrollStrategy, SharedString, Stateful, Task, TestSupportExt as _, UniformList,
+    App, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, MouseButton, MouseDownEvent,
+    Pixels, Role, ScrollEvent, ScrollStrategy, SharedString, Stateful, Task, TestSupportExt as _, UniformList,
     UniformListScrollHandle, WeakEntity, Window, div, point, px, uniform_list,
 };
 use std::cell::Cell;
@@ -104,6 +107,9 @@ pub struct SearchResultsView {
     scroll_handle: UniformListScrollHandle,
     h_scroll: HorizontalScroll,
     focus_handle: FocusHandle,
+    menu: RowMenu,
+    /// The row right-clicked, until its menu is built.
+    menu_row: Option<usize>,
     selection: RowSelection,
     follow: Follow,
     scrollbar_moved: Rc<Cell<bool>>,
@@ -135,6 +141,8 @@ impl SearchResultsView {
             scroll_handle: UniformListScrollHandle::new(),
             h_scroll: HorizontalScroll::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
+            menu: RowMenu::default(),
+            menu_row: None,
             selection: RowSelection::default(),
             // Tailing the results is its own choice, so it starts off even
             // when live search is on.
@@ -465,14 +473,20 @@ impl SearchResultsView {
         }));
     }
 
-    fn open_result(&self, row_ix: usize, cx: &mut Context<Self>) {
-        let Some((results, found)) = self.row(row_ix) else {
-            return;
-        };
-        let result = OpenResult {
+    fn result(&self, row_ix: usize) -> Option<OpenResult> {
+        self.row(row_ix).map(|(results, found)| OpenResult {
             file: results.file.id,
             line_index: found.line_index,
-        };
+        })
+    }
+
+    fn open_result(&self, row_ix: usize, cx: &mut Context<Self>) {
+        if let Some(result) = self.result(row_ix) {
+            Self::show_in_log(result, cx);
+        }
+    }
+
+    fn show_in_log(result: OpenResult, cx: &mut Context<Self>) {
         debug!(
             line_number = result.line_index + 1,
             "Showing search match in the log"
@@ -534,6 +548,116 @@ impl SearchResultsView {
             self.open_result(row_ix, cx);
         }
         cx.notify();
+    }
+
+    fn show_menu_from_keyboard(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let position = keyboard_menu_position(
+            &self.selection,
+            &self.scroll_handle,
+            &self.h_scroll,
+            ContentMetrics::current(window, cx).row_height,
+            window.mouse_position(),
+        );
+        self.menu.opening_from_keyboard = true;
+        let view = cx.entity();
+        window.defer(cx, move |window, cx| {
+            open_menu_at(position, window, cx);
+            view.update(cx, |this, _| this.menu.opening_from_keyboard = false);
+        });
+    }
+
+    fn handle_row_right_click(&mut self, row_ix: usize, cx: &mut Context<Self>) {
+        trace!(row_ix, "Search result row right-clicked");
+        self.selection.select_for_menu(row_ix);
+        self.menu_row = Some(row_ix);
+        self.stop_for_selection();
+        cx.notify();
+    }
+
+    pub(crate) fn shows_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx) || self.menu.is_focused(window)
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selection.select_all(self.len());
+        cx.notify();
+    }
+
+    /// The result and file are the ones chosen when the menu opens, as live
+    /// search can move or remove rows while it is open.
+    fn row_menu(menu: PopupMenu, list: &Entity<Self>, cx: &mut App) -> PopupMenu {
+        let menu_focus = menu.focus_handle(cx);
+        let row = list.update(cx, |this, _| {
+            this.menu.focus = Some(menu_focus);
+            this.menu_row.take().or(this.selection.cursor)
+        });
+        let view = list.read(cx);
+        let result = row.and_then(|row| view.result(row));
+        let path = row
+            .and_then(|row| view.row(row))
+            .map(|(results, _)| results)
+            .or_else(|| view.files.first().filter(|_| !view.names_files))
+            .map(|results| results.file.source.path().to_path_buf());
+        menu.item(
+            menu_command(
+                translate!("menu-show-result"),
+                OpenSelectedResult,
+                list,
+                move |_, _, cx| {
+                    if let Some(result) = result {
+                        Self::show_in_log(result, cx);
+                    }
+                },
+            )
+            .disabled(result.is_none()),
+        )
+        .separator()
+        .item(
+            menu_command(
+                translate!("menu-copy"),
+                CopySelection,
+                list,
+                |this, window, cx| {
+                    this.copy_selection(window, cx);
+                },
+            )
+            .disabled(view.selection.is_empty()),
+        )
+        .item(
+            menu_command(
+                translate!("menu-copy-all-results"),
+                CopyAllResults,
+                list,
+                |this, window, cx| this.copy_all(window, cx),
+            )
+            .disabled(view.is_empty()),
+        )
+        .item(
+            menu_command(
+                translate!("menu-select-all"),
+                SelectAllRows,
+                list,
+                |this, _, cx| {
+                    this.select_all(cx);
+                },
+            )
+            .disabled(view.is_empty()),
+        )
+        .separator()
+        .item({
+            let missing = path.is_none();
+            menu_command(
+                translate!("menu-open-in-text-editor"),
+                OpenInTextEditor,
+                list,
+                move |_, window, cx| {
+                    if let Some(path) = path.clone() {
+                        text_editor::open(path, window, cx);
+                    }
+                },
+            )
+            .disabled(missing)
+        })
     }
 
     fn page_rows(&self, row_height: Pixels) -> usize {
@@ -639,7 +763,7 @@ impl SearchResultsView {
                         let row = row_cx.prepare(&shown_text(&mat.text, mat.truncated));
                         widest = widest.max(row_cx.text_width(&row.line));
                         let search = search_ranges(view.matcher.as_ref(), &row.line.text);
-                        let current = view.selection.cursor == Some(ix);
+                        let current = view.selection.marked_cursor() == Some(ix);
                         let spec = RowSpec {
                             id: ("search-row", ix).into(),
                             line_number: mat.line_index + 1,
@@ -663,7 +787,7 @@ impl SearchResultsView {
                                 .then(|| display_path(results.file.source.path())),
                             index: ix,
                             selected,
-                            cursor: current,
+                            cursor: view.selection.cursor == Some(ix),
                         };
                         let row = render_row(spec, &row_cx);
                         let row = match &file_column {
@@ -688,6 +812,15 @@ impl SearchResultsView {
                                         ev.modifiers.platform || ev.modifiers.control,
                                         cx,
                                     );
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, window, cx| {
+                                    if !this.menu.opening_from_keyboard {
+                                        window.focus(&this.focus_handle, cx);
+                                        this.handle_row_right_click(ix, cx);
+                                    }
                                 }),
                             )
                             .test_support()
@@ -921,7 +1054,7 @@ impl Render for SearchResultsView {
             // The search bar observes this view; tell it after this frame.
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
-        let focused = self.focus_handle.contains_focused(window, cx);
+        let focused = self.shows_focus(window, cx);
         let file_column = self
             .names_files
             .then(|| FileColumn::new(&metrics, window, cx));
@@ -943,9 +1076,13 @@ impl Render for SearchResultsView {
             .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
                 this.copy_selection(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ShowRowMenu, window, cx| {
+                this.show_menu_from_keyboard(window, cx);
+            }))
+            // Its fixed key would open the menu even after the shortcut was changed.
+            .on_action(|_: &ShowContextMenu, _, _| {})
             .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
-                this.selection.select_all(this.len());
-                cx.notify();
+                this.select_all(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSelectedResult, _, cx| {
                 if let Some(row) = this.selection.cursor {
@@ -986,6 +1123,10 @@ impl Render for SearchResultsView {
                     .child(Scrollbar::horizontal(&self.h_scroll)),
             )
             .children(focus_outline(focused, cx))
+            .context_menu({
+                let list = cx.entity();
+                move |menu, _, cx| Self::row_menu(menu, &list, cx)
+            })
     }
 }
 

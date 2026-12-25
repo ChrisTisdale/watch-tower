@@ -20,7 +20,7 @@
 
 use crate::state::AppState;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{App, Role, TestAppContext, Window};
+use gpui_kit::{App, ElementId, Modifiers, Role, TestAppContext, VisualTestContext, Window};
 use std::path::Path;
 use std::time::Duration;
 use watch_tower_config::AppConfig;
@@ -44,6 +44,40 @@ pub fn app_state(dir: &Path) -> AppState {
 pub fn settle(cx: &TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
+}
+
+pub fn right_click(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+    let id = id.into();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.right_click(id, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// The items of the open menu, and whether each can be chosen.
+pub fn menu_items(cx: &mut VisualTestContext) -> Vec<(String, bool)> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .filter_map(|item| Some((item.label()?.to_owned(), item.disabled() != Some(true))))
+            .collect()
+    })
+}
+
+pub fn choose_item(cx: &mut VisualTestContext, name: &str) {
+    let item = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .find(|item| item.label().is_some_and(|label| label.starts_with(name)))
+            .expect("the menu has the item")
+    });
+    cx.simulate_click(item.bounds().center(), Modifiers::default());
+    settle(cx);
 }
 
 /// Roles a person reaches and operates, which a screen reader must be able

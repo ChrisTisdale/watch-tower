@@ -639,13 +639,19 @@ impl Render for FileSessionPanel {
 #[cfg(test)]
 mod tests {
     use super::{FileSessionPanel, SearchPaneResized, has_unseen_lines, search_pane_height};
+    use crate::session::text_editor::stand_in;
+    use crate::state::{AppState, Changed};
     use crate::style::{SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT};
-    use gpui_kit::test::TestWindowExt;
+    use crate::test_support::{choose_item, menu_items, right_click};
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
     use gpui_kit::{
-        Entity, Focusable as _, Modifiers, Pixels, ScrollDelta, TestAppContext, VisualTestContext, point, px, size,
+        Bounds, Entity, Focusable as _, Modifiers, Pixels, Point, Role, ScrollDelta, TestAppContext, VisualTestContext,
+        point, px, size,
     };
+    use std::cell::Cell;
     use std::io::Write as _;
     use std::path::Path;
+    use std::rc::Rc;
     use std::time::Duration;
     use watch_tower_localization::translate;
 
@@ -906,6 +912,10 @@ mod tests {
         press(cx, "secondary-c");
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
+        clipboard(cx)
+    }
+
+    fn clipboard(cx: &mut VisualTestContext) -> Vec<String> {
         cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
             .map_or_else(Vec::new, |text| text.lines().map(str::to_owned).collect())
     }
@@ -969,6 +979,179 @@ mod tests {
         );
         click_row(cx, "log-row", 2, platform_key());
         assert_eq!(copied(cx), ["zero", "one", "three"], "and takes one away");
+    }
+
+    #[gpui_kit::test]
+    fn the_log_menu_copies_the_selection_it_is_opened_on(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        right_click(cx, ("log-row", 1_usize));
+        choose_item(cx, "Copy");
+        assert_eq!(clipboard(cx), ["one"], "the row under the pointer");
+
+        click_row(cx, "log-row", 3, Modifiers::shift());
+        right_click(cx, ("log-row", 2_usize));
+        choose_item(cx, "Copy");
+        assert_eq!(clipboard(cx), ["one", "two", "three"]);
+
+        right_click(cx, ("log-row", 4_usize));
+        choose_item(cx, "Select All");
+        assert_eq!(copied(cx).len(), 5, "and the log has the focus again");
+    }
+
+    #[gpui_kit::test]
+    fn a_list_looks_focused_from_the_first_frame_of_its_menu(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        search_for(&panel, cx, "o");
+        for list in ["log-row", "search-row"] {
+            click_row(cx, list, 1, Modifiers::none());
+            let focused = Rc::new(Cell::new(None));
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.right_click((list, 1_usize), cx);
+                let (panel, focused) = (panel.clone(), Rc::clone(&focused));
+                // Runs once the menu has the focus, before it is drawn.
+                window.defer(cx, move |window, cx| {
+                    let panel = panel.read(cx);
+                    focused.set(Some(if list == "log-row" {
+                        panel.log_view.read(cx).shows_focus(window, cx)
+                    } else {
+                        let results = panel.search_pane.read(cx).results_view();
+                        results.read(cx).shows_focus(window, cx)
+                    }));
+                });
+            });
+            assert_eq!(focused.get(), Some(true), "{list}");
+            assert_ne!(menu_items(cx).len(), 0);
+            press(cx, "escape");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_log_menu_opens_from_the_keyboard(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        cx.update(|_, cx| stand_in::install(None, cx));
+        focus_log(&panel, cx);
+        press(cx, "shift-f10");
+        let enabled: Vec<bool> = menu_items(cx)
+            .into_iter()
+            .map(|(_, enabled)| enabled)
+            .collect();
+        assert_eq!(enabled, [false, true, true], "nothing is selected to copy");
+        choose_item(cx, "Open in Text Editor");
+        assert_eq!(
+            cx.update(|_, cx| stand_in::opened(cx)),
+            [(tmp.path().join("app.log"), String::new())]
+        );
+    }
+
+    fn row_bounds(cx: &mut VisualTestContext, list: &'static str, row: usize) -> Bounds<Pixels> {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find((list, row)).bounds()
+        })
+    }
+
+    /// The top left of the open menu's first item and the bottom of its last.
+    fn menu_extent(cx: &mut VisualTestContext) -> (Point<Pixels>, Pixels) {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let items = window.find_all_by_role(Role::MenuItem);
+            let first = items.first().expect("the menu is open");
+            let last = items.last().expect("the menu is open");
+            (first.bounds().origin, last.bounds().bottom())
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_opens_the_menu_under_the_selection(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        cx.simulate_resize(size(px(900.0), px(900.0)));
+        search_for(&panel, cx, "o");
+        for list in ["log-row", "search-row"] {
+            click_row(cx, list, 0, Modifiers::none());
+            click_row(cx, list, 1, Modifiers::shift());
+            let pointer = cx.update(|window, _| window.mouse_position());
+            let row = row_bounds(cx, list, 1);
+            press(cx, "shift-f10");
+            let (start, bottom) = menu_extent(cx);
+            let along = start.x - pointer.x;
+            assert!(along >= px(0.0) && along < px(20.0), "{list}: {along}");
+            let below = start.y - row.bottom();
+            let is_under = below >= px(-1.0) && below < row.size.height;
+            // The results are at the window's bottom, which the menu stays above.
+            let at_window_bottom = list == "search-row" && bottom > px(880.0);
+            assert!(is_under || at_window_bottom, "{list}: {below} {bottom}");
+            assert_eq!(cx.update(|window, _| window.mouse_position()), pointer);
+            choose_item(cx, "Copy");
+            assert_eq!(clipboard(cx), ["zero", "one"], "{list}: still selected");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_key_for_the_menu_can_be_changed(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        search_for(&panel, cx, "o");
+        cx.update(|_, cx| {
+            AppState::update(cx, Changed::empty(), |config| {
+                config
+                    .shortcuts
+                    .set("rows.show_menu", vec!["Mod+K".to_owned()], false);
+            });
+            crate::commands::shortcuts::apply(cx);
+        });
+        for list in ["log-row", "search-row"] {
+            click_row(cx, list, 1, Modifiers::none());
+            press(cx, "shift-f10");
+            assert_eq!(menu_items(cx).len(), 0, "{list}: the default key");
+            press(cx, "secondary-k");
+            assert_ne!(menu_items(cx).len(), 0, "{list}: the chosen key");
+            press(cx, "escape");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_menu_keeps_a_selection_out_of_view(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        click_row(cx, "log-row", 1, Modifiers::none());
+        append(&tmp.path().join("app.log"), cx, &numbered_lines(500));
+        assert!(!row_shown(cx, "log-row", 1), "the log followed its end");
+        press(cx, "shift-f10");
+        choose_item(cx, "Copy");
+        assert_eq!(clipboard(cx), ["one"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_log_menu_stays_open_while_lines_are_added(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        right_click(cx, ("log-row", 1_usize));
+        append(&tmp.path().join("app.log"), cx, &numbered_lines(500));
+        assert!(!row_shown(cx, "log-row", 1), "the log followed its end");
+        choose_item(cx, "Copy");
+        assert_eq!(clipboard(cx), ["one"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_results_menu_shows_a_result_only_when_asked(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_with_keys(cx, tmp.path(), FIVE_LINES);
+        search_for(&panel, cx, "o");
+        let log_selection =
+            |cx: &VisualTestContext| panel.read_with(cx, |panel, cx| panel.log_view.read(cx).position().1);
+        right_click(cx, ("search-row", 2_usize));
+        assert_eq!(log_selection(cx).first(), None);
+        choose_item(cx, "Show Result in Log");
+        assert_eq!(log_selection(cx), [2]);
+
+        right_click(cx, ("search-row", 1_usize));
+        choose_item(cx, "Copy All Results");
+        assert_eq!(clipboard(cx), ["zero", "one", "two", "four"]);
     }
 
     #[gpui_kit::test]
@@ -1216,10 +1399,8 @@ mod tests {
                 .elements()
                 .into_iter()
                 .filter(|element| {
-                    matches!(
-                        element.role(),
-                        Some(gpui_kit::Role::Button | gpui_kit::Role::TextInput)
-                    ) && element.disabled() != Some(true)
+                    matches!(element.role(), Some(Role::Button | Role::TextInput))
+                        && element.disabled() != Some(true)
                         && element.visible()
                 })
                 .filter_map(|element| element.label().map(str::to_owned))
@@ -1283,7 +1464,7 @@ mod tests {
         let rows: Vec<(String, Option<bool>)> = cx.update(|window, cx| {
             window.render_frame(cx);
             window
-                .find_all_by_role(gpui_kit::Role::ListBoxOption)
+                .find_all_by_role(Role::ListBoxOption)
                 .iter()
                 .map(|row| (row.label().unwrap_or_default().to_owned(), row.selected()))
                 .collect()
@@ -1313,10 +1494,7 @@ mod tests {
             cx.update(|window, cx| {
                 window.render_frame(cx);
                 let row = window.find(("log-row", 0_usize)).bounds().size.height;
-                (
-                    crate::state::AppState::log_view(cx).clamped_font_size(),
-                    row,
-                )
+                (AppState::log_view(cx).clamped_font_size(), row)
             })
         };
         let (start, start_row) = state(cx);

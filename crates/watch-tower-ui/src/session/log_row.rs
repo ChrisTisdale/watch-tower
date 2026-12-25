@@ -303,6 +303,11 @@ fn text_layer(text: StyledText, left: Pixels) -> Div {
         .child(text)
 }
 
+/// Drawn over the row, as a border of its own would move the text.
+fn cursor_ring(color: Hsla) -> Div {
+    div().absolute().inset_0().border_1().border_color(color)
+}
+
 fn clip_fade(background: Hsla) -> Div {
     div()
         .absolute()
@@ -395,9 +400,6 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
                 .when(!selected, |cell| {
                     cell.group_hover(ROW_GROUP, move |s| s.bg(hover))
                 })
-                .when(cursor && cx_row.focused, |cell| {
-                    cell.border_1().border_color(cx_row.ring)
-                })
                 .text_color(foreground)
                 .child(text_layer(
                     StyledText::new(line.text).with_highlights(highlights),
@@ -417,6 +419,9 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
                                 cx,
                             )
                         })
+                })
+                .when(cursor && cx_row.focused, |cell| {
+                    cell.child(cursor_ring(cx_row.ring))
                 }),
         )
 }

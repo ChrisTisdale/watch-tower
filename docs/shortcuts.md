@@ -21,6 +21,10 @@ Write the keys as they appear in the table for your platform. The modifiers are:
 
 If you share one config between platforms, use `Mod`, which is Cmd on macOS and Ctrl everywhere else.
 
+## Right-click menus
+
+Right-click a log line, a search result or a tab for the commands that apply to it. With the focus in the log or the search results, `Shift+F10` opens the same menu under the selected lines.
+
 ## macOS
 
 | Id | What it does | Default | Can be changed |
@@ -67,6 +71,7 @@ If you share one config between platforms, use `Mod`, which is Cmd on macOS and 
 | `rows.extend_page_down` | Extend Selection a Page Down | `Shift+PageDown` | Yes |
 | `rows.scroll_left` | Scroll Left | `Left` | Yes |
 | `rows.scroll_right` | Scroll Right | `Right` | Yes |
+| `rows.show_menu` | Show Right-Click Menu | `Shift+F10` | Yes |
 | `tabs.next` | Next Tab | `Cmd+Shift+]`, `Ctrl+Tab` | Yes |
 | `tabs.previous` | Previous Tab | `Cmd+Shift+[`, `Ctrl+Shift+Tab` | Yes |
 | `tabs.move_left` | Move Tab Left | `Cmd+Shift+PageUp` | Yes |
@@ -123,6 +128,7 @@ If you share one config between platforms, use `Mod`, which is Cmd on macOS and 
 | `rows.extend_page_down` | Extend Selection a Page Down | `Shift+PageDown` | Yes |
 | `rows.scroll_left` | Scroll Left | `Left` | Yes |
 | `rows.scroll_right` | Scroll Right | `Right` | Yes |
+| `rows.show_menu` | Show Right-Click Menu | `Shift+F10` | Yes |
 | `tabs.next` | Next Tab | `Ctrl+Shift+]`, `Ctrl+Tab` | Yes |
 | `tabs.previous` | Previous Tab | `Ctrl+Shift+[`, `Ctrl+Shift+Tab` | Yes |
 | `tabs.move_left` | Move Tab Left | `Ctrl+Shift+PageUp` | Yes |
@@ -179,6 +185,7 @@ If you share one config between platforms, use `Mod`, which is Cmd on macOS and 
 | `rows.extend_page_down` | Extend Selection a Page Down | `Shift+PageDown` | Yes |
 | `rows.scroll_left` | Scroll Left | `Left` | Yes |
 | `rows.scroll_right` | Scroll Right | `Right` | Yes |
+| `rows.show_menu` | Show Right-Click Menu | `Shift+F10` | Yes |
 | `tabs.next` | Next Tab | `Ctrl+Shift+]`, `Ctrl+Tab` | Yes |
 | `tabs.previous` | Previous Tab | `Ctrl+Shift+[`, `Ctrl+Shift+Tab` | Yes |
 | `tabs.move_left` | Move Tab Left | `Ctrl+Shift+PageUp` | Yes |

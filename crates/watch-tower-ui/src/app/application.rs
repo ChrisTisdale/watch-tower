@@ -1988,7 +1988,7 @@ mod tests {
     use crate::session::text_editor::stand_in;
     use crate::session_state::{SavedWindow, SessionStore};
     use crate::style::SEARCH_PANE_HEIGHT;
-    use crate::test_support::settle;
+    use crate::test_support::{choose_item, settle};
     use gpui_kit::component::Root;
     use gpui_kit::component::dock::{DockPlacement, panel_handle};
     use gpui_kit::prelude::*;
@@ -2879,20 +2879,6 @@ mod tests {
     fn open_tab_menu(cx: &mut gpui_kit::VisualTestContext, ix: usize) {
         use gpui_kit::test::TestWindowExt as _;
         cx.update(|window, cx| window.right_click(("session-tab", ix), cx));
-        cx.run_until_parked();
-    }
-
-    fn choose_item(cx: &mut gpui_kit::VisualTestContext, name: &str) {
-        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-        let item = cx.update(|window, cx| {
-            window.render_frame(cx);
-            window
-                .find_all_by_role(gpui_kit::Role::MenuItem)
-                .into_iter()
-                .find(|item| item.label().is_some_and(|label| label.starts_with(name)))
-                .expect("the menu has the item")
-        });
-        cx.simulate_click(item.bounds().center(), gpui_kit::Modifiers::default());
         cx.run_until_parked();
     }
 

@@ -186,6 +186,7 @@ mod tests {
             ("shift-pagedown", "ExtendSelectionPageDown"),
             ("left", "ScrollLeft"),
             ("right", "ScrollRight"),
+            ("shift-f10", "ShowRowMenu"),
         ]
         .into_iter()
         .flat_map(|(key, action)| ["LogView", "SearchResults"].map(|context| (key.to_owned(), action, Some(context))))
