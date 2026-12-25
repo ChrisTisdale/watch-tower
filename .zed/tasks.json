@@ -30,21 +30,28 @@
   {
     "label": "Test workspace",
     "command": "cargo",
-    "args": ["test", "--workspace"],
+    "args": ["nextest", "run", "--workspace"],
     "cwd": "$ZED_WORKTREE_ROOT",
     "save": "all"
   },
   {
     "label": "Test current package",
     "command": "cargo",
-    "args": ["test", "--package", "$ZED_CUSTOM_RUST_PACKAGE"],
+    "args": ["nextest", "run", "--package", "$ZED_CUSTOM_RUST_PACKAGE"],
     "cwd": "$ZED_WORKTREE_ROOT",
     "save": "all"
   },
   {
     "label": "Test matching selection",
     "command": "cargo",
-    "args": ["test", "--package", "$ZED_CUSTOM_RUST_PACKAGE", "--", "--nocapture", "$ZED_SELECTED_TEXT"],
+    "args": ["nextest", "run", "--package", "$ZED_CUSTOM_RUST_PACKAGE", "--no-capture", "$ZED_SELECTED_TEXT"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all"
+  },
+  {
+    "label": "Test documentation",
+    "command": "cargo",
+    "args": ["test", "--doc", "--workspace"],
     "cwd": "$ZED_WORKTREE_ROOT",
     "save": "all"
   },

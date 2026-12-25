@@ -2,7 +2,7 @@
 
 ## Setup
 
-Start by installing [Rust](https://rustup.rs). The right version is picked up from `rust-toolchain.toml`, so you don't have to choose one. Then follow the section for your system.
+Start by installing [Rust](https://rustup.rs). The right version is picked up from `rust-toolchain.toml`, so you don't have to choose one. Then install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/), which runs the tests, and follow the section for your system.
 
 ### macOS
 
@@ -23,7 +23,7 @@ You'll need Windows 10 or later and the Visual Studio Build Tools, 2022 or later
 Watch Tower runs on Wayland or X11 and draws with Vulkan, so make sure your graphics driver supports it. One build supports both display servers, so the commands below install the packages for both:
 
 - **X11** (`libxcb` and `libxkbcommon-x11`): always needed, even if you only use Wayland, because the build links to them.
-- **Wayland** (`wayland`, or `libwayland` on Debian and Ubuntu): needed to run on Wayland, and to build `watch-tower-ipc` or `watch-tower-platform` on their own, such as with `cargo test -p`. The full app builds without it.
+- **Wayland** (`wayland`, or `libwayland` on Debian and Ubuntu): needed to run on Wayland, and to build `watch-tower-ipc` or `watch-tower-platform` on their own, such as with `cargo nextest run -p`. The full app builds without it.
 
 The Vulkan validation layers are included too: debug builds use them to report graphics errors.
 
@@ -72,5 +72,8 @@ CI runs these too, so it's quicker to catch problems locally:
 ```sh
 cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked
+cargo nextest run --locked
+cargo test --doc --locked
 ```
+
+The last command runs the examples in the documentation, which cargo-nextest doesn't.
