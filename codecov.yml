@@ -1,0 +1,54 @@
+coverage:
+  status:
+    project: off
+    patch: off
+
+comment: false
+
+component_management:
+  individual_components:
+    - component_id: build
+      name: build
+      paths: ["crates/watch-tower-build/**"]
+    - component_id: cli
+      name: cli
+      paths: ["crates/watch-tower-cli/**"]
+    - component_id: config
+      name: config
+      paths: ["crates/watch-tower-config/**"]
+    - component_id: directories
+      name: directories
+      paths: ["crates/watch-tower-directories/**"]
+    - component_id: ipc
+      name: ipc
+      paths: ["crates/watch-tower-ipc/**"]
+    - component_id: localization
+      name: localization
+      paths: ["crates/watch-tower-localization/**"]
+    - component_id: log
+      name: log
+      paths: ["crates/watch-tower-log/**"]
+    - component_id: paths
+      name: paths
+      paths: ["crates/watch-tower-paths/**"]
+    - component_id: platform
+      name: platform
+      paths: ["crates/watch-tower-platform/**"]
+    - component_id: search
+      name: search
+      paths: ["crates/watch-tower-search/**"]
+    - component_id: tail
+      name: tail
+      paths: ["crates/watch-tower-tail/**"]
+    - component_id: text
+      name: text
+      paths: ["crates/watch-tower-text/**"]
+    - component_id: ui
+      name: ui
+      paths: ["crates/watch-tower-ui/**"]
+    - component_id: app
+      name: app
+      paths: ["watch-tower/**"]
+    - component_id: xtask
+      name: xtask
+      paths: ["xtask/**"]

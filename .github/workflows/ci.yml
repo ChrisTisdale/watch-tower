@@ -44,11 +44,102 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
-      - run: cargo build --locked --all-targets
-      - run: cargo test --locked
+      - run: rustup component add llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Build
+        run: |
+          eval "$(cargo llvm-cov show-env --sh)"
+          cargo llvm-cov clean --workspace
+          cargo build --locked --all-targets
+      - name: Test
+        run: |
+          eval "$(cargo llvm-cov show-env --sh)"
+          cargo test --locked
+      - name: Export line coverage with relative paths
+        run: |
+          eval "$(cargo llvm-cov show-env --sh)"
+          cargo llvm-cov report --lcov --output-path raw.info
+          root="${GITHUB_WORKSPACE//\\//}"
+          sed -e '/^FN/d' -e '/^SF:/s|\\|/|g' -e "s|^SF:$root/|SF:|" raw.info > "$RUNNER_OS.info"
+          if grep -E '^SF:(/|[A-Za-z]:)' "$RUNNER_OS.info"; then
+            echo "::error::Coverage has paths outside the workspace"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-${{ runner.os }}
+          path: ${{ runner.os }}.info
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage:
+    name: Coverage
+    needs: debug
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install lcov
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lcov
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-data-*
+          merge-multiple: true
+      - name: Combine the reports
+        run: |
+          lcov --add-tracefile Linux.info --add-tracefile Windows.info --output-file Combined.info
+          genhtml Combined.info --output-directory coverage --title "Watch Tower (Linux and Windows)"
+      - name: Summarize
+        run: |
+          {
+            echo "## Line coverage"
+            echo
+            echo "| Crate | Linux | Windows | Combined |"
+            echo "| --- | ---: | ---: | ---: |"
+            awk -F '[:,]' '
+              function percent(report, crate) {
+                if (!total[report, crate]) return "-"
+                return sprintf("%.1f%%", 100 * hit[report, crate] / total[report, crate])
+              }
+              function row(label, crate) {
+                return sprintf("| %s | %s | %s | %s |", label, percent("Linux.info", crate),
+                  percent("Windows.info", crate), percent("Combined.info", crate))
+              }
+              $1 == "SF" {
+                split($2, path, "/")
+                crate = path[1] == "crates" ? path[2] : path[1]
+                crates[crate]
+              }
+              $1 == "DA" {
+                total[FILENAME, crate]++; total[FILENAME, ""]++
+                if ($3 > 0) { hit[FILENAME, crate]++; hit[FILENAME, ""]++ }
+              }
+              END {
+                for (crate in crates) print row(crate, crate) | "sort"
+                close("sort")
+                print row("**Total**", "")
+              }
+            ' Linux.info Windows.info Combined.info
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-report
+          path: coverage
+          if-no-files-found: error
+      - uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: Combined.info
+          disable_search: true
 
   release:
     name: Release build (${{ matrix.os }})
