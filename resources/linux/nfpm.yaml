@@ -1,0 +1,86 @@
+# The packages for Debian, Fedora, openSUSE and Arch. Build them with
+# package.sh, which sets the variables.
+name: watch-tower
+arch: amd64 # x86_64, under the name nfpm knows it by
+version: ${VERSION}
+section: utils
+maintainer: Chris Tisdale <ChrisTisdale@users.noreply.github.com>
+description: A desktop viewer for tailing and searching log files.
+homepage: https://github.com/ChrisTisdale/watch-tower
+license: GPL-3.0-or-later
+
+contents:
+  - src: target/release/watch-tower
+    dst: /usr/bin/watch-tower
+    file_info:
+      mode: 0755
+  - src: resources/linux/io.github.christisdale.WatchTower.desktop
+    dst: /usr/share/applications/io.github.christisdale.WatchTower.desktop
+    file_info:
+      mode: 0644
+  - src: resources/icons/watch-tower.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/io.github.christisdale.WatchTower.svg
+    file_info:
+      mode: 0644
+  - src: resources/icons/watch-tower.png
+    dst: /usr/share/icons/hicolor/256x256/apps/io.github.christisdale.WatchTower.png
+    file_info:
+      mode: 0644
+  - src: resources/man/watch-tower.1
+    dst: /usr/share/man/man1/watch-tower.1
+    file_info:
+      mode: 0644
+  - src: LICENSE.md
+    dst: /usr/share/doc/watch-tower/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: LICENSE.md
+    dst: /usr/share/licenses/watch-tower/LICENSE.md
+    type: license
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: LICENSE.md
+    dst: /usr/share/licenses/watch-tower/LICENSE.md
+    packager: archlinux
+    file_info:
+      mode: 0644
+
+# Wayland, Vulkan and fontconfig are loaded at run time, so tools that read the
+# executable's linked libraries don't find them.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${GLIBC_VERSION})
+      - libgcc-s1
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libvulkan1
+      - libfontconfig1
+      - libfreetype6
+  rpm:
+    depends:
+      - glibc >= ${GLIBC_VERSION}
+      # Fedora and openSUSE name the packages differently, but not the libraries.
+      - libgcc_s.so.1()(64bit)
+      - libxcb.so.1()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libvulkan.so.1()(64bit)
+      - libfontconfig.so.1()(64bit)
+      - libfreetype.so.6()(64bit)
+  archlinux:
+    depends:
+      - glibc>=${GLIBC_VERSION}
+      - gcc-libs
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - wayland
+      - vulkan-icd-loader
+      - fontconfig
+      - freetype2

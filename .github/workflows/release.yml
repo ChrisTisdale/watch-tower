@@ -1,0 +1,75 @@
+name: Release
+
+# Releases the version in Cargo.toml, and tags it once everything has passed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  check:
+    name: Check the version
+    # The release environment only accepts main too, but not until publishing.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ -n "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .ref")" ]; then
+            echo "::error::$tag exists already; change the version in Cargo.toml first"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux
+    needs: check
+    uses: ./.github/workflows/linux-packages.yml
+
+  windows:
+    name: Windows
+    needs: check
+    uses: ./.github/workflows/windows-installer.yml
+
+  publish:
+    name: Publish
+    needs: [check, linux, windows]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Tag and publish the release
+        working-directory: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          # GitHub changes a ~ in a file's name, which pre-release packages have.
+          for file in *~*; do
+            if [ -e "$file" ]; then mv "$file" "${file//\~/-}"; fi
+          done
+          glibc=$(dpkg-deb --field ./*.deb Depends | sed -n 's/.*libc6 (>= \([0-9.]*\)).*/\1/p')
+          sha256sum -- * > SHA256SUMS
+          options=()
+          case "$TAG" in
+            *-*) options+=(--prerelease) ;;
+          esac
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Watch Tower ${TAG#v}" \
+            --notes "The Linux packages need glibc $glibc or later." --generate-notes "${options[@]}" -- *

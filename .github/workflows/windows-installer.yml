@@ -1,0 +1,57 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - .github/workflows/windows-installer.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  # Not github.workflow, which is the caller's name when release.yml calls this.
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  package:
+    name: Package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Not the setup-rust action, which makes release builds less optimized.
+      - run: rustup toolchain install
+      - run: cargo install cargo-packager --version 0.11.8 --locked
+      - run: cargo build --locked --release --package watch-tower
+      - run: cargo packager --release --formats nsis
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: target/release/*-setup.exe
+          if-no-files-found: error
+
+  install:
+    name: Install
+    needs: package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-installer
+      - name: Install
+        run: |
+          $setup = Get-Item *-setup.exe
+          $process = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "The installer failed: $($process.ExitCode)" }
+      - name: Run the command from the user's PATH
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $command = Get-Command watch-tower -ErrorAction Stop
+          & $command.Source --version
+          if ($LASTEXITCODE -ne 0) { throw "watch-tower failed: $LASTEXITCODE" }
