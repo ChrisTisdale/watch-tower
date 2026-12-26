@@ -37,6 +37,8 @@
 //!   feature also run under X11, where the ID becomes the window class and
 //!   the icon is set on each window as well.
 
+#[cfg(target_os = "macos")]
+pub mod command_line;
 pub mod editor;
 pub mod ipc;
 pub mod launch;

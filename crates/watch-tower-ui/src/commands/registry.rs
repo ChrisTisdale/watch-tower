@@ -21,7 +21,7 @@ use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, BringAllToFront, ChooseEncoding, CloseActiveTab, CloseSettings, CloseWindow,
     CopyAllResults, CopySelection, DismissSearch, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
-    ExtendSelectionUp, FocusSearch, JumpToBottom, JumpToTop, MinimizeWindow, MoveTabLeft, MoveTabRight,
+    ExtendSelectionUp, FocusSearch, InstallCommand, JumpToBottom, JumpToTop, MinimizeWindow, MoveTabLeft, MoveTabRight,
     MoveTabToNewWindow, NewWindow, NextMatch, NextTab, OpenFile, OpenInTextEditor, OpenSelectedResult, OpenSettings,
     PreviousMatch, PreviousTab, Quit, ResetZoom, ScrollLeft, ScrollRight, SearchAllFiles, SelectAllRows,
     SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow, ShowRowMenu,
@@ -279,6 +279,18 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
             icon: IconName::Info,
         }),
         ..shortcut!("app.about", About, Global, App, All(&[]))
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::App, 30, "menu-install-command").with_platforms(MAC)],
+        ..shortcut!(
+            "app.install_command",
+            InstallCommand,
+            Global,
+            App,
+            All(&[]),
+            NOWHERE,
+            MAC
+        )
     },
     ShortcutDef {
         menu: &[

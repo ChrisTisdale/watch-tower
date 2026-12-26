@@ -22,6 +22,8 @@ pub mod drag_out;
 pub mod drop_target;
 pub mod empty_state;
 pub mod encoding_menu;
+#[cfg(target_os = "macos")]
+pub mod install_command;
 pub mod license_dialog;
 mod licenses;
 pub mod main_windows;

@@ -245,7 +245,14 @@ mod tests {
         let mut expected = vec![
             menu(
                 "app-name",
-                &["about-title", "-", "menu-settings", "-", "menu-quit-app"],
+                &[
+                    "about-title",
+                    "-",
+                    "menu-settings",
+                    "menu-install-command",
+                    "-",
+                    "menu-quit-app",
+                ],
             ),
             menu(
                 "menu-file",

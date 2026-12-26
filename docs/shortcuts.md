@@ -33,6 +33,7 @@ Right-click a log line, a search result or a tab for the commands that apply to 
 | `file.open` | Open File | `Cmd+O` | Yes |
 | `app.settings` | Open Settings | `Cmd+,` | No |
 | `app.about` | About Watch Tower | None | Yes |
+| `app.install_command` | Install Command Line Tool | None | Yes |
 | `app.quit` | Quit | `Cmd+Q` | No |
 | `tabs.move_to_new_window` | Move Tab to New Window | `Cmd+Shift+N` | Yes |
 | `file.open_in_editor` | Open in Text Editor | `Cmd+Shift+E` | Yes |

@@ -57,13 +57,24 @@ pub fn connect() -> bool {
 /// # Errors
 /// Returns the error if the executable can't be found or started.
 pub fn spawn_detached(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
-    let exe = std::env::current_exe()?;
-    let mut command = Command::new(&exe);
+    let mut command = Command::new(executable()?);
     command.args(args);
     detach(&mut command);
     let child = command.spawn()?;
     tracing::debug!(pid = child.id(), "Started a detached process");
     Ok(())
+}
+
+/// macOS finds the application bundle from the path the executable is started
+/// by, so a link to it, such as one on `PATH`, has to be resolved.
+#[cfg(target_os = "macos")]
+fn executable() -> io::Result<std::path::PathBuf> {
+    std::env::current_exe().and_then(|p| p.canonicalize())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn executable() -> io::Result<std::path::PathBuf> {
+    std::env::current_exe()
 }
 
 pub(crate) fn detach(command: &mut Command) {

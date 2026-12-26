@@ -30,6 +30,10 @@ Hidden files and subfolders are left out, and files added to the folder later do
 
 You can't pipe a log into Watch Tower, because it doesn't read standard input. Save the output to a file and open that instead.
 
+## Setup
+
+On macOS, choose Watch Tower > Install Command Line Tool to add the `watch-tower` command. macOS may ask for an administrator's password, because this adds a link in `/usr/local/bin`. If you move the application later, choose it again to update the link.
+
 ## Options
 
 - `-n`, `--new-window`: Open the files in a new window

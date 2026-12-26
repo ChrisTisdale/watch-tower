@@ -17,6 +17,8 @@
  */
 
 use crate::app::application::StartupFiles;
+#[cfg(target_os = "macos")]
+use crate::app::install_command;
 use crate::app::{about_dialog, main_windows, single_window};
 use crate::settings;
 use crate::state::{AppState, Changed};
@@ -97,6 +99,7 @@ unit_actions![
     OpenSettings,
     CloseSettings,
     ClearRecentFiles,
+    InstallCommand,
     About,
 ];
 
@@ -218,6 +221,12 @@ fn about_action(_: &About, cx: &mut App) {
     in_main_window("About", cx, about_dialog::open);
 }
 
+/// Main windows don't handle this one themselves, so one may be in use.
+#[cfg(target_os = "macos")]
+fn install_command_action(_: &InstallCommand, cx: &mut App) {
+    cx.defer(|cx| in_main_window("InstallCommand", cx, install_command::install));
+}
+
 #[must_use]
 fn zoomed_font_size(current: u8, delta: i8) -> u8 {
     if delta == 0 {
@@ -255,6 +264,8 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|_: &ZoomOut, cx| zoom(-1, cx));
     cx.on_action(|_: &ResetZoom, cx| zoom(0, cx));
     cx.on_action(|_: &OpenSettings, cx| settings::open_window(cx));
+    #[cfg(target_os = "macos")]
+    cx.on_action(install_command_action);
     cx.on_action(about_action);
     trace!("Action handlers registered");
 }
