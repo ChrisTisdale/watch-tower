@@ -22,6 +22,7 @@ pub fn bring_to_front(handle: Option<AnyWindowHandle>, cx: &mut App) -> bool {
     let Some(handle) = handle.filter(|handle| cx.windows().contains(handle)) else {
         return false;
     };
+
     if handle
         .update(cx, |_, window, _| window.activate_window())
         .is_err()
@@ -34,5 +35,6 @@ pub fn bring_to_front(handle: Option<AnyWindowHandle>, cx: &mut App) -> bool {
                 .ok();
         });
     }
+
     true
 }

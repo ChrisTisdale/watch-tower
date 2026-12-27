@@ -182,6 +182,7 @@ impl AppConfig {
                 } else {
                     None
                 };
+
                 warn!(
                     error = error_field(&err),
                     moved_to = moved_to
@@ -189,6 +190,7 @@ impl AppConfig {
                         .map(|path| tracing::field::display(path.display())),
                     "Couldn't load the configuration; using the defaults"
                 );
+
                 Self {
                     config: Config::default(),
                     load_problem: Some(ConfigLoadProblem { error, moved_to }),
@@ -212,6 +214,7 @@ impl AppConfig {
                     error = error_field(&err),
                     "Couldn't move the unreadable configuration file aside; saving settings will replace it"
                 );
+
                 None
             }
         }
@@ -257,12 +260,15 @@ impl AppConfig {
             watch_tower_paths::resolve_home_path(&app_directories.config_dir).with_context(|_| ResolveSnafu {
                 path: &app_directories.config_dir,
             })?;
+
         watch_tower_paths::create_private_dir_all(&resolved_dir).with_context(|_| WriteSnafu {
             path: &resolved_dir,
         })?;
+
         let target = Self::resolve_save_target(&resolved_dir).with_context(|_| WriteSnafu {
             path: &resolved_dir,
         })?;
+
         self.config.save_to_path(&target)
     }
 
@@ -271,10 +277,12 @@ impl AppConfig {
         if fs::exists(&global_path)? {
             return Ok(global_path);
         }
+
         let dot_path = config_dir.join(DEFAULT_CONFIG_FILE);
         if fs::exists(&dot_path)? {
             return Ok(dot_path);
         }
+
         Ok(global_path)
     }
 
@@ -352,6 +360,7 @@ impl Config {
             path = %app_directories.config_dir.display(),
             "No configuration file; using the defaults"
         );
+
         Ok(Self::default())
     }
 
@@ -370,19 +379,23 @@ impl Config {
                         "Can't use the configuration folder; using the default settings"
                     );
                 }
+
                 return Ok(None);
             }
         };
+
         let exists = |path: &Path| fs::exists(path).with_context(|_| ReadSnafu { path });
         if !exists(&resolved)? {
             return Ok(None);
         }
+
         for name in [GLOBAL_CONFIG_FILE, DEFAULT_CONFIG_FILE] {
             let config_file = resolved.join(name);
             if exists(&config_file)? {
                 return Ok(Some(config_file));
             }
         }
+
         Ok(None)
     }
 
@@ -419,6 +432,7 @@ impl Config {
                 .with_context(|_| ParseSnafu { path: file_path })?,
             None => LoggingConfig::default(),
         };
+
         Self::resolve_logging_path(&mut logging, file_path)?;
         Ok(logging)
     }
@@ -433,6 +447,7 @@ impl Config {
                 path
             });
         }
+
         Ok(())
     }
 
@@ -465,6 +480,7 @@ impl Config {
             file.sync_all()?;
             fs::rename(&tmp_path, file_path)
         })();
+
         if result.is_err()
             && let Err(err) = fs::remove_file(&tmp_path)
             && err.kind() != std::io::ErrorKind::NotFound
@@ -475,6 +491,7 @@ impl Config {
                 "Couldn't remove the temporary settings file"
             );
         }
+
         result
     }
 }
@@ -500,6 +517,7 @@ mod tests {
             "[logging]\nlevel = 'debug'\nlogging_path = 'diagnostics'\n[log_view]\nfont_size = 'huge'\n",
         )
         .unwrap();
+
         assert!(Config::read_config_file(&file).is_err());
         let logging = Config::read_logging_config(&file).unwrap();
         assert_eq!(logging.level, LoggingLevel::Debug);
@@ -510,6 +528,7 @@ mod tests {
             Config::read_logging_config(&file).unwrap(),
             LoggingConfig::default()
         );
+
         fs::write(&file, "[logging\n").unwrap();
         assert!(Config::read_logging_config(&file).is_err());
     }
@@ -551,11 +570,13 @@ mod tests {
             log_dir: root.join("logs"),
             state_dir: root.join("state"),
         };
+
         let mut app = AppConfig::default();
         app.config_mut().locale.locale = Some("de".to_string());
         app.config_mut().logging.level = LoggingLevel::Debug;
         app.save_config_in(&directories)
             .expect("save into missing directory");
+
         let reloaded = Config::from_file(None, &directories).expect("reload saved configuration");
         assert_eq!(reloaded.locale.locale.as_deref(), Some("de"));
         assert_eq!(reloaded.logging.level, LoggingLevel::Debug);
@@ -571,6 +592,7 @@ mod tests {
             log_dir: root.join("logs"),
             state_dir: root.join("state"),
         };
+
         let file = root.join(GLOBAL_CONFIG_FILE);
         fs::write(&file, "[appearance").unwrap();
 
@@ -592,6 +614,7 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
+
         assert!(
             !names.iter().any(|name| name.contains(".tmp-")),
             "{names:?}"
@@ -635,6 +658,7 @@ mod tests {
         cfg.shortcuts.display = ShortcutDisplay::Text;
         cfg.shortcuts
             .set("view.zoom_in", vec!["Mod+K".to_string()], false);
+
         cfg.shortcuts.set("go.top", Vec::new(), false);
         cfg.highlight_rules[0].enabled = false;
         cfg.highlight_rules.push(HighlightRuleConfig {
@@ -649,6 +673,7 @@ mod tests {
             bold: true,
             scope: HighlightScope::Match,
         });
+
         cfg.save_to_path(&cfg_path).expect("save config");
 
         let reloaded = Config::from_file(Some(&cfg_path), &test_directories(&temp_dir)).expect("reload config");
@@ -689,6 +714,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.shortcuts
             .set("view.zoom_in", vec!["Mod+K".to_string()], false);
+
         let text = toml::to_string_pretty(&cfg).unwrap();
         for table in [
             "[startup]",

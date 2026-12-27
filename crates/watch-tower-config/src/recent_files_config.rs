@@ -125,6 +125,7 @@ mod tests {
             limit: 50,
             missing: MissingRecentFiles::RemoveOnStartup,
         };
+
         let restored: RecentFilesConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
         assert_eq!(restored, config);
     }

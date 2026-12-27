@@ -49,6 +49,7 @@ pub fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: boo
             return;
         }
     };
+
     if from_desktop {
         match server::bind(&scope) {
             Ok(Bind::Bound(endpoint)) => {
@@ -65,20 +66,24 @@ pub fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: boo
                         snafu::Report::from_error(&err)
                     ),
                 );
+
                 return;
             }
         }
     }
+
     let request = OpenFiles {
         paths: files,
         new_window,
         wait_until_closed,
         activation_token: activation_token(),
     };
+
     debug!(
         activation_token = request.activation_token.is_some(),
         "Sending the files to the running Watch Tower"
     );
+
     let mut start_server = || launch::spawn_detached(cli::server_args());
     match client::open_in_server(&scope, &request, &mut start_server) {
         Ok(client::Opened::Done) => {}
@@ -90,6 +95,7 @@ pub fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: boo
                 watch_tower_config::finish_logging();
                 std::process::exit(1);
             }
+
             info!("The files' tabs closed");
         }
         Err(OpenHere::CantStartServer(err)) if wait_until_closed => {
@@ -104,11 +110,13 @@ pub fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: boo
                 error = error_field(&err),
                 "Couldn't start a server; becoming it"
             );
+
             if detach {
                 eprintln!(
                     "Warning: couldn't start Watch Tower in the background ({err}); it runs in this terminal until it quits"
                 );
             }
+
             match server::bind(&scope) {
                 Ok(Bind::Bound(endpoint)) => run_server(*endpoint, Some((request.paths, new_window))),
                 _ => open_standalone(

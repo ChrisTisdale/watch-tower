@@ -88,6 +88,7 @@ impl Serialize for Span {
         for (name, value) in &fields {
             map.serialize_entry(name, value)?;
         }
+
         map.serialize_entry("name", self.name)?;
         map.end()
     }
@@ -108,6 +109,7 @@ where
             .event_scope()
             .and_then(|mut scope| scope.next())
             .map(|span| Span::new(&span));
+
         // The open spans, which for a span's own events aren't its parents.
         let spans = span.is_some().then(|| {
             ctx.lookup_current()
@@ -116,6 +118,7 @@ where
                 .map(|span| Span::new(&span))
                 .collect()
         });
+
         let thread = thread::current();
         let record = Record {
             pid: process::id(),
@@ -131,6 +134,7 @@ where
             thread_name: thread.name(),
             thread_id: format!("{:?}", thread.id()),
         };
+
         writeln!(
             writer,
             "{}",

@@ -70,9 +70,11 @@ impl std::fmt::Display for ShortcutsConfig {
         if self.keys.is_empty() {
             return f.write_str(", no shortcuts changed");
         }
+
         for (id, accelerators) in &self.keys {
             write!(f, "; {id} = [{}]", accelerators.join(", "))?;
         }
+
         Ok(())
     }
 }
@@ -153,6 +155,7 @@ mod tests {
         holder
             .shortcuts
             .set("view.zoom_in", vec!["Mod+K".to_owned()], false);
+
         holder.shortcuts.set("go.top", Vec::new(), false);
         let text = toml::to_string(&holder).unwrap();
         assert!(text.contains("[shortcuts.keys]"), "{text}");
@@ -197,6 +200,7 @@ mod tests {
             config.to_string(),
             "keys written as symbols, no shortcuts changed"
         );
+
         config.set("view.zoom_in", vec!["Mod+K".into(), "F2".into()], false);
         assert_eq!(
             config.to_string(),

@@ -72,6 +72,7 @@ pub fn open(path: PathBuf, program: String) -> async_channel::Receiver<Result<()
             tracing::debug!("Nothing waits for the text editor to start any more");
         }
     };
+
     let from_thread = sender.clone();
     let spawned = std::thread::Builder::new()
         .name("text-editor".to_owned())
@@ -81,9 +82,11 @@ pub fn open(path: PathBuf, program: String) -> async_channel::Receiver<Result<()
             }),
             Err(err) => report(&from_thread, Err(err)),
         });
+
     if let Err(err) = spawned {
         report(&sender, Err(OpenError::Other(err.to_string())));
     }
+
     receiver
 }
 
@@ -94,12 +97,14 @@ fn start(path: &Path, program: &str) -> Result<(Child, Launch), OpenError> {
     if system == System::Linux && !launch.is_named && opens_in_watch_tower(&path, OsStr::new("xdg-mime")) {
         return Err(OpenError::OpensInWatchTower);
     }
+
     let child = launch.spawn()?;
     tracing::debug!(
         pid = child.id(),
         program = launch.name,
         "Started a text editor"
     );
+
     Ok((child, launch))
 }
 
@@ -109,9 +114,11 @@ fn check_file(path: &Path) -> Result<PathBuf, OpenError> {
         io::ErrorKind::PermissionDenied => OpenError::PermissionDenied,
         _ => OpenError::Other(err.to_string()),
     })?;
+
     if !metadata.is_file() {
         return Err(OpenError::NotRegularFile);
     }
+
     std::path::absolute(path).map_err(|err| OpenError::Other(err.to_string()))
 }
 
@@ -172,6 +179,7 @@ impl Launch {
             }
             (System::Windows | System::Linux, true) => (named.into(), vec![file], named.to_owned()),
         };
+
         Ok(Self {
             program,
             args,
@@ -229,8 +237,10 @@ fn opens_in_watch_tower(path: &Path, xdg_mime: &OsStr) -> bool {
             .output()
             .inspect_err(|err| tracing::debug!(error = %err, "Couldn't ask for the default application"))
             .ok()?;
+
         Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
+
     let entry = format!("{APP_ID}.desktop");
     let is_default = |mime_type: &str| query("default", OsStr::new(mime_type)).is_some_and(|default| default == entry);
     query("filetype", path.as_os_str()).is_some_and(|mime_type| is_default(&mime_type)) || is_default("text/plain")
@@ -246,6 +256,7 @@ fn follow(mut child: Child, launch: &Launch, grace: Duration, report: impl FnOnc
             Err(err) => return report(Err(launch.failure(&err.to_string()))),
         }
     }
+
     report(Ok(()));
     match child.wait() {
         Ok(status) => tracing::debug!(program = launch.name, %status, "The text editor ended"),
@@ -291,6 +302,7 @@ mod tests {
                 [r"D:\Windows\System32\notepad.exe", name]
             );
         }
+
         let without_root = Launch::new(System::Windows, Path::new("a"), "", None).expect("usable");
         assert_eq!(without_root.program, r"C:\Windows\System32\notepad.exe");
     }
@@ -332,6 +344,7 @@ mod tests {
         let not_started = |program: &str| OpenError::NotStarted {
             program: program.to_owned(),
         };
+
         let failure = |system, program| launch(system, "/a.log", program).failure("exit status: 1");
         assert_eq!(failure(System::Mac, "Zed"), not_started("Zed"));
         assert_eq!(failure(System::Linux, "gedit"), not_started("gedit"));
@@ -353,6 +366,7 @@ mod tests {
             check_file(&tmp.path().join("missing.log")),
             Err(OpenError::Missing)
         );
+
         let relative = check_file(Path::new("Cargo.toml")).expect("the crate has one");
         assert!(relative.is_absolute(), "{}", relative.display());
     }
@@ -403,6 +417,7 @@ mod tests {
                         .expect("send the result");
                 });
             });
+
             receiver.recv_timeout(TIME_LIMIT).expect("a result in time")
         }
 
@@ -412,6 +427,7 @@ mod tests {
             let not_started = Err(OpenError::NotStarted {
                 program: "stand-in".to_owned(),
             });
+
             let long = Duration::from_secs(60);
             assert_eq!(result_of("exit 0", long).0, Ok(()));
             assert_eq!(result_of("exit 3", long).0, not_started);
@@ -443,6 +459,7 @@ mod tests {
                 "xdg-mime",
                 &format!("case \"$2:$3\" in\nfiletype:*) echo {file_type};;\n{defaults}\nesac"),
             );
+
             in_time(move || opens_in_watch_tower(Path::new("/logs/app.log"), xdg_mime.as_os_str()))
                 .expect("an answer in time")
         }

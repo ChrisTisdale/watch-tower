@@ -72,6 +72,7 @@ pub fn load(cx: &App) -> Option<ThemeConfig> {
             );
         })
         .ok()?;
+
     debug!(%look, "Read the Plasma look");
     Some(theme)
 }
@@ -98,6 +99,7 @@ pub fn reset_shared_settings(cx: &mut App) {
     if !is_applied(cx) {
         return;
     }
+
     let theme = Theme::global_mut(cx);
     let defaults = Theme::default();
     theme.font_family = defaults.font_family;
@@ -115,9 +117,11 @@ pub fn watch(cx: &App) {
         .iter()
         .filter_map(|file| start_watcher(file, &changed, &failed, false))
         .collect();
+
     if watchers.is_empty() {
         return;
     }
+
     cx.spawn(async move |cx| {
         // The watches last as long as their watchers.
         let _watchers = watchers;
@@ -145,11 +149,13 @@ fn theme_config(look: &PlasmaLook, installed: &[String]) -> serde_json::Result<T
         selection,
         ..
     } = look;
+
     let mode = if view.background.is_dark() {
         ThemeMode::Dark
     } else {
         ThemeMode::Light
     };
+
     let color = |color: plasma::Rgb| color.to_string();
     let line = window.background.mix(window.foreground, FRAME_CONTRAST);
     let hovered = |surface: plasma::Rgb| color(surface.mix(look.hover, 25));
@@ -243,15 +249,18 @@ mod tests {
             green: level,
             blue: level,
         };
+
         let surface = Surface {
             background: grey(view),
             foreground: grey(text),
         };
+
         let blue = Rgb {
             red: 61,
             green: 174,
             blue: 233,
         };
+
         PlasmaLook {
             window: surface,
             view: surface,

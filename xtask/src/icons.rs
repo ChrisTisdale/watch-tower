@@ -90,6 +90,7 @@ pub fn run() -> Result<()> {
         &dir.join("watch-tower.png"),
         &png(&render(&tree, PNG_SIZE)?)?,
     )?;
+
     write(&dir.join("watch-tower.ico"), &ico(&tree)?)?;
     write(&dir.join("watch-tower.icns"), &icns(&tree)?)
 }
@@ -104,6 +105,7 @@ fn render(tree: &usvg::Tree, size: u16) -> Result<tiny_skia::Pixmap> {
         f32::from(size) / tree.size().width(),
         f32::from(size) / tree.size().height(),
     );
+
     resvg::render(tree, transform, &mut pixmap.as_mut());
     Ok(pixmap)
 }
@@ -125,6 +127,7 @@ fn ico(tree: &usvg::Tree) -> Result<Vec<u8>> {
         .iter()
         .map(|&size| png(&render(tree, size)?))
         .collect::<Result<Vec<_>>>()?;
+
     let count = u16::try_from(images.len()).context(TooLargeSnafu {
         field: "ICO image count",
     })?;
@@ -144,9 +147,11 @@ fn ico(tree: &usvg::Tree) -> Result<Vec<u8>> {
         out.extend_from_slice(&to_u32(offset, "ICO image offset")?.to_le_bytes());
         offset += data.len();
     }
+
     for data in images {
         out.extend_from_slice(&data);
     }
+
     Ok(out)
 }
 
@@ -158,10 +163,12 @@ fn icns(tree: &usvg::Tree) -> Result<Vec<u8>> {
             IcnsData::Png => png(&pixmap)?,
             IcnsData::Argb => argb(&pixmap)?,
         };
+
         body.extend_from_slice(kind);
         body.extend_from_slice(&to_u32(data.len() + 8, "ICNS element size")?.to_be_bytes());
         body.extend_from_slice(&data);
     }
+
     let mut out = Vec::with_capacity(body.len() + 8);
     out.extend_from_slice(b"icns");
     out.extend_from_slice(&to_u32(body.len() + 8, "ICNS file size")?.to_be_bytes());
@@ -175,6 +182,7 @@ fn argb(pixmap: &tiny_skia::Pixmap) -> Result<Vec<u8>> {
         .iter()
         .map(tiny_skia::PremultipliedColorU8::demultiply)
         .collect();
+
     let mut out = b"ARGB".to_vec();
     let channels: [fn(tiny_skia::ColorU8) -> u8; 4] = [
         tiny_skia::ColorU8::alpha,
@@ -182,10 +190,12 @@ fn argb(pixmap: &tiny_skia::Pixmap) -> Result<Vec<u8>> {
         tiny_skia::ColorU8::green,
         tiny_skia::ColorU8::blue,
     ];
+
     for channel in channels {
         let plane: Vec<u8> = pixels.iter().copied().map(channel).collect();
         icns_rle(&plane, &mut out)?;
     }
+
     Ok(out)
 }
 
@@ -198,6 +208,7 @@ fn icns_rle(data: &[u8], out: &mut Vec<u8>) -> Result<()> {
             field: "ICNS run length",
         })
     };
+
     let run_at = |i: usize| {
         data[i..]
             .iter()
@@ -215,13 +226,16 @@ fn icns_rle(data: &[u8], out: &mut Vec<u8>) -> Result<()> {
             i += run;
             continue;
         }
+
         let start = i;
         while i < data.len() && i - start < MAX_LITERAL && run_at(i) < MIN_RUN {
             i += 1;
         }
+
         out.push(byte(i - start - 1)?);
         out.extend_from_slice(&data[start..i]);
     }
+
     Ok(())
 }
 
@@ -241,9 +255,11 @@ mod tests {
                     rest[0],
                     usize::from(*control) - 0x80 + 3,
                 ));
+
                 data = &rest[1..];
             }
         }
+
         out
     }
 

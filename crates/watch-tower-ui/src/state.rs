@@ -71,11 +71,13 @@ impl AppState {
         trace!("Initializing the application state");
         let highlight_rules: Arc<[CompiledHighlightRule]> =
             recompile_highlight_rules(&[], &config.config().highlight_rules).into();
+
         debug!(
             appearance = %config.appearance(),
             rules = highlight_rules.len(),
             "Application state ready"
         );
+
         Self {
             config,
             highlight_rules,
@@ -108,6 +110,7 @@ impl AppState {
             .save_dirs
             .as_ref()
             .or_else(|| watch_tower_directories::app_dirs().ok())?;
+
         Some(state.config.config().logging.log_directory(dirs))
     }
 
@@ -148,6 +151,7 @@ impl AppState {
         if std::mem::replace(&mut state.load_problem_reported, true) {
             return None;
         }
+
         state.config.load_problem().cloned()
     }
 
@@ -168,12 +172,14 @@ impl AppState {
                 &state.config.config().highlight_rules,
             )
             .into();
+
             debug!(
                 compiled = state.highlight_rules.len(),
                 configured = state.config.config().highlight_rules.len(),
                 "Highlight rules recompiled"
             );
         }
+
         if changed.contains(Changed::LOCALE) {
             let locale = &state.config.config().locale;
             debug!(%locale, "Applying the locale settings");
@@ -183,21 +189,25 @@ impl AppState {
                 locale.group_line_numbers,
             );
         }
+
         Self::schedule_save(cx);
         if changed.contains(Changed::THEME) {
             theme::apply_configured_theme(cx);
         }
+
         if changed.contains(Changed::SHORTCUTS) {
             let shortcuts = &Self::config(cx).shortcuts;
             debug!(
                 changed = shortcuts.iter().count(),
                 "Binding the changed keyboard shortcuts"
             );
+
             trace!(%shortcuts, "Keyboard shortcuts");
             shortcuts::apply(cx);
         } else if changed.contains(Changed::LOCALE) {
             crate::commands::menus::rebuild(cx);
         }
+
         cx.refresh_windows();
     }
 
@@ -214,6 +224,7 @@ impl AppState {
         } else {
             Self::schedule_save(cx);
         }
+
         cx.refresh_windows();
         result
     }
@@ -224,6 +235,7 @@ impl AppState {
             cx.background_executor().timer(SAVE_DEBOUNCE).await;
             cx.update(Self::flush_save);
         });
+
         let state = cx.global_mut::<Self>();
         state.save_pending = true;
         // Replacing the task cancels the save scheduled before it.
@@ -235,11 +247,13 @@ impl AppState {
         if !std::mem::take(&mut state.save_pending) {
             return;
         }
+
         trace!("Saving the configuration");
         let saved = state.save_dirs.as_ref().map_or_else(
             || state.config.save_config(),
             |dirs| state.config.save_config_in(dirs),
         );
+
         if let Err(err) = saved {
             error!(error = error_field(&err), "Couldn't save the configuration");
         }
@@ -285,6 +299,7 @@ mod tests {
             log_dir: tmp.path().join("logs"),
             state_dir: tmp.path().join("state"),
         };
+
         let saved = dirs.config_dir.join(watch_tower_config::GLOBAL_CONFIG_FILE);
         cx.update(|cx| cx.set_global(AppState::saving_in(AppConfig::default(), dirs)));
 
@@ -295,6 +310,7 @@ mod tests {
                 });
             });
         }
+
         assert_eq!(
             cx.update(|cx| AppState::log_view(cx).clamped_font_size()),
             16
@@ -329,6 +345,7 @@ mod tests {
                 });
             });
         }
+
         let rules = cx.update(|cx| AppState::highlight_rules(cx));
         assert_eq!(rules.len(), rules_before + 1);
         assert_eq!(rules[2].config.pattern, "WARN");
@@ -338,6 +355,7 @@ mod tests {
                 config.highlight_rules[2].pattern = "(WARN".to_owned();
             });
         });
+
         assert_eq!(
             cx.update(|cx| AppState::highlight_rules(cx).len()),
             rules_before
@@ -372,6 +390,7 @@ mod tests {
         let palette = HighlightPalette::from_theme(&gpui_kit::component::ThemeColor::default());
         let style =
             crate::highlight_engine::resolve_row_style("An error occurred: ERR", &state.highlight_rules, &palette);
+
         assert!(style.bold);
         assert!(style.foreground.is_some());
     }
@@ -384,6 +403,7 @@ mod tests {
             log_dir: tmp.path().join("logs"),
             state_dir: tmp.path().join("state"),
         };
+
         let saved = dirs.config_dir.join(watch_tower_config::GLOBAL_CONFIG_FILE);
         cx.update(|cx| cx.set_global(AppState::saving_in(AppConfig::default(), dirs)));
         cx.update(AppState::flush_save);
@@ -395,6 +415,7 @@ mod tests {
                 config.highlight_rules[0].pattern = "FAILED".to_owned();
             });
         });
+
         cx.update(AppState::flush_save);
         let text = std::fs::read_to_string(&saved).expect("saved");
         assert!(text.contains("follow_tail = false"), "{text}");

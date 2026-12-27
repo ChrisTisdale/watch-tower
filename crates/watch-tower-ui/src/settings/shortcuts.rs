@@ -95,6 +95,7 @@ impl ShortcutsEditor {
                         .collect()
                 })
         };
+
         let page_title = translate!("settings-shortcuts");
         let mut page = PageBuilder::new(page_title.clone(), flat).with_group(PageGroup::default().with_item(
             SettingItem::render(|_, _, cx| Self::render_intro(cx)).keywords(keywords(vec![
@@ -103,6 +104,7 @@ impl ShortcutsEditor {
                 translate!("shortcuts-reset-all"),
             ])),
         ));
+
         if os == ShortcutOs::Mac {
             page = page.with_group(PageGroup::default().with_item(
                 SettingItem::render(|_, _, cx| render_shortcut_display_item(cx)).keywords(keywords(
@@ -110,16 +112,19 @@ impl ShortcutsEditor {
                 )),
             ));
         }
+
         for group in Group::ALL {
             let defs = configurable_in(group, os);
             if defs.is_empty() {
                 continue;
             }
+
             let group_title = translate!(group.label_key());
             let mut setting_group = PageGroup::new(group_title.clone());
             if let Some(key) = group.description_key() {
                 setting_group = setting_group.with_description(translate!(key));
             }
+
             for def in defs {
                 let mut terms = vec![page_title.clone(), group_title.clone(), translate!(&def.label_key())];
                 terms.extend(keys_of(def));
@@ -127,11 +132,14 @@ impl ShortcutsEditor {
                     SettingItem::render(move |_, _, cx| Self::render_row(def, cx)).keywords(keywords(terms)),
                 );
             }
+
             page = page.with_group(setting_group);
         }
+
         let system_title = translate!("shortcuts-group-system");
         let mut system =
             PageGroup::new(system_title.clone()).with_description(translate!("shortcuts-group-system-description"));
+
         for def in fixed_on(os) {
             let mut terms = vec![page_title.clone(), system_title.clone(), translate!(&def.label_key())];
             terms.extend(keys_of(def));
@@ -139,6 +147,7 @@ impl ShortcutsEditor {
                 SettingItem::render(move |_, _, cx| Self::render_fixed_row(def, cx)).keywords(keywords(terms)),
             );
         }
+
         page.with_group(system).build()
     }
 
@@ -175,6 +184,7 @@ impl ShortcutsEditor {
         AppState::update(cx, Changed::SHORTCUTS, |config| {
             config.shortcuts.reset_all();
         });
+
         Notice::plain(translate!("shortcuts-reset-all-done"))
             .with_timeout(NoticeTimeout::Never)
             .with_closing_action(
@@ -198,6 +208,7 @@ impl ShortcutsEditor {
         let Some(shortcut) = effective_for(def, cx) else {
             return div().into_any_element();
         };
+
         let theme = cx.theme();
         let changed = !matches!(shortcut.source, Source::Default);
         let title = h_flex()
@@ -293,11 +304,13 @@ impl ShortcutsEditor {
                                     window.focus_next(cx);
                                 }
                             }
+
                             ShortcutRecorder::remove(def, index, cx);
                         }),
                     ),
             );
         }
+
         if adding {
             keys = keys.child(
                 Button::new(SharedString::from(format!("shortcut-{}-adding", def.id)))
@@ -320,6 +333,7 @@ impl ShortcutsEditor {
                     )),
             );
         }
+
         keys.child(FocusButton::new(
             Button::new(SharedString::from(format!("shortcut-{}-add", def.id)))
                 .small()
@@ -359,6 +373,7 @@ impl ShortcutsEditor {
                         { "keys" => keys, "name" => translate!(&other.label_key()) }
                     ),
                 };
+
                 (text, readable(theme.danger, cx), false)
             }
             Some(Feedback::Conflict { other, accel, .. }) => (
@@ -377,6 +392,7 @@ impl ShortcutsEditor {
                         translate!("shortcuts-warn-system", { "keys" => accel.display(os, display_style(cx)) })
                     }
                 };
+
                 (text, readable(theme.warning, cx), false)
             }
             None if ShortcutRecorder::is_recording_any(def.id, cx) => {
@@ -391,6 +407,7 @@ impl ShortcutsEditor {
                 _ => return None,
             },
         };
+
         Some(
             h_flex()
                 .w_full()
@@ -494,6 +511,7 @@ mod tests {
                 .chain(fixed_on(os))
                 .map(|def| def.id)
                 .collect();
+
             let count = listed.len();
             listed.sort_unstable();
             listed.dedup();

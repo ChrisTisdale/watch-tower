@@ -67,6 +67,7 @@ impl MenuBar {
         {
             return;
         }
+
         let unavailable = GlobalState::global(cx)
             .app_menus()
             .iter()
@@ -78,6 +79,7 @@ impl MenuBar {
             .filter(|action| !window.is_action_available(action.as_ref(), cx))
             .map(|action| action.name())
             .collect();
+
         if self.unavailable != unavailable {
             self.unavailable = unavailable;
             self.reload(cx);
@@ -101,6 +103,7 @@ impl MenuBar {
                     .is_some_and(|action| action.window == self.window);
             }
         }
+
         GlobalState::global_mut(cx).set_app_menus(menus);
         self.menus.update(cx, AppMenuBar::reload);
     }
@@ -112,6 +115,7 @@ impl Render for MenuBar {
         cx.defer_in(window, |this, window, cx| {
             this.refresh_availability(window, cx);
         });
+
         let theme = cx.theme();
         let is_title_bar = menu_bar_is_title_bar(window);
         let radii = window_corner_radii(window, cx);
@@ -204,12 +208,14 @@ mod tests {
             gpui_kit::init(cx);
             menus::rebuild(cx);
         });
+
         let (view, cx) = cx.add_window_view(|window, cx| TestView {
             bar: MenuBar::new(window.window_handle(), cx),
             log: cx.focus_handle(),
             other: cx.focus_handle(),
             abouts: Rc::default(),
         });
+
         cx.simulate_accessibility_activation();
         let (log, other) = view.read_with(cx, |view, _| (view.log.clone(), view.other.clone()));
         let copy = gpui_kit::Action::name(&CopySelection);
@@ -267,6 +273,7 @@ mod tests {
                     })
                     .map(|action| action.window)
                     .collect();
+
                 assert_eq!(marked, [window]);
             }
         });
@@ -280,12 +287,14 @@ mod tests {
             gpui_kit::init(cx);
             menus::rebuild(cx);
         });
+
         let (view, cx) = cx.add_window_view(|window, cx| TestView {
             bar: MenuBar::new(window.window_handle(), cx),
             log: cx.focus_handle(),
             other: cx.focus_handle(),
             abouts: Rc::default(),
         });
+
         cx.simulate_accessibility_activation();
         let log = view.read_with(cx, |view, _| view.log.clone());
         focus(&log, cx);
@@ -293,12 +302,14 @@ mod tests {
             crate::test_support::assert_controls_are_named(window, cx);
             window.find_all("menu")
         });
+
         assert!(titles.len() >= 5, "the menus: {titles:?}");
         let about = watch_tower_localization::translate!("about-title");
         let open_menu = |cx: &mut VisualTestContext, title: &gpui_kit::test::ElementSnapshot| {
             cx.simulate_click(title.bounds().center(), Modifiers::default());
             cx.run_until_parked();
         };
+
         let mut about_menu = None;
         for title in &titles {
             open_menu(cx, title);
@@ -306,10 +317,12 @@ mod tests {
                 crate::test_support::assert_controls_are_named(window, cx);
                 window.find_all_by_role(Role::MenuItem).len()
             });
+
             assert!(items > 0, "{:?} opens and lists its items", title.label());
             if cx.update(|window, _| window.try_find_by_label(&about).is_some()) {
                 about_menu.get_or_insert(title);
             }
+
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
         }

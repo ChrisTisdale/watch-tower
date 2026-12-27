@@ -85,6 +85,7 @@ impl Fields {
                 }
             }
         }
+
         entries
     }
 
@@ -124,6 +125,7 @@ impl Visit for Fields {
             sources.push(error.to_string());
             source = error.source();
         }
+
         self.set(
             field,
             Value::Error {
@@ -164,14 +166,17 @@ impl Display for FieldText<'_> {
             .0
             .iter()
             .filter(|(name, _)| !name.starts_with("log."));
+
         for (ix, (name, value)) in shown.enumerate() {
             if ix > 0 {
                 f.write_str(separator)?;
             }
+
             let name = plain_name(name);
             if name != "message" {
                 write!(f, "{name}{assign}")?;
             }
+
             match value {
                 Value::Text(text) | Value::Debug(text) if name == "message" => write!(f, "{}", Escaped(text))?,
                 Value::Text(text) => write!(f, "{text:?}")?,
@@ -186,11 +191,13 @@ impl Display for FieldText<'_> {
                         for source in sources {
                             list.entry(&format_args!("{}", Escaped(source)));
                         }
+
                         list.finish()?;
                     }
                 }
             }
         }
+
         Ok(())
     }
 }
@@ -206,6 +213,7 @@ impl Display for Escaped<'_> {
                 _ => f.write_char(c)?,
             }
         }
+
         Ok(())
     }
 }

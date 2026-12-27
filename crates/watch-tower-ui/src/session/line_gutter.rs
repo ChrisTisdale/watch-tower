@@ -46,6 +46,7 @@ pub fn gutter_background(tab_bar: Hsla, background: Hsla, foreground: Hsla) -> H
     if contrast_ratio(opaque_tab_bar, background) >= MIN_GUTTER_CONTRAST {
         return tab_bar;
     }
+
     let tint = if is_light(background) { 0.03 } else { 0.04 };
     background.blend(foreground.opacity(tint))
 }

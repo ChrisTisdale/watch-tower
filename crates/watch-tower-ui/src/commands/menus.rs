@@ -47,6 +47,7 @@ fn menu_layout(os: ShortcutOs) -> Vec<MenuLayout> {
                 .flat_map(|def| def.menu.iter().map(move |slot| (def, slot)))
                 .filter(|(_, slot)| slot.menu == menu && slot.is_available(os))
                 .collect();
+
             placed.sort_by_key(|(_, slot)| slot.order);
             let entries = placed
                 .into_iter()
@@ -57,6 +58,7 @@ fn menu_layout(os: ShortcutOs) -> Vec<MenuLayout> {
                         .chain([MenuEntry::Command(def, slot)])
                 })
                 .collect();
+
             MenuLayout {
                 name: menu,
                 entries,
@@ -94,6 +96,7 @@ fn build(os: ShortcutOs, windows: &[OpenWindow]) -> Vec<Menu> {
             if layout.name == MenuName::Window && os != ShortcutOs::Mac {
                 items.extend(window_items(windows));
             }
+
             Menu::new(translate!(layout.name.label_key())).items(items)
         })
         .collect()
@@ -104,6 +107,7 @@ fn window_items(windows: &[OpenWindow]) -> Vec<MenuItem> {
     if windows.is_empty() {
         return Vec::new();
     }
+
     std::iter::once(MenuItem::separator())
         .chain(windows.iter().map(|window| {
             MenuItem::action(
@@ -126,6 +130,7 @@ fn items(entries: &[MenuEntry]) -> Vec<MenuItem> {
                 if separator && !items.is_empty() {
                     items.push(MenuItem::separator());
                 }
+
                 separator = false;
                 items.push(MenuItem::Action {
                     name: translate!(slot.label_key).into(),
@@ -137,6 +142,7 @@ fn items(entries: &[MenuEntry]) -> Vec<MenuItem> {
             }
         }
     }
+
     items
 }
 
@@ -164,6 +170,7 @@ mod tests {
                         MenuEntry::Command(_, slot) => slot.label_key.to_owned(),
                     })
                     .collect();
+
                 MenuOutline {
                     title: layout.name.label_key(),
                     items,
@@ -235,6 +242,7 @@ mod tests {
                 ],
             ),
         ];
+
         expected.extend(shared_menus());
         expected.push(menu(
             "menu-window",
@@ -245,6 +253,7 @@ mod tests {
                 "menu-bring-all-to-front",
             ],
         ));
+
         assert_eq!(outline(ShortcutOs::Mac), expected);
     }
 
@@ -267,11 +276,13 @@ mod tests {
                     quit,
                 ],
             )];
+
             expected.extend(shared_menus());
             expected.push(menu(
                 "menu-window",
                 &["menu-minimize-window", "menu-maximize-window", "menu-full-screen"],
             ));
+
             expected.push(menu("menu-help", &["about-title"]));
             assert_eq!(outline(os), expected, "{os:?}");
         }
@@ -286,6 +297,7 @@ mod tests {
                 title: title.to_owned(),
             })
             .collect();
+
         let listed = |os| -> Vec<(String, gpui_kit::AnyWindowHandle)> {
             build(os, &windows)
                 .iter()
@@ -299,10 +311,12 @@ mod tests {
                 })
                 .collect()
         };
+
         let expected: Vec<_> = windows
             .iter()
             .map(|window| (window.title.clone(), window.handle))
             .collect();
+
         assert_eq!(listed(ShortcutOs::Windows), expected);
         assert_eq!(listed(ShortcutOs::Linux), expected);
         assert_eq!(listed(ShortcutOs::Mac), []);
@@ -323,6 +337,7 @@ mod tests {
                 .iter()
                 .flat_map(|def| def.menu.iter().map(|slot| slot.label_key)),
         );
+
         for key in keys {
             assert!(
                 catalog

@@ -105,6 +105,7 @@ impl LicenseView {
                     users_summary(&license.users)
                 ))))
         });
+
         v_flex()
             .size_full()
             .gap_3()
@@ -143,9 +144,11 @@ impl Render for LicenseView {
         let shown = self
             .shown
             .and_then(|index| Some((index, self.licenses.get(index)?)));
+
         let Some((index, license)) = shown else {
             return self.render_table(cx).into_any_element();
         };
+
         v_flex()
             .size_full()
             .gap_3()
@@ -185,6 +188,7 @@ fn users_summary(users: &[&str]) -> String {
     if rest.is_empty() {
         return names;
     }
+
     translate!("license-users-more", { "names" => names, "count" => rest.len() })
 }
 
@@ -220,6 +224,7 @@ mod tests {
             crate::test_support::assert_controls_are_named(window, cx);
             window.find_all_by_role(gpui_kit::Role::Link).len()
         });
+
         assert_eq!(links, count, "a link for each license");
 
         for index in 0..count {
@@ -236,6 +241,7 @@ mod tests {
             window.focus_next(cx);
             window.press("enter", cx);
         });
+
         cx.run_until_parked();
         assert_eq!(
             view.read_with(cx, |view, _| view.shown),

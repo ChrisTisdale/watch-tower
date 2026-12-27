@@ -169,13 +169,16 @@ fn gpui_key_from_name(name: &str) -> Option<String> {
     {
         return Some((*gpui).to_owned());
     }
+
     let mut chars = name.chars();
     if let (Some(ch), None) = (chars.next(), chars.next()) {
         if ch.is_ascii_alphanumeric() || PUNCTUATION.contains(ch) {
             return Some(ch.to_ascii_lowercase().to_string());
         }
+
         return None;
     }
+
     let number = name.strip_prefix('F').or_else(|| name.strip_prefix('f'))?;
     let number: u8 = number.parse().ok()?;
     (1..=24).contains(&number).then(|| format!("f{number}"))
@@ -185,11 +188,13 @@ fn name_from_gpui_key(key: &str) -> String {
     if let Some((stored, _)) = NAMED_KEYS.iter().find(|(_, gpui)| *gpui == key) {
         return (*stored).to_owned();
     }
+
     if key.len() > 1
         && let Some(number) = key.strip_prefix('f')
     {
         return format!("F{number}");
     }
+
     key.to_ascii_uppercase()
 }
 
@@ -261,6 +266,7 @@ impl Accelerator {
                 out.push_str(name);
             }
         }
+
         out.push_str(&self.key);
         out
     }
@@ -279,6 +285,7 @@ impl Accelerator {
         ) {
             return None;
         }
+
         let m = keystroke.modifiers;
         let is_mac = matches!(os, ShortcutOs::Mac);
         let modifiers = AccelModifiers::default()
@@ -287,6 +294,7 @@ impl Accelerator {
             .with_if(Modifier::Alt, m.alt)
             .with_if(Modifier::Shift, m.shift)
             .with_if(Modifier::Super, !is_mac && m.platform);
+
         let name = name_from_gpui_key(&key);
         Self::new(modifiers, &name).ok()
     }
@@ -305,9 +313,11 @@ impl Accelerator {
             .filter(|(held, _)| *held)
             .map(|(_, name)| name.to_owned())
             .collect();
+
             parts.push(self.mac_key_word());
             return parts.join("+");
         }
+
         if matches!(os, ShortcutOs::Mac) {
             let mut out = String::new();
             for (held, glyph) in [(m.ctrl(), '⌃'), (m.alt(), '⌥'), (m.shift(), '⇧'), (m.platform(), '⌘')] {
@@ -315,14 +325,17 @@ impl Accelerator {
                     out.push(glyph);
                 }
             }
+
             out.push_str(&self.mac_key_label());
             return out;
         }
+
         let platform = if matches!(os, ShortcutOs::Windows) {
             "Win"
         } else {
             "Super"
         };
+
         let mut parts: Vec<String> = Vec::new();
         for (held, name) in [
             (m.ctrl(), "Ctrl"),
@@ -334,6 +347,7 @@ impl Accelerator {
                 parts.push(name.to_owned());
             }
         }
+
         parts.push(self.pc_key_label());
         parts.join("+")
     }
@@ -356,6 +370,7 @@ impl Accelerator {
             "space" => "Space",
             _ => return self.pc_key_label(),
         };
+
         glyph.to_owned()
     }
 
@@ -393,6 +408,7 @@ impl FromStr for Accelerator {
         if key.is_empty() {
             return Err(invalid());
         }
+
         let mut modifiers = AccelModifiers::default();
         for name in modifier_names {
             let modifier = match name.to_ascii_lowercase().as_str() {
@@ -403,11 +419,14 @@ impl FromStr for Accelerator {
                 "super" | "cmd" | "command" | "win" | "meta" => Modifier::Super,
                 _ => return Err(invalid()),
             };
+
             if modifiers.has(modifier) {
                 return Err(invalid());
             }
+
             modifiers = modifiers.with(modifier);
         }
+
         Self::new(modifiers, key).map_err(|_| invalid())
     }
 }
@@ -426,6 +445,7 @@ impl Display for Accelerator {
                 f.write_str(name)?;
             }
         }
+
         f.write_str(&name_from_gpui_key(&self.key))
     }
 }
@@ -485,6 +505,7 @@ mod tests {
             ShortcutOs::Windows => OperatingSystem::Windows,
             ShortcutOs::Linux => OperatingSystem::Linux,
         };
+
         assert!(Keystroke::parse_with_os(&gpui, gpui_os).is_ok());
     }
 

@@ -167,6 +167,7 @@ impl EmptyStateView {
             .path
             .parent()
             .map_or_else(String::new, |p| middle_ellipsis(&display_path(p), 36));
+
         let path = entry.path.clone();
         let warning = ensure_contrast(theme.warning, theme.background, MIN_TEXT_CONTRAST);
         let (icon, icon_color, detail, detail_color, label) = if entry.exists {
@@ -190,6 +191,7 @@ impl EmptyStateView {
                 ),
             )
         };
+
         let open_path = path.clone();
         let row = Button::new(("empty-recent", ix))
             .accessibility_label(label)
@@ -241,6 +243,7 @@ impl EmptyStateView {
                     cx,
                 );
             });
+
         h_flex().w_full().items_center().gap_1().child(row).child(
             Button::new(("empty-recent-remove", ix))
                 .ghost()
@@ -256,6 +259,7 @@ impl EmptyStateView {
                     } else if event.is_keyboard() && ix + 1 == count {
                         window.focus_next(cx);
                     }
+
                     window.dispatch_action(Box::new(RemoveRecentFile { path: path.clone() }), cx);
                 }),
         )
@@ -351,11 +355,13 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(dir));
         });
+
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             recent,
             asked: Asked::Nothing,
             focus: cx.focus_handle(),
         });
+
         cx.simulate_accessibility_activation();
         host.update_in(cx, |host, window, cx| host.focus.focus(window, cx));
         (host, cx)
@@ -428,6 +434,7 @@ mod tests {
                     .to_owned()
             })
         });
+
         let missing = translate!("empty-recent-missing");
         assert!(!labels[0].contains(&missing), "{labels:?}");
         assert!(labels[1].contains(&missing), "{labels:?}");

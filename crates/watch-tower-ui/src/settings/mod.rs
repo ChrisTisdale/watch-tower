@@ -59,6 +59,7 @@ fn fuzzy_matches(query: &str, terms: &[String]) -> bool {
     if query.is_empty() {
         return true;
     }
+
     terms.iter().any(|term| {
         let term = term.to_lowercase();
         let mut chars = term.chars();
@@ -93,6 +94,7 @@ impl Render for SettingsWindow {
                     .child(translate!("settings-title")),
             )
         });
+
         let theme = cx.theme();
         v_flex()
             .id("settings-window")
@@ -155,10 +157,12 @@ fn close_if_over_another_window(cx: &mut App) {
     let Some(&SettingsWindowHandle { window, parent }) = cx.try_global::<SettingsWindowHandle>() else {
         return;
     };
+
     let active = cx.active_window();
     if active.is_none() || active == parent || active != main_windows::most_recent(cx) {
         return;
     }
+
     if cx.windows().contains(&window)
         && let Err(err) = window.update(cx, |_, window, _| window.remove_window())
     {
@@ -181,6 +185,7 @@ fn settings_window_bounds(
             let visible = display_id
                 .and_then(|id| cx.find_display(id))
                 .map(|display| display.visible_bounds());
+
             (
                 centered_over(parent, SETTINGS_WINDOW_SIZE, visible),
                 display_id,
@@ -194,16 +199,19 @@ fn centered_over(parent: Bounds<Pixels>, size: Size<Pixels>, visible: Option<Bou
     let Some(visible) = visible else {
         return Bounds::centered_at(parent.center(), size);
     };
+
     let size = size.min(&visible.size);
     let centered = Bounds::centered_at(parent.center(), size);
     let x = centered
         .origin
         .x
         .clamp(visible.origin.x, visible.right() - size.width);
+
     let y = centered
         .origin
         .y
         .clamp(visible.origin.y, visible.bottom() - size.height);
+
     Bounds::new(point(x, y), size)
 }
 
@@ -227,6 +235,7 @@ impl SettingsView {
         if cfg!(target_os = "linux") {
             close_if_over_another_window(cx);
         }
+
         if single_window::bring_to_front(
             cx.try_global::<SettingsWindowHandle>()
                 .map(|settings| settings.window),
@@ -235,10 +244,12 @@ impl SettingsView {
             debug!("Settings window already open; activating it");
             return;
         }
+
         if is_opening(cx) {
             debug!("Settings window is still opening");
             return;
         }
+
         let parent_window = cx.active_window();
         let parent = match parent_window.map(|handle| {
             handle.update(cx, |_, window, cx| {
@@ -255,6 +266,7 @@ impl SettingsView {
             }
             Some(Err(_)) | None => None,
         };
+
         debug!("Opening the Settings window");
         ShortcutRecorder::stop(cx);
         let (bounds, display_id) = settings_window_bounds(parent, cx);
@@ -278,6 +290,7 @@ impl SettingsView {
             icon: watch_tower_platform::window_icon(),
             ..Default::default()
         };
+
         let opening = gpui_kit::open_window(options, cx, |window, cx| {
             let view = Self::build(window, cx);
             let search_focus = view.read(cx).search.read(cx).focus_handle(cx);
@@ -286,6 +299,7 @@ impl SettingsView {
             crate::window_frame::close_when_asked(window, cx, |_, _| true);
             cx.new(|_| SettingsWindow { view })
         });
+
         cx.set_global(SettingsWindowOpening);
         cx.spawn(async move |cx| {
             let result = opening.await;
@@ -301,6 +315,7 @@ impl SettingsView {
                         "Couldn't open the Settings window"
                     ),
                 }
+
                 // The main window may have closed in the meantime.
                 main_windows::quit_if_unused(cx);
             });
@@ -330,10 +345,12 @@ impl SettingsView {
                                 cx,
                             );
                         });
+
                         cx.notify();
                     }
                 },
             );
+
             let mut shown = (0, None);
             let selection = cx.observe_in(&settings, window, move |_, settings, window, cx| {
                 let selected = settings.read(cx).selected_index();
@@ -349,6 +366,7 @@ impl SettingsView {
                     );
                 }
             });
+
             Self {
                 search,
                 settings,
@@ -367,15 +385,18 @@ impl SettingsView {
                 page_ix: selected.page_ix,
                 group_ix: None,
             };
+
             self.settings
                 .update(cx, |settings, cx| settings.set_selected_index(page, cx));
         }
+
         let sidebar_focus = self.settings.read(cx).focus_handle(cx);
         let (from, to) = if flat {
             (&sidebar_focus, &self.page_list_focus)
         } else {
             (&self.page_list_focus, &sidebar_focus)
         };
+
         if from.is_focused(window) {
             window.focus(to, cx);
         }
@@ -396,6 +417,7 @@ impl Render for SettingsView {
                 vec![]
             }
         };
+
         let pages = [
             (
                 translate!("settings-general"),
@@ -433,14 +455,17 @@ impl Render for SettingsView {
                 found.take(),
             ),
         ];
+
         let mut listed = Vec::new();
         let mut shown = Vec::new();
         for (ix, (title, page, found)) in pages.into_iter().enumerate() {
             if found {
                 listed.push((ix, title));
             }
+
             shown.push(page);
         }
+
         // The sidebar's own search field can't do fuzzy, localized matching, so
         // this field covers it exactly: same inset as the sidebar header, same
         // width as the navigation items.
@@ -450,6 +475,7 @@ impl Render for SettingsView {
             .left(SIDEBAR_INSET)
             .w(SIDEBAR_WIDTH - SIDEBAR_INSET * 2.0)
             .child(Input::new(&self.search).prefix(Icon::new(IconName::Search).small()));
+
         let (page_list, search) = if flat {
             let list = PageList {
                 search: search.into_any_element(),
@@ -457,6 +483,7 @@ impl Render for SettingsView {
                 settings: self.settings.clone(),
                 focus: self.page_list_focus.clone(),
             };
+
             (Some(list), None)
         } else {
             (None, Some(search))
@@ -586,15 +613,18 @@ mod window_tests {
             AppState::update(cx, crate::state::Changed::THEME, |config| {
                 config.appearance.theme.mode = watch_tower_config::ThemeSource::System;
             });
+
             SessionStore::init_in(state_dir.to_path_buf(), cx);
             crate::theme::load_bundled_themes(cx);
             ShortcutRecorder::init(cx);
         });
+
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = SettingsView::build(window, cx);
             let settings = cx.new(|_| SettingsWindow { view });
             gpui_kit::component::Root::new(settings, window, cx)
         });
+
         cx.run_until_parked();
         cx
     }
@@ -654,6 +684,7 @@ mod window_tests {
             cx.run_until_parked();
             assert_eq!(config(cx), before, "{page}: {id:?} changes it back");
         }
+
         switches.len()
     }
 
@@ -681,10 +712,12 @@ mod window_tests {
             .iter()
             .find(|element| element.role() == Some(Role::Menu))
             .expect("the dropdown is open");
+
         let item = elements
             .iter()
             .find(|element| is_menu_item(element) && element.label() == Some(label))
             .unwrap_or_else(|| panic!("the dropdown offers {label:?}"));
+
         (menu.bounds(), item.bounds())
     }
 
@@ -696,19 +729,23 @@ mod window_tests {
         } else {
             (menu.bottom() - item.bottom()).min(px(0.0))
         };
+
         if distance != px(0.0) {
             cx.simulate_event(ScrollEvent {
                 position: menu.center(),
                 delta: ScrollDelta::Pixels(point(px(0.0), distance)),
                 ..Default::default()
             });
+
             cx.run_until_parked();
             item = menu_and_item(cx, label).1;
         }
+
         assert!(
             item.top() >= menu.top() && item.bottom() <= menu.bottom(),
             "{label:?} scrolls into view"
         );
+
         cx.simulate_click(item.center(), Modifiers::default());
         cx.run_until_parked();
     }
@@ -736,6 +773,7 @@ mod window_tests {
                     .last()
                     .is_none_or(|id| !format!("{id:?}").contains("logging-"))
         });
+
         for id in &menus {
             let before = config(cx);
             let label = shown(cx, id);
@@ -743,6 +781,7 @@ mod window_tests {
                 .rsplit_once(": ")
                 .map_or(label.as_str(), |(_, choice)| choice)
                 .to_owned();
+
             let offered = open_menu(cx, id);
             cx.update(|window, cx| window.press("escape", cx));
             cx.run_until_parked();
@@ -751,6 +790,7 @@ mod window_tests {
                 offered.contains(&current),
                 "{page}: {id:?} offers {current}"
             );
+
             for choice in &offered {
                 open_menu(cx, id);
                 pick(cx, choice);
@@ -762,6 +802,7 @@ mod window_tests {
                     );
                 }
             }
+
             open_menu(cx, id);
             pick(cx, &current);
             // A stored setting can show as another choice, as the desktop's
@@ -769,6 +810,7 @@ mod window_tests {
             // compares what is shown.
             assert_eq!(shown(cx, id), label, "{page}: {id:?} changes back");
         }
+
         menus.len()
     }
 
@@ -806,19 +848,23 @@ mod window_tests {
                 .filter(|element| element.role() == Some(Role::ListItem))
                 .filter_map(|element| element.label().map(str::to_owned))
                 .collect();
+
             press(cx, "escape");
             assert!(
                 offered.contains(&current),
                 "{page}: {id:?} offers {current}"
             );
+
             for choice in offered.iter().filter(|choice| **choice != current) {
                 search_and_pick(cx, id, choice);
                 assert_ne!(config(cx), before, "{page}: {id:?} writes {choice}");
                 assert_eq!(chosen(cx, id), *choice, "{page}: {id:?} shows {choice}");
             }
+
             search_and_pick(cx, id, &current);
             assert_eq!(config(cx), before, "{page}: {id:?} changes back");
         }
+
         dropdowns.len()
     }
 
@@ -837,11 +883,13 @@ mod window_tests {
                 Some(true),
                 "{page} opens"
             );
+
             cx.update(crate::test_support::assert_controls_are_named);
             switches += switches_change_their_setting_and_back(cx, page);
             menus += choices_change_their_setting_and_back(cx, page);
             searches += searches_change_their_setting_and_back(cx, page);
         }
+
         let min_switches = if cfg!(target_os = "macos") { 10 } else { 9 };
         assert!(
             switches >= min_switches && menus >= 9 && searches >= 5,
@@ -859,8 +907,10 @@ mod window_tests {
                     config.log_view.font_size = size;
                 });
             });
+
             cx.run_until_parked();
         };
+
         let size = |cx: &mut VisualTestContext| cx.update(|_, cx| AppState::log_view(cx).font_size);
         let shown = |cx: &mut VisualTestContext| {
             by_label(
@@ -870,12 +920,14 @@ mod window_tests {
             )
             .numeric_value()
         };
+
         let retype = |cx: &mut VisualTestContext, text: &str| {
             press(cx, "backspace");
             press(cx, "backspace");
             cx.update(|window, cx| window.input(text, cx));
             cx.run_until_parked();
         };
+
         let page = by_label(cx, Role::Tab, &translate!("settings-appearance"));
         click_at(cx, &page);
         set_size(cx, 14);
@@ -931,8 +983,10 @@ mod window_tests {
                     config.log_view.font_family = Some(font);
                 });
             });
+
             cx.run_until_parked();
         };
+
         set_font(cx, "Not A Font");
         let page = by_label(cx, Role::Tab, &translate!("settings-appearance"));
         click_at(cx, &page);
@@ -949,6 +1003,7 @@ mod window_tests {
             row.left() >= px(0.0) && row.right() <= px(600.0),
             "the list stays in the window: {row:?}"
         );
+
         cx.update(|window, cx| window.input("not a", cx));
         cx.run_until_parked();
         press(cx, "escape");
@@ -1058,6 +1113,7 @@ mod window_tests {
             let row = by_label(cx, Role::TreeItem, name);
             click_at(cx, &row);
         }
+
         let info = |cx: &mut VisualTestContext| {
             let name = translate!("settings-content-font");
             by_label(
@@ -1067,6 +1123,7 @@ mod window_tests {
             )
             .bounds()
         };
+
         let places = |cx: &mut VisualTestContext, role: Role| {
             [
                 translate!("settings-general"),
@@ -1075,6 +1132,7 @@ mod window_tests {
             ]
             .map(|title| by_label(cx, role, &title).bounds())
         };
+
         let (control, sidebar) = (info(cx), places(cx, Role::TreeItem));
 
         cx.simulate_accessibility_activation();
@@ -1084,6 +1142,7 @@ mod window_tests {
                 .iter()
                 .any(|element| matches!(element.role(), Some(Role::Tree | Role::TreeItem)))
         );
+
         by_label(cx, Role::Heading, &log_text);
         assert_eq!(info(cx), control, "the page stays in place");
         let list = places(cx, Role::Tab);
@@ -1101,6 +1160,7 @@ mod window_tests {
             [translate!("settings-language-region")],
             "the focus moved from the sidebar to the list"
         );
+
         press(cx, "end");
         press(cx, "down");
         assert_eq!(selected_page(cx), [translate!("settings-diagnostics")]);
@@ -1133,6 +1193,7 @@ mod window_tests {
         let tree = cx
             .update(|window, _| window.debug_a11y_tree_json())
             .expect("the accessibility tree");
+
         let tree: serde_json::Value = serde_json::from_str(&tree).expect("read the accessibility tree");
         let items: Vec<_> = tree["nodes"]
             .as_object()
@@ -1141,6 +1202,7 @@ mod window_tests {
             .map(|node| &node["aria"])
             .filter(|aria| aria["role"] == "MenuItem")
             .collect();
+
         assert_eq!(items.len(), offered.len());
         for item in items {
             assert!(item["label"].is_string(), "{item}");
@@ -1156,6 +1218,7 @@ mod window_tests {
         let tree = cx
             .update(|window, _| window.debug_a11y_tree_json())
             .expect("the accessibility tree");
+
         let tree: serde_json::Value = serde_json::from_str(&tree).expect("read the accessibility tree");
         let root = tree["root"].as_str().expect("the root");
         let order: Vec<_> = tree["nodes"][root]["children"]
@@ -1164,12 +1227,14 @@ mod window_tests {
             .iter()
             .filter_map(|id| tree["nodes"][id.as_str()?]["aria"]["role"].as_str())
             .collect();
+
         let place = |role: &str| {
             order
                 .iter()
                 .position(|found| *found == role)
                 .unwrap_or_else(|| panic!("no {role} in {order:?}"))
         };
+
         assert!(place("TextInput") < place("TabList"), "{order:?}");
         assert!(place("TabList") < place("Heading"), "{order:?}");
         assert!(place("TabList") < place("Button"), "{order:?}");
@@ -1195,6 +1260,7 @@ mod window_tests {
                 "{title}: {heading:?}"
             );
         }
+
         for _ in 0..3 {
             let heading = by_label(cx, Role::Heading, &translate!("settings-recent-files")).bounds();
             cx.update(|window, cx| reveal::bring_into_view(heading, window, cx));
@@ -1218,6 +1284,7 @@ mod window_tests {
             let tree = cx
                 .update(|window, _| window.debug_a11y_tree_json())
                 .expect("the accessibility tree");
+
             let tree: serde_json::Value = serde_json::from_str(&tree).expect("read the accessibility tree");
             let headings: Vec<_> = tree["nodes"]
                 .as_object()
@@ -1226,6 +1293,7 @@ mod window_tests {
                 .map(|node| &node["aria"])
                 .filter(|aria| aria["role"] == "Heading")
                 .collect();
+
             assert!(!headings.is_empty(), "{name}");
             for heading in headings {
                 let actions = heading["on_action"].as_array().expect("the actions");
@@ -1242,6 +1310,7 @@ mod window_tests {
             .into_iter()
             .find(|element| element.role() == Some(Role::TextInput))
             .expect("the search field");
+
         click_at(cx, &field);
         let titles = [
             translate!("settings-general"),
@@ -1252,12 +1321,14 @@ mod window_tests {
             translate!("settings-shortcuts"),
             translate!("settings-diagnostics"),
         ];
+
         let mut in_sidebar = Vec::new();
         let queries = ["font", "log", "follow", "zqxj"];
         for active in [false, true] {
             if active {
                 cx.simulate_accessibility_activation();
             }
+
             for (ix, query) in queries.iter().enumerate() {
                 cx.update(|window, cx| window.input(query, cx));
                 cx.run_until_parked();
@@ -1268,12 +1339,14 @@ mod window_tests {
                     .filter_map(|element| element.label().map(str::to_owned))
                     .filter(|label| titles.contains(label))
                     .collect();
+
                 if active {
                     assert_eq!(found, in_sidebar[ix], "{query}");
                     assert_eq!(selected_page(cx).len(), usize::from(!found.is_empty()));
                 } else {
                     in_sidebar.push(found);
                 }
+
                 for _ in 0..query.len() {
                     press(cx, "backspace");
                 }
@@ -1292,6 +1365,7 @@ mod window_tests {
             .into_iter()
             .filter(|element| element.role() == Some(Role::TextInput) && element.bounds().left() < page.right())
             .count();
+
         assert_eq!(fields, 1);
         assert_eq!(page.top(), px(72.0));
     }
@@ -1305,6 +1379,7 @@ mod window_tests {
             window.render_frame(cx);
             window.find(("resizable-handle", 0_usize)).bounds()
         });
+
         for x in [handle.left() + px(0.5), handle.center().x, handle.right() - px(0.5)] {
             let start = point(x, handle.center().y);
             cx.simulate_mouse_move(start, None, Modifiers::none());
@@ -1325,12 +1400,14 @@ mod window_tests {
             .into_iter()
             .find(|element| element.role() == Some(Role::TextInput))
             .expect("the search field");
+
         click_at(cx, &field);
         let search = |cx: &mut VisualTestContext, text: &str| {
             cx.update(|window, cx| window.input(text, cx));
             cx.run_until_parked();
             page_names(cx)
         };
+
         let found = search(cx, "follow");
         assert!(
             !found.is_empty() && found.len() < all.len(),
@@ -1341,6 +1418,7 @@ mod window_tests {
         for _ in 0.."followzqxj".len() {
             press(cx, "backspace");
         }
+
         assert_eq!(page_names(cx), all, "an empty search shows every page");
     }
 
@@ -1373,6 +1451,7 @@ mod window_tests {
             window.render_frame(cx);
             window.try_find(bold).is_some()
         }));
+
         click_rule(cx, "rule-disclosure", ix);
         click_rule(cx, "rule-disclosure", 0);
         cx.update(crate::test_support::assert_controls_are_named);
@@ -1399,9 +1478,11 @@ mod window_tests {
             for _ in 0..3 {
                 press(cx, "backspace");
             }
+
             cx.update(|window, cx| window.input(text, cx));
             cx.run_until_parked();
         };
+
         click_rule(cx, "rule-disclosure", 0);
         cx.update(crate::test_support::assert_controls_are_named);
         assert_eq!(background(cx).as_deref(), Some("theme:danger/10"));
@@ -1430,6 +1511,7 @@ mod window_tests {
             "control" => translate!("settings-rule-opacity"),
             "rule" => watch_tower_localization::isolate(&name),
         });
+
         let shown = by_label(cx, Role::SpinButton, &label).numeric_value();
         assert_eq!(shown, Some(20.0));
     }
@@ -1444,6 +1526,7 @@ mod window_tests {
                 .map(|rule| rule.id)
                 .collect::<Vec<_>>()
         };
+
         let start = ids(cx);
         assert!(start.len() >= 2, "{start:?}");
 
@@ -1466,6 +1549,7 @@ mod window_tests {
         assert!(exists(cx, "undo-delete-rule"), "deleting offers to undo");
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(500));
+
         cx.run_until_parked();
         cx.update(crate::test_support::assert_controls_are_named);
         click_id(cx, "undo-delete-rule");
@@ -1514,6 +1598,7 @@ mod window_tests {
             exists(cx, "shortcut-file.open-use-here"),
             "a conflict is shown"
         );
+
         cx.update(crate::test_support::assert_names_are_unique);
     }
 
@@ -1529,6 +1614,7 @@ mod window_tests {
             .into_iter()
             .find(|element| element.role() == Some(Role::TextInput) && element.try_focused() == Ok(Some(true)))
             .and_then(|element| element.label().map(str::to_owned));
+
         assert!(
             focused.as_ref().is_some_and(|label| label.contains(&next)),
             "{focused:?} is for {next:?}"
@@ -1544,6 +1630,7 @@ mod window_tests {
             exists(cx, "shortcut-file.open-adding"),
             "shows it is recording"
         );
+
         press(cx, "escape");
         assert!(!recording(cx, "file.open"));
         assert!(!exists(cx, "shortcut-file.open-adding"));
@@ -1627,6 +1714,7 @@ mod window_tests {
             feedback(cx, "file.open"),
             Some(Feedback::Warn(Warning::TypesCharacter, _))
         );
+
         // Only macOS types a character for Option and a letter.
         assert_eq!(warned, ShortcutOs::current() == ShortcutOs::Mac);
     }

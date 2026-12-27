@@ -81,10 +81,12 @@ mod tests {
                 activation_token: String::new(),
             })),
         };
+
         assert_eq!(
             hex(&request.encode_to_vec()),
             "0a0c0a062f612e6c6f6710011801"
         );
+
         let with_token = ClientMessage {
             message: Some(client_message::Message::OpenRequest(OpenRequest {
                 paths: Vec::new(),
@@ -93,6 +95,7 @@ mod tests {
                 activation_token: "t".to_owned(),
             })),
         };
+
         assert_eq!(hex(&with_token.encode_to_vec()), "0a03220174");
         let response = ServerMessage {
             message: Some(server_message::Message::OpenResponse(OpenResponse {
@@ -100,10 +103,12 @@ mod tests {
                 detail: String::new(),
             })),
         };
+
         assert_eq!(hex(&response.encode_to_vec()), "0a020801");
         let closed = ServerMessage {
             message: Some(server_message::Message::FilesClosed(FilesClosed {})),
         };
+
         assert_eq!(hex(&closed.encode_to_vec()), "1200");
     }
 
@@ -115,6 +120,7 @@ mod tests {
         let Some(server_message::Message::OpenResponse(response)) = decoded.message else {
             panic!("not a response: {decoded:?}");
         };
+
         assert!(open_response::Status::try_from(response.status).is_err());
         // A message the server doesn't know arrives without a variant.
         let unknown = ClientMessage::decode(&[0x2a, 0x00][..]).expect("decodes");
@@ -133,6 +139,7 @@ mod tests {
                     state.to_le_bytes()[0]
                 })
                 .collect();
+
             let _ = ClientMessage::decode(&bytes[..]);
             let _ = ServerMessage::decode(&bytes[..]);
         }

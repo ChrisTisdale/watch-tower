@@ -87,10 +87,12 @@ pub fn parse_rule_color(raw: &str) -> Option<RuleColor> {
     let Some(theme) = raw.strip_prefix("theme:") else {
         return parse_hex_hsla(raw).map(RuleColor::Fixed);
     };
+
     let (name, percent) = match theme.split_once('/') {
         Some((name, percent)) => (name, percent.trim().parse().ok().filter(|p| *p <= 100)?),
         None => (theme, 100),
     };
+
     let token = ThemeColorToken::parse(name.trim())?;
     Some(RuleColor::Theme { token, percent })
 }
@@ -145,6 +147,7 @@ impl HighlightPalette {
                     ThemeColorToken::Foreground => self.foreground,
                     ThemeColorToken::Muted => self.muted,
                 };
+
                 Hsla {
                     a: base.a * opacity_of(percent),
                     ..base
@@ -182,6 +185,7 @@ impl HighlightPalette {
         let row_background = background.map_or(self.background, |bg| self.background.blend(bg));
         let foreground =
             foreground.map(|color| ensure_contrast(self.resolve_text(color), row_background, MIN_TEXT_CONTRAST));
+
         let stripe = foreground.or_else(|| background.map(|bg| Hsla { a: 1.0, ..bg }));
         RowStyle {
             foreground,
@@ -200,6 +204,7 @@ pub fn parse_hex_hsla(raw: &str) -> Option<Hsla> {
     if !hex.is_ascii() {
         return None;
     }
+
     let channel = |range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16).ok();
     let (r, g, b, a) = match hex.len() {
         6 => (channel(0..2)?, channel(2..4)?, channel(4..6)?, u8::MAX),
@@ -211,12 +216,14 @@ pub fn parse_hex_hsla(raw: &str) -> Option<Hsla> {
         ),
         _ => return None,
     };
+
     let rgba = Rgba {
         r: f32::from(r) / 255.0,
         g: f32::from(g) / 255.0,
         b: f32::from(b) / 255.0,
         a: f32::from(a) / 255.0,
     };
+
     Some(rgba.into())
 }
 
@@ -261,6 +268,7 @@ mod tests {
             style.background,
             palette.row_style(None, Some(tint), false).background
         );
+
         let info = parse_rule_color("theme:info").unwrap();
         assert_eq!(palette.resolve_text(info), palette.resolve(info));
     }
@@ -272,6 +280,7 @@ mod tests {
             token: ThemeColorToken::Danger,
             percent: 10,
         };
+
         assert!((palette.resolve_background(tint).a - 0.18).abs() < 0.001);
         palette.is_light = false;
         assert!((palette.resolve_background(tint).a - 0.1).abs() < 0.001);
@@ -280,6 +289,7 @@ mod tests {
             token: ThemeColorToken::Danger,
             percent: 100,
         };
+
         assert!((palette.resolve_background(solid).a - 1.0).abs() < 0.001);
         let fixed = RuleColor::Fixed(hex("#FF000020"));
         assert_eq!(palette.resolve_background(fixed), hex("#FF000020"));
@@ -357,6 +367,7 @@ mod tests {
                 ..palette.info
             }
         );
+
         let fixed = parse_hex_hsla("#123456").unwrap();
         assert_eq!(palette.resolve(RuleColor::Fixed(fixed)), fixed);
     }

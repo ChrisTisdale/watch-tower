@@ -96,17 +96,20 @@ impl AppDirectories {
     fn from_env(get: impl Fn(&str) -> Option<OsString>) -> Result<Self, ResolveError> {
         let system_directory =
             |var: &str, default: &str| absolute_dir(get(var)).unwrap_or_else(|| PathBuf::from(default));
+
         let app_directory = |app_var: &str, system_var: &str, default: &str| {
             get(app_var).map_or_else(
                 || system_directory(system_var, default).join(APP_NAME),
                 |dir| override_directory(PathBuf::from(dir)),
             )
         };
+
         let config_dir = app_directory(
             APP_CONFIG_ENV_VAR,
             SYSTEM_CONFIG_ENV_VAR,
             DEFAULT_CONFIG_PATH,
         );
+
         let state_dir = app_directory(APP_STATE_ENV_VAR, STATE_PATH_ENV_VAR, DEFAULT_STATE_PATH);
         // Logs go in a `logs` folder the application owns, apart from the
         // configuration, because old logs in it are deleted.
@@ -145,6 +148,7 @@ mod tests {
             override_directory(PathBuf::from("~/conf")),
             PathBuf::from("~/conf")
         );
+
         let absolute = env::temp_dir().join("conf");
         assert_eq!(override_directory(absolute.clone()), absolute);
     }
@@ -175,6 +179,7 @@ mod tests {
             (STATE_PATH_ENV_VAR, base.join("state").into_os_string()),
         ]))
         .unwrap();
+
         assert_eq!(system.config_dir, base.join("config").join(APP_NAME));
         assert_eq!(system.state_dir, base.join("state").join(APP_NAME));
         assert_eq!(
@@ -189,6 +194,7 @@ mod tests {
             (STATE_PATH_ENV_VAR, base.join("state").into_os_string()),
         ]))
         .unwrap();
+
         assert_eq!(overridden.config_dir, base.join("mine"));
         assert_eq!(overridden.state_dir, base.join("my-state"));
         assert_eq!(
@@ -201,10 +207,12 @@ mod tests {
             OsString::from("relative"),
         )]))
         .unwrap();
+
         assert_eq!(relative.config_dir, defaults.config_dir);
 
         let home_relative =
             AppDirectories::from_env(lookup(vec![(APP_CONFIG_ENV_VAR, OsString::from("~/wt"))])).unwrap();
+
         assert_eq!(home_relative.config_dir, home.join("wt"));
     }
 

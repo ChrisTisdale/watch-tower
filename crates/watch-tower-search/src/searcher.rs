@@ -94,6 +94,7 @@ fn matcher_builder(options: &MatchOptions) -> RegexMatcherBuilder {
     builder
         .fixed_strings(options.is_regex.is_off())
         .case_insensitive(options.case_sensitive.is_off());
+
     builder
 }
 
@@ -113,12 +114,14 @@ fn parse_pattern_error(raw: &str, query: &str) -> PatternError {
             || raw.lines().last().unwrap_or(raw).trim().to_owned(),
             str::to_owned,
         );
+
     let lines: Vec<&str> = raw.lines().collect();
     let caret = lines.iter().enumerate().find_map(|(ix, line)| {
         let trimmed = line.trim();
         if ix == 0 || trimmed.is_empty() || trimmed.chars().any(|c| c != '^') {
             return None;
         }
+
         let pattern_line = lines[ix - 1];
         let indent = pattern_line.len() - pattern_line.trim_start().len();
         let shown = pattern_line.trim();
@@ -130,15 +133,18 @@ fn parse_pattern_error(raw: &str, query: &str) -> PatternError {
         } else {
             return None;
         };
+
         let column = line.find('^')?.checked_sub(indent + wrapper)?;
         let byte = query.char_indices().nth(column).map(|(i, _)| i)?;
         Some(query[..byte].chars().count())
     });
+
     let column = if message.contains("unclosed group") {
         unclosed_group(query).or(caret)
     } else {
         caret
     };
+
     PatternError { message, column }
 }
 
@@ -151,6 +157,7 @@ fn unclosed_group(pattern: &str) -> Option<usize> {
             escaped = false;
             continue;
         }
+
         match c {
             '\\' => escaped = true,
             '[' if !in_class => in_class = true,
@@ -162,6 +169,7 @@ fn unclosed_group(pattern: &str) -> Option<usize> {
             _ => {}
         }
     }
+
     open.pop()
 }
 
@@ -216,12 +224,14 @@ impl<R: Read> Read for TrackingReader<'_, R> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(io::Error::other("search cancelled"));
         }
+
         let n = self.inner.read(buf)?;
         let chunk = &buf[..n];
         if let Some(pos) = memchr::memrchr(b'\n', chunk) {
             self.newlines += to_offset(memchr::memchr_iter(b'\n', chunk).count());
             self.last_newline_end = self.bytes_read + to_offset(pos) + 1;
         }
+
         self.bytes_read += to_offset(n);
         Ok(n)
     }
@@ -259,6 +269,7 @@ impl Sink for LossyLineSink<'_> {
             text,
             truncated,
         });
+
         Ok(self.matches.len() < self.limit)
     }
 }
@@ -304,6 +315,7 @@ pub fn search_file_from(
     let mut file = source.open().map_err(|err| SearchError::io(&err))?;
     file.seek(SeekFrom::Start(start.byte))
         .map_err(|err| SearchError::io(&err))?;
+
     let mut reader = TrackingReader {
         inner: file,
         cancel,
@@ -311,6 +323,7 @@ pub fn search_file_from(
         newlines: 0,
         last_newline_end: 0,
     };
+
     let mut searcher = SearcherBuilder::new()
         .binary_detection(BinaryDetection::none())
         .line_number(true)
@@ -319,6 +332,7 @@ pub fn search_file_from(
         // matches in rows that show something else.
         .bom_sniffing(false)
         .build();
+
     let mut sink = LossyLineSink {
         matches: Vec::new(),
         limit,
@@ -330,6 +344,7 @@ pub fn search_file_from(
         debug!(path = %path.display(), elapsed = ?started.elapsed(), "Search cancelled");
         return Err(SearchError::Cancelled);
     }
+
     result.map_err(|err| SearchError::io(&err))?;
 
     let limit_reached = sink.matches.len() >= limit;
@@ -339,6 +354,7 @@ pub fn search_file_from(
         // A trailing partial line is searched again by the next search.
         found.retain(|m| m.line_index < complete_lines);
     }
+
     for m in &mut found {
         m.line_index += start.line;
     }
@@ -349,6 +365,7 @@ pub fn search_file_from(
     } else {
         trace!(path = %path.display(), matches = found_count, bytes, ?elapsed, "Searched the new lines");
     }
+
     Ok(SearchProgress {
         matches: found,
         end_byte: start.byte + reader.last_newline_end,
@@ -385,6 +402,7 @@ mod tests {
             is_regex: is_regex.into(),
             case_sensitive: case_sensitive.into(),
         };
+
         search_file_from(
             &path.into(),
             query,
@@ -448,6 +466,7 @@ mod tests {
         for unit in "alpha\nbeta\n".encode_utf16() {
             bytes.extend_from_slice(&unit.to_le_bytes());
         }
+
         fs::write(&temp.path, bytes).expect("write log");
         assert_eq!(
             search_all(&temp.path, "beta", false, false).expect("search"),
@@ -482,6 +501,7 @@ mod tests {
             "\x1b[31mERROR\x1b[0m failed\nplain ERROR\nERR\x1b[0mOR split\n\x1b[32mok\x1b[0m\n",
         )
         .expect("write log");
+
         let hits = search_all(&temp.path, "ERROR", false, true).expect("search");
         let lines: Vec<usize> = hits.iter().map(|m| m.line_index).collect();
         assert_eq!(lines, [0, 1, 2]);
@@ -502,6 +522,7 @@ mod tests {
                 column: Some(6),
             }
         );
+
         let wrapped = "regex parse error:\n    (?:ab*?+)\n           ^\nerror: repetition operator missing expression";
         assert_eq!(parse_pattern_error(wrapped, "ab*?+").column, Some(4));
         let wrapped = "regex parse error:\n    (?:a(b\\)c)\n    ^\nerror: unclosed group";
@@ -531,6 +552,7 @@ mod tests {
             .append(true)
             .open(&temp.path)
             .expect("open log");
+
         io::Write::write_all(&mut file, b"tial\nfine\nerror three\n").expect("append");
         drop(file);
 
@@ -540,6 +562,7 @@ mod tests {
             .iter()
             .map(|m| (m.line_index, m.text.as_str()))
             .collect();
+
         assert_eq!(lines, [(2, "error partial"), (4, "error three")]);
         assert_eq!(second.end_line, 5);
 
@@ -560,6 +583,7 @@ mod tests {
             MAX_SEARCH_RESULTS,
             &AtomicBool::new(true),
         );
+
         assert_eq!(result, Err(SearchError::Cancelled));
     }
 
@@ -576,6 +600,7 @@ mod tests {
             &AtomicBool::new(false),
         )
         .expect("search");
+
         assert_eq!(result.matches.len(), 2);
         assert!(result.limit_reached);
     }
@@ -588,6 +613,7 @@ mod tests {
             search_all(&temp.path, "x", false, false).expect("search"),
             []
         );
+
         let missing = temp.dir.path().join("missing.log");
         assert!(matches!(
             search_all(&missing, "x", false, false),

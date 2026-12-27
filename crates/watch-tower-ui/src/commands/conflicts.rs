@@ -161,6 +161,7 @@ fn system_severity(accel: &Accelerator, os: ShortcutOs) -> Option<Severity> {
     if !matches!(os, ShortcutOs::Mac) && accel.resolved_modifiers(os).platform() {
         return Some(Block);
     }
+
     reserved(os).iter().find_map(|(text, severity)| {
         text.parse::<Accelerator>()
             .ok()
@@ -201,6 +202,7 @@ fn block_reason(
     {
         return Some(BlockReason::NeedsModifier);
     }
+
     if let Some(fixed) = effective.iter().find(|other| {
         other.def.id != target.id
             && other.def.is_fixed(os)
@@ -209,6 +211,7 @@ fn block_reason(
     }) {
         return Some(BlockReason::UsedByFixedShortcut(fixed.def));
     }
+
     (system_severity(accel, os) == Some(Block)).then_some(BlockReason::ReservedBySystem)
 }
 
@@ -232,9 +235,11 @@ pub fn validate(
     {
         return Verdict::AlreadyAssigned;
     }
+
     if let Some(reason) = block_reason(candidate, target, effective, os) {
         return Verdict::Blocked(reason);
     }
+
     if let Some(other) = effective.iter().find(|other| {
         other.def.id != target.id
             && other.def.scope.overlaps(target.scope)
@@ -245,6 +250,7 @@ pub fn validate(
     }) {
         return Verdict::Conflict(other.def);
     }
+
     if target.scope.reaches_text_fields()
         && shadowed_in_text_fields
             .iter()
@@ -252,6 +258,7 @@ pub fn validate(
     {
         return Verdict::Warn(Warning::ShadowedInTextFields);
     }
+
     let modifiers = candidate.resolved_modifiers(os);
     if matches!(os, ShortcutOs::Mac)
         && target.scope.reaches_text_fields()
@@ -262,9 +269,11 @@ pub fn validate(
     {
         return Verdict::Warn(Warning::TypesCharacter);
     }
+
     if system_severity(candidate, os) == Some(Warn) {
         return Verdict::Warn(Warning::SystemMayUse);
     }
+
     Verdict::Ok
 }
 

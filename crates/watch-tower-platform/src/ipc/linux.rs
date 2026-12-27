@@ -63,10 +63,12 @@ fn display() -> Vec<u8> {
         } else {
             non_empty("XDG_RUNTIME_DIR").map_or_else(|| path.clone(), |dir| PathBuf::from(dir).join(&path))
         };
+
         let mut display = b"wayland:".to_vec();
         display.extend(path.into_os_string().into_vec());
         return display;
     }
+
     non_empty("DISPLAY").map_or_else(Vec::new, |x11| {
         let mut display = b"x11:".to_vec();
         display.extend(x11_display(&x11.into_vec()));
@@ -79,6 +81,7 @@ fn x11_display(display: &[u8]) -> &[u8] {
     let Some(colon) = display.iter().rposition(|&byte| byte == b':') else {
         return display;
     };
+
     let number = display.get(colon..).unwrap_or_default();
     number
         .iter()
@@ -94,6 +97,7 @@ fn groups() -> Vec<u32> {
         .into_iter()
         .map(rustix::process::Gid::as_raw)
         .collect();
+
     groups.push(rustix::process::getegid().as_raw());
     groups.sort_unstable();
     groups.dedup();
@@ -154,6 +158,7 @@ pub fn connect(name: &EndpointName, deadline: Instant) -> Result<Connection, Con
     let left = time_left(deadline).ok_or(ConnectError::TimedOut)?;
     let address = SocketAddrUnix::new_abstract_name(abstract_name(name).as_bytes())
         .map_err(|err| ConnectError::Io(err.into()))?;
+
     let fd = rustix::net::socket_with(
         AddressFamily::UNIX,
         SocketType::STREAM,
@@ -161,6 +166,7 @@ pub fn connect(name: &EndpointName, deadline: Instant) -> Result<Connection, Con
         None,
     )
     .map_err(|err| ConnectError::Io(err.into()))?;
+
     sockopt::set_socket_timeout(&fd, sockopt::Timeout::Send, Some(left)).map_err(|err| ConnectError::Io(err.into()))?;
     match rustix::net::connect(&fd, &address) {
         Ok(()) => Ok(Connection(unix::Connection::new(UnixStream::from(fd)))),
@@ -195,6 +201,7 @@ mod tests {
             .unwrap()
             .parse()
             .unwrap();
+
         assert!(groups.contains(&egid));
     }
 }

@@ -31,6 +31,7 @@ pub fn config_schema(version: ConfigFileVersion) -> Schema {
     let mut schema = match version {
         ConfigFileVersion::V1 => generator.into_root_schema_for::<Config>(),
     };
+
     RecursiveTransform(only_known_settings).transform(&mut schema);
     RecursiveTransform(without_null).transform(&mut schema);
     RecursiveTransform(unwrap_description).transform(&mut schema);
@@ -49,6 +50,7 @@ fn without_null(schema: &mut Schema) {
     if schema.get("default").is_some_and(Value::is_null) {
         schema.remove("default");
     }
+
     if let Some(Value::Array(types)) = schema.get_mut("type") {
         types.retain(|name| name != "null");
         if let [only] = types.as_slice() {
@@ -64,6 +66,7 @@ fn unwrap_description(schema: &mut Schema) {
             .split("\n\n")
             .map(|lines| lines.replace('\n', " "))
             .collect();
+
         *text = paragraphs.join("\n\n");
     }
 }

@@ -92,6 +92,7 @@ mod tests {
             session_restore: SessionRestore::EmptyWindow,
             restore_search: false,
         };
+
         let text = toml::to_string(&config).unwrap();
         assert_eq!(
             text.trim(),

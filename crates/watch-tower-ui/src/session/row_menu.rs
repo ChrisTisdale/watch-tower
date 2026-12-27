@@ -68,6 +68,7 @@ pub fn keyboard_menu_position(
         let state = list.0.borrow();
         (state.base_handle.bounds(), state.base_handle.offset().y)
     };
+
     let text = columns.viewport_bounds();
     let area = Bounds::from_corners(point(text.left(), rows.top()), rows.bottom_right());
     let end = selection
@@ -75,11 +76,13 @@ pub fn keyboard_menu_position(
         .ranges()
         .last()
         .map(|range| range.end.saturating_sub(1));
+
     let along = if (area.left()..area.right()).contains(&pointer.x) {
         pointer.x
     } else {
         area.left()
     };
+
     // A pixel up, so that it is still in the row.
     let below = |row: usize| area.top() + scrolled + (row + 1) * row_height - px(1.0);
     [end, selection.cursor]
@@ -107,11 +110,13 @@ pub fn open_menu_at(position: Point<Pixels>, window: &mut Window, cx: &mut App) 
         click_count: 1,
         first_mouse: false,
     };
+
     window.dispatch_event(PlatformInput::MouseDown(press), cx);
     let back = MouseMoveEvent {
         position: pointer,
         pressed_button: None,
         modifiers: Modifiers::none(),
     };
+
     window.dispatch_event(PlatformInput::MouseMove(back), cx);
 }

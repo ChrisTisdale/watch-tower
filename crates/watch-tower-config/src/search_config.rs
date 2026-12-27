@@ -74,6 +74,7 @@ mod tests {
             regex: Toggle::Off,
             all_files: Toggle::On,
         };
+
         assert_eq!(
             config.to_string(),
             "live search on, regex off, all files on"

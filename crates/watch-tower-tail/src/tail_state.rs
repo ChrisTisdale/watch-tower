@@ -80,6 +80,7 @@ impl ScanJob {
             let request = delta.changed_pages(self.cursor.source(), self.tail_pages)?;
             Some(request.read(&mut None))
         });
+
         let facts = self.cursor.source().facts();
         ScanRun {
             id: self.id,
@@ -282,21 +283,25 @@ impl TailState {
                 *rescan = true;
                 return None;
             }
+
             warn!(
                 path = %self.index.path().display(),
                 ?elapsed,
                 "A scan of the file has not finished; starting another"
             );
         }
+
         trace!(path = %self.path().display(), "Checking disk for appended bytes");
         self.scan_id += 1;
         self.scan = ScanState::Running {
             since: now,
             rescan: false,
         };
+
         let tail_shown = self
             .index
             .is_cached(self.index.page_count().saturating_sub(1));
+
         Some(ScanJob {
             id: self.scan_id,
             cursor: self.index.scan_cursor(),
@@ -312,14 +317,17 @@ impl TailState {
             pages,
             facts,
         } = run;
+
         let ScanState::Running { rescan, .. } = self.scan else {
             return ScanFinish::default();
         };
+
         if id != self.scan_id {
             // It started from a cursor the index may since have moved past.
             debug!(path = %self.path().display(), "A scan given up as stalled finished; ignoring it");
             return ScanFinish::default();
         }
+
         self.scan = ScanState::Idle;
         let was_indexing = std::mem::replace(&mut self.indexing, false);
         let generation = self.index.generation();
@@ -330,6 +338,7 @@ impl TailState {
                 if had_error {
                     info!(path = %self.path().display(), "File is readable again");
                 }
+
                 self.last_problem = None;
                 self.index.apply_scan(delta) || had_error
             }
@@ -351,6 +360,7 @@ impl TailState {
                         "Can't read the file"
                     );
                 }
+
                 self.last_error = Some(message);
                 self.last_problem = Some(problem);
                 changed
@@ -361,6 +371,7 @@ impl TailState {
             // Reads in flight are of the replaced file and will be dropped.
             self.loading_pages.clear();
         }
+
         match pages {
             Some(Ok(load)) => {
                 self.index.insert_pages(load);
@@ -375,6 +386,7 @@ impl TailState {
             }
             None => {}
         }
+
         if was_indexing {
             debug!(
                 path = %self.path().display(),
@@ -386,6 +398,7 @@ impl TailState {
         } else if changed {
             trace!(path = %self.path().display(), lines = self.len(), "Buffer contents changed");
         }
+
         ScanFinish {
             changed: changed || was_indexing,
             rescan,
@@ -406,6 +419,7 @@ impl TailState {
         cached
             .missing_pages
             .extend((first..=last).filter(|&page_ix| !self.index.is_cached(page_ix)));
+
         let page_count = self.index.page_count();
         let pages: HashSet<usize> = cached
             .missing_pages
@@ -423,17 +437,20 @@ impl TailState {
                 Entry::Occupied(_) => false,
             })
             .collect();
+
         if pages.is_empty() {
             return DisplayLines {
                 lines: cached.lines,
                 job: None,
             };
         }
+
         trace!(path = %self.path().display(), pages = ?pages, "Loading display pages");
         let job = PageJob {
             request: self.index.page_request(pages.iter().copied()),
             pages,
         };
+
         DisplayLines {
             lines: cached.lines,
             job: Some(job),
@@ -445,6 +462,7 @@ impl TailState {
     pub fn finish_page_load(&mut self, read: PagesRead) -> bool {
         self.loading_pages
             .retain(|page_ix, _| !read.pages.contains(page_ix));
+
         match read.result {
             Ok(load) => {
                 self.last_page_error = None;
@@ -463,6 +481,7 @@ impl TailState {
                         "Couldn't read display pages"
                     );
                 }
+
                 self.last_page_error = Some(message);
                 false
             }
@@ -492,6 +511,7 @@ mod tests {
         if let Some(job) = state.display_lines(range.clone()).job {
             assert!(state.finish_page_load(job.read()));
         }
+
         let display = state.display_lines(range);
         assert!(display.job.is_none(), "the pages are cached");
         display
@@ -506,6 +526,7 @@ mod tests {
             .append(true)
             .open(path)
             .expect("open");
+
         file.write_all(text.as_bytes()).expect("append");
     }
 
@@ -540,6 +561,7 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect();
+
         assert_eq!(state.len(), expected.len());
         let shown = tail(&state);
         let display = state.display_lines(shown.clone());
@@ -548,6 +570,7 @@ mod tests {
             .into_iter()
             .map(|line| line.expect("the row keeps its text").text)
             .collect();
+
         assert_eq!(cached, expected[shown]);
         // Only prefetch pages before the tail may still be read.
         let first_shown = PagedFileIndex::page_of(tail(&state).start);
@@ -591,6 +614,7 @@ mod tests {
             .into_iter()
             .map(|line| line.map(|line| line.text))
             .collect();
+
         assert_eq!(
             cached,
             [Some("fresh".to_string()), Some("start".to_string())]
@@ -687,6 +711,7 @@ mod tests {
             tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Capture))
                 .expect("no other global subscriber in these tests");
         });
+
         EVENTS.with_borrow_mut(Vec::clear);
         f();
         EVENTS.with_borrow_mut(std::mem::take)
@@ -713,12 +738,14 @@ mod tests {
                     "the same error again changes nothing"
                 );
             }
+
             std::fs::write(&path, "back\n").expect("write file");
             assert!(scan(&mut state).changed);
             std::fs::remove_file(&path).expect("remove file");
             assert!(scan(&mut state).changed);
             assert!(!scan(&mut state).changed);
         });
+
         assert_eq!(
             above_debug(&events),
             [
@@ -810,6 +837,7 @@ mod tests {
         let retry = state
             .begin_scan_at(start + STALLED_AFTER)
             .expect("a stalled scan is given up");
+
         assert!(state.finish_scan(retry.run()).changed);
         assert_eq!(state.len(), 1);
 
@@ -833,16 +861,19 @@ mod tests {
             .display_lines_at(0..1, start)
             .job
             .expect("page 0 is read");
+
         assert!(
             state
                 .display_lines_at(0..1, start + STALLED_AFTER / 2)
                 .job
                 .is_none()
         );
+
         let retry = state
             .display_lines_at(0..1, start + STALLED_AFTER)
             .job
             .expect("a stalled read is given up");
+
         assert!(state.finish_page_load(retry.read()));
         assert!(
             state.finish_page_load(stalled.read()),

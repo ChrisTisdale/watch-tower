@@ -53,6 +53,7 @@ pub fn finish_copy(
                 error = error_field(&err),
                 "Couldn't read the rows to copy"
             );
+
             Notice::error(translate!("copy-failed"))
                 .with_title(translate!("copy-failed-title"))
                 .show(window, cx);

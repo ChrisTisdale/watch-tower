@@ -53,19 +53,23 @@ where
             metadata.target(),
             Fields::of_event(event).text(STYLE)
         )?;
+
         writer.write_str("    ")?;
         if let Some(file) = metadata.file() {
             write!(writer, "at {file}")?;
             if let Some(line) = metadata.line() {
                 write!(writer, ":{line}")?;
             }
+
             writer.write_char(' ')?;
         }
+
         writer.write_str("on ")?;
         let thread = thread::current();
         if let Some(name) = thread.name() {
             write!(writer, "{name} ")?;
         }
+
         writeln!(writer, "{:?}", thread.id())?;
         for span in ctx.event_scope().into_iter().flatten() {
             write!(
@@ -74,12 +78,15 @@ where
                 span.metadata().target(),
                 span.name()
             )?;
+
             let fields = Fields::of_span(&span);
             if !fields.is_empty() {
                 write!(writer, " with {}", fields.text(STYLE))?;
             }
+
             writeln!(writer)?;
         }
+
         writeln!(writer)
     }
 }

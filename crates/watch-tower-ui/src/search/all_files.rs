@@ -109,6 +109,7 @@ impl AllFilesSearch {
             },
         )
         .detach();
+
         cx.observe(&results_view, |this, results, cx| {
             let matcher = results.read(cx).matcher();
             let same = match (matcher, &this.shared_matcher) {
@@ -116,24 +117,29 @@ impl AllFilesSearch {
                 (None, None) => true,
                 _ => false,
             };
+
             if !same {
                 this.shared_matcher = matcher.cloned();
                 cx.emit(HighlightEvent::Changed);
             }
+
             cx.notify();
         })
         .detach();
+
         cx.observe(&searches, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&searches, |this, _, added: &MatchesAdded, cx| {
             this.new_matches
                 .note(added.0, |view: &mut Self| &mut view.new_matches, cx);
         })
         .detach();
+
         cx.subscribe(&results_view, |_, _, result: &OpenResult, cx| {
             cx.emit(HighlightEvent::Used);
             cx.emit(*result);
         })
         .detach();
+
         // The pane's keys are the query field's.
         let focus_handle = cx.focus_handle();
         cx.on_focus(&focus_handle, window, |this, window, cx| {
@@ -192,6 +198,7 @@ impl AllFilesSearch {
         let live = Toggle::from(saved.results != SavedResults::Paused);
         self.searches
             .update(cx, |searches, cx| searches.set_live(live, cx));
+
         self.search_for(saved.query.into(), saved.options, window, cx);
     }
 
@@ -211,6 +218,7 @@ impl AllFilesSearch {
             input.set_placeholder(placeholder, window, cx);
             input.set_value(query, window, cx);
         });
+
         self.start_search(None, cx);
     }
 
@@ -226,6 +234,7 @@ impl AllFilesSearch {
         self.searches.update(cx, |searches, cx| {
             searches.search(query, options, delay, cx);
         });
+
         cx.notify();
     }
 
@@ -250,6 +259,7 @@ impl AllFilesSearch {
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query_input
             .update(cx, |input, cx| input.set_value("", window, cx));
+
         self.start_search(None, cx);
         self.focus_input(window, cx);
     }
@@ -258,6 +268,7 @@ impl AllFilesSearch {
         if self.has_query(cx) {
             self.clear(window, cx);
         }
+
         cx.emit(Dismissed);
     }
 
@@ -268,6 +279,7 @@ impl AllFilesSearch {
         self.query_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
         });
+
         self.start_search(None, cx);
     }
 
@@ -295,12 +307,15 @@ impl AllFilesSearch {
         if let Some(problem) = searches.problem() {
             return Status::PatternError(pattern_error_text(&problem.message, problem.column));
         }
+
         if !self.has_query(cx) {
             return Status::Ready;
         }
+
         if !searches.has_outcome() {
             return Status::Searching;
         }
+
         let failed = searches.failed_files();
         if !failed.is_empty() {
             let names = failed
@@ -308,12 +323,14 @@ impl AllFilesSearch {
                 .map(|name| isolate(name))
                 .collect::<Vec<_>>()
                 .join(", ");
+
             return if failed.len() == searches.file_count() {
                 Status::AllFailed(failed.len(), names)
             } else {
                 Status::SomeFailed(failed.len(), names)
             };
         }
+
         let results = self.results_view.read(cx);
         let out_of_date = searches.out_of_date_count();
         if out_of_date > 0 {
@@ -441,9 +458,11 @@ impl AllFilesSearch {
                 muted,
             ),
         };
+
         let has_matches = !self.results_view.read(cx).is_empty();
         let copy_all = bar::copy_all_button(SearchScope::AllFiles, has_matches)
             .on_click(cx.listener(|this, _, window, cx| this.copy_all_results(window, cx)));
+
         bar::status_row(SearchScope::AllFiles, text, color, copy_all, cx)
     }
 }
@@ -530,6 +549,7 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(dir));
         });
+
         let (view, cx) = cx.add_window_view(AllFilesSearch::new);
         cx.simulate_accessibility_activation();
         let buffers: Buffers = files
@@ -539,13 +559,16 @@ mod tests {
                 if let Some(content) = content {
                     std::fs::write(&path, content).expect("write the log");
                 }
+
                 cx.new(|cx| FileBufferModel::open(path, cx))
             })
             .collect();
+
         view.update_in(cx, |view, window, cx| {
             view.set_files(result_files(&buffers, cx), cx);
             view.focus_input(window, cx);
         });
+
         settle(cx);
         cx.update(|window, cx| window.input(query, cx));
         settle(cx);
@@ -568,6 +591,7 @@ mod tests {
             .open(path)
             .and_then(|mut file| file.write_all(text.as_bytes()))
             .expect("append to the log");
+
         settle(cx);
     }
 
@@ -577,6 +601,7 @@ mod tests {
             window.render_frame(cx);
             window.click(id, cx);
         });
+
         settle(cx);
     }
 
@@ -610,6 +635,7 @@ mod tests {
         view.update(cx, |view, cx| {
             view.set_files(result_files(&reversed, cx), cx);
         });
+
         assert_eq!(
             shown(&view, cx),
             rows(&[("b.log", 0), ("a.log", 1)]),
@@ -640,11 +666,13 @@ mod tests {
             .get("role")
             .is_some_and(|found| found == role)
             .then_some(tree);
+
         let children: Vec<&serde_json::Value> = match tree {
             serde_json::Value::Object(fields) => fields.values().collect(),
             serde_json::Value::Array(items) => items.iter().collect(),
             _ => Vec::new(),
         };
+
         own.into_iter()
             .chain(
                 children
@@ -664,6 +692,7 @@ mod tests {
             window.render_frame(cx);
             window.debug_a11y_tree_json()
         });
+
         let tree: serde_json::Value = serde_json::from_str(&tree.expect("a tree is built")).expect("the tree is JSON");
         let results = nodes_with_role(&tree, "ListBoxOption");
         assert_eq!(results.len(), 3);
@@ -704,12 +733,14 @@ mod tests {
         if !view.read_with(cx, |view, cx| view.searches.read(cx).is_live()) {
             click(cx, "toggle-live-search");
         }
+
         view.update(cx, |view, cx| view.step(false, cx));
         append(&tmp.path().join("a.log"), "error 4\nfine\n", cx);
         assert_eq!(
             shown(&view, cx),
             rows(&[("a.log", 1), ("a.log", 2), ("b.log", 0), ("b.log", 2)])
         );
+
         let current = view.read_with(cx, |view, cx| view.results_view.read(cx).current());
         assert_eq!(current, Some(3), "still on the last match");
 
@@ -729,6 +760,7 @@ mod tests {
         if view.read_with(cx, |view, cx| view.searches.read(cx).is_live()) {
             click(cx, "toggle-live-search");
         }
+
         assert_eq!(status(&view, cx), Status::LiveOff);
         append(&tmp.path().join("c.log"), "error 5\n", cx);
         assert_eq!(status(&view, cx), Status::OutOfDate(1));
@@ -740,6 +772,7 @@ mod tests {
         view.update(cx, |view, cx| {
             view.set_files(result_files(&buffers, cx), cx);
         });
+
         settle(cx);
         assert_eq!(
             shown(&view, cx).last(),
@@ -764,6 +797,7 @@ mod tests {
             status(&view, cx),
             Status::SomeFailed(1, isolate("gone.log"))
         );
+
         cx.update(|window, cx| window.press("enter", cx));
         let current = view.read_with(cx, |view, cx| view.results_view.read(cx).current());
         assert_eq!(current, Some(0), "Enter steps through the others");
@@ -772,6 +806,7 @@ mod tests {
         view.update(cx, |view, cx| {
             view.set_files(result_files(&buffers, cx), cx);
         });
+
         settle(cx);
         assert_eq!(status(&view, cx), Status::AllFailed(1, isolate("gone.log")));
     }
@@ -794,6 +829,7 @@ mod tests {
                 .map(|id| window.find(SearchScope::AllFiles.id(id)).bounds())
             })
         };
+
         let found = bounds(cx);
         for typed in [" 2", " nothing"] {
             cx.update(|window, cx| window.input(typed, cx));
@@ -801,6 +837,7 @@ mod tests {
             settle(cx);
             assert_eq!(bounds(cx), found, "once searched");
         }
+
         cx.update(crate::test_support::assert_controls_are_named);
         let tail = cx.update(|window, _| window.try_find("tail-results").is_some());
         assert!(!tail, "results across files don't follow the newest");
@@ -815,6 +852,7 @@ mod tests {
                 .and_then(|item| item.text())
                 .unwrap_or_default()
         };
+
         click(cx, "copy-all-results");
         assert_eq!(
             copied(cx),
@@ -826,6 +864,7 @@ mod tests {
             view.results_view
                 .update(cx, |results, cx| results.copy_selection(window, cx));
         });
+
         settle(cx);
         assert_eq!(copied(cx), "b.log:3: Error 3");
     }

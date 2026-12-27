@@ -740,9 +740,11 @@ pub fn effective_shortcuts(config: &ShortcutsConfig, os: ShortcutOs) -> Vec<Effe
         if def.is_fixed(os) {
             continue;
         }
+
         let Some(values) = config.get(def.id) else {
             continue;
         };
+
         let mut accelerators = Vec::with_capacity(values.len());
         let mut rejected = Vec::new();
         for value in values {
@@ -751,6 +753,7 @@ pub fn effective_shortcuts(config: &ShortcutsConfig, os: ShortcutOs) -> Vec<Effe
                 _ => rejected.push(value.clone()),
             }
         }
+
         if rejected.is_empty() {
             resolved[index].accelerators = accelerators;
             resolved[index].source = Source::User;
@@ -760,9 +763,11 @@ pub fn effective_shortcuts(config: &ShortcutsConfig, os: ShortcutOs) -> Vec<Effe
                 ?rejected,
                 "Ignoring unusable shortcut in the configuration file"
             );
+
             resolved[index].source = Source::Invalid(rejected);
         }
     }
+
     resolved
 }
 
@@ -820,6 +825,7 @@ mod tests {
                     if !a.def.scope.overlaps(b.def.scope) {
                         continue;
                     }
+
                     for ka in &a.accelerators {
                         for kb in &b.accelerators {
                             assert!(
@@ -861,6 +867,7 @@ mod tests {
                     .map(|slot| (def.id, slot.label_key))
             })
             .collect();
+
         assert_eq!(
             rows,
             [
@@ -906,9 +913,11 @@ mod tests {
                 .lines()
                 .any(|line| line.starts_with(&format!("{key} =")))
         };
+
         for def in SHORTCUTS {
             assert!(defined(&def.label_key()), "missing {}", def.label_key());
         }
+
         for group in Group::ALL {
             assert!(defined(group.label_key()), "missing {}", group.label_key());
             if let Some(key) = group.description_key() {
@@ -922,6 +931,7 @@ mod tests {
         for (id, keys) in entries {
             config.set(id, keys.iter().map(|k| (*k).to_owned()).collect(), false);
         }
+
         config
     }
 
@@ -964,10 +974,12 @@ mod tests {
                 ["Mod+Shift+F"],
                 "{value} on {os:?}"
             );
+
             let shortcut = effective
                 .iter()
                 .find(|s| s.def.id == "follow.toggle")
                 .unwrap();
+
             assert_eq!(shortcut.source, Source::Invalid(vec![value.to_owned()]));
         }
     }

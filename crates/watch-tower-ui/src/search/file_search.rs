@@ -66,12 +66,14 @@ pub fn file_change_action(
     if !has_query {
         return FileChangeAction::Nothing;
     }
+
     if live.is_off() {
         // The search may have read lines the file's reported length didn't
         // count yet, so reaching the length it searched to is no change.
         let changed = cursor.is_some_and(|c| {
             c.content_generation != content_generation || (c.file_len != file_len && Some(c.end_byte) != file_len)
         });
+
         // A running search is checked against the file when it ends.
         return if changed && !running {
             FileChangeAction::MarkOutOfDate
@@ -79,9 +81,11 @@ pub fn file_change_action(
             FileChangeAction::Nothing
         };
     }
+
     if running {
         return FileChangeAction::Defer;
     }
+
     match cursor {
         Some(cursor) if cursor.content_generation == content_generation => {
             if cursor.limit_reached {

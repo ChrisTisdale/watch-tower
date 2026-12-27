@@ -71,6 +71,7 @@ impl SchemaFile {
             ensure!(written == text, OutOfDateSnafu { output });
             return Ok(());
         }
+
         fs::write(&path, text).with_context(|_| WriteSnafu { path })
     }
 }
@@ -116,6 +117,7 @@ mod tests {
         let versions: Vec<_> = (1..)
             .map_while(|number| ConfigFileVersion::try_from(number).ok())
             .collect();
+
         assert_eq!(SCHEMAS.map(|schema| schema.version).as_slice(), versions);
     }
 

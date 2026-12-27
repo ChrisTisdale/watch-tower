@@ -92,6 +92,7 @@ fn open_without_blocking(path: &Path) -> io::Result<File> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(not_regular_file());
     }
+
     OpenOptions::new().read(true).open(path)
 }
 
@@ -125,13 +126,16 @@ mod tests {
                 .arg(&path)
                 .status()
                 .expect("run mkfifo");
+
             assert!(status.success(), "mkfifo failed: {status}");
             done.send(open_regular_file(&path)).expect("send");
         });
+
         let err = result
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("doesn't block")
             .expect_err("FIFO is rejected");
+
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
 }

@@ -28,5 +28,6 @@ fn main() -> std::io::Result<()> {
         "Translation catalogs: locale ID and Fluent source.",
         &resource_files(&locales, "ftl")?,
     )?;
+
     std::fs::write(env_path("OUT_DIR")?.join("catalogs.rs"), table)
 }

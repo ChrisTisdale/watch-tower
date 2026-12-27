@@ -50,15 +50,18 @@ impl std::fmt::Display for LevelColors {
             ("info", self.info),
             ("debug", self.debug),
         ];
+
         for (index, (level, color)) in levels.into_iter().enumerate() {
             if index > 0 {
                 f.write_str(", ")?;
             }
+
             match color {
                 Some(color) => write!(f, "{level} {color}")?,
                 None => write!(f, "{level} default")?,
             }
         }
+
         Ok(())
     }
 }
@@ -99,6 +102,7 @@ impl LevelColors {
                 .and_then(serde_json::Value::as_str)
                 .and_then(parse_hex_hsla)
         };
+
         Some(Self {
             error: color("log.error.foreground"),
             warning: color("log.warning.foreground"),
@@ -125,6 +129,7 @@ impl LevelColors {
                     error = error_field(&err),
                     "Can't read the custom themes folder for level colors"
                 );
+
                 return None;
             }
         };
@@ -142,6 +147,7 @@ impl LevelColors {
                     continue;
                 }
             };
+
             if let Some(colors) = Self::from_json(&json, name) {
                 debug!(theme = name, path = %path.display(), %colors, "Loaded log level colors");
                 return Some(colors);
@@ -206,12 +212,14 @@ mod tests {
             let themes = value["themes"]
                 .as_array()
                 .unwrap_or_else(|| panic!("{file}: no themes"));
+
             names.extend(
                 themes
                     .iter()
                     .filter_map(|theme| theme["name"].as_str().map(str::to_owned)),
             );
         }
+
         let appearance = watch_tower_config::AppearanceConfig::default();
         for name in [appearance.effective_theme(true), appearance.effective_theme(false)] {
             assert!(

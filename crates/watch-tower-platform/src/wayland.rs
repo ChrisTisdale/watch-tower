@@ -81,6 +81,7 @@ pub fn activate_with_token(window: &(impl HasWindowHandle + HasDisplayHandle), t
     let (Ok(window_handle), Ok(display_handle)) = (window.window_handle(), window.display_handle()) else {
         return Ok(false);
     };
+
     let (RawWindowHandle::Wayland(surface), RawDisplayHandle::Wayland(display)) =
         (window_handle.as_raw(), display_handle.as_raw())
     else {
@@ -102,6 +103,7 @@ pub fn activate_with_token(window: &(impl HasWindowHandle + HasDisplayHandle), t
     if bound.is_none() {
         *bound = Some(Bound::new(display.display.as_ptr(), address)?);
     }
+
     let sent = match bound.as_mut() {
         Some(bound) if bound.display == address => bound.activate(surface, token),
         Some(_) => {
@@ -110,6 +112,7 @@ pub fn activate_with_token(window: &(impl HasWindowHandle + HasDisplayHandle), t
         }
         None => Ok(false),
     };
+
     drop(bound);
     sent
 }
@@ -144,11 +147,13 @@ impl Bound {
         let activation = globals
             .bind::<XdgActivationV1, _, _>(&queue.handle(), 1..=1, ())
             .ok();
+
         if activation.is_some() {
             debug!("Bound xdg_activation_v1 on GPUI's Wayland display");
         } else {
             debug!("The compositor has no xdg_activation_v1");
         }
+
         Ok(Self {
             display: address,
             connection,
@@ -161,9 +166,11 @@ impl Bound {
         self.queue
             .dispatch_pending(&mut Activation)
             .map_err(io::Error::other)?;
+
         let Some(activation) = &self.activation else {
             return Ok(false);
         };
+
         let surface = WlSurface::from_id(&self.connection, surface).map_err(io::Error::other)?;
         activation.activate(token.to_owned(), &surface);
         self.connection.flush().map_err(io::Error::other)?;

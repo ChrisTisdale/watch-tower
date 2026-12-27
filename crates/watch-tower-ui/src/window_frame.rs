@@ -85,6 +85,7 @@ impl TopCorners {
                 right: true,
             };
         };
+
         let frame = window_paddings(window);
         let at_top = bounds.origin.y <= frame.top + EDGE_TOLERANCE;
         let width = window.viewport_size().width;
@@ -129,6 +130,7 @@ pub fn close_when_asked(window: &Window, cx: &App, may_close: impl Fn(&mut Windo
         if may_close(window, cx) {
             window.remove_window();
         }
+
         // The window is removed here instead of letting the system close it:
         // a window the system closes reports losing focus once GPUI has
         // already removed it, and GPUI logs that as an error.
@@ -192,11 +194,13 @@ pub fn window_buttons(side: TitleBarSide, window: &Window, cx: &App) -> Option<A
     if !draws_window_buttons(window) {
         return None;
     }
+
     let layout = cx.button_layout().unwrap_or(DEFAULT_LAYOUT);
     let buttons = match side {
         TitleBarSide::Left => layout.left,
         TitleBarSide::Right => layout.right,
     };
+
     let supported = window.window_controls();
     let buttons: Vec<WindowButton> = buttons
         .into_iter()
@@ -207,9 +211,11 @@ pub fn window_buttons(side: TitleBarSide, window: &Window, cx: &App) -> Option<A
             WindowButton::Close => true,
         })
         .collect();
+
     if buttons.is_empty() {
         return None;
     }
+
     let maximized = window.is_maximized();
     Some(
         h_flex()
@@ -234,11 +240,13 @@ fn window_button(button: WindowButton, maximized: bool, cx: &App) -> AnyElement 
         WindowButton::Maximize => ("window-maximize", IconName::WindowMaximize),
         WindowButton::Close => ("window-close", IconName::WindowClose),
     };
+
     let name = match button {
         WindowButton::Minimize => translate!("menu-minimize-window"),
         WindowButton::Maximize => translate!("menu-maximize-window"),
         WindowButton::Close => translate!("menu-close-window"),
     };
+
     let hover = theme.secondary_hover;
     let active = theme.secondary_active;
     div()
@@ -323,6 +331,7 @@ mod tests {
                 tiling: Tiling::default(),
             },
         );
+
         cx.run_until_parked();
     }
 
@@ -365,6 +374,7 @@ mod tests {
                 window_buttons(TitleBarSide::Right, window, cx).is_some(),
             )
         });
+
         assert_eq!(sides, (false, true), "all on the right");
     }
 
@@ -377,6 +387,7 @@ mod tests {
             window.render_frame(cx);
             window.click("window-close", cx);
         });
+
         cx.run_until_parked();
         assert!(!cx.cx.update(|cx| cx.windows().contains(&handle)));
     }

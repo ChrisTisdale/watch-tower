@@ -38,6 +38,7 @@ pub fn licenses() -> Vec<License> {
         users: vec!["Watch Tower"],
         text: WATCH_TOWER.into(),
     };
+
     std::iter::once(watch_tower)
         .chain(sections(THIRD_PARTY))
         .collect()
@@ -95,6 +96,7 @@ mod tests {
                 license.name
             );
         }
+
         // A license text with a heading of its own would be cut off there.
         for license in &licenses[1..] {
             assert!(
@@ -103,10 +105,12 @@ mod tests {
                 license.name
             );
         }
+
         let mit: Vec<_> = licenses
             .iter()
             .filter(|license| license.name == "MIT License")
             .collect();
+
         assert_eq!(mit.len(), 1);
         assert!(mit[0].users.contains(&"Devicons") && mit[0].users.contains(&"serde"));
     }

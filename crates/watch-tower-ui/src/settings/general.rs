@@ -34,15 +34,18 @@ const RESTORE_SEARCH: SettingDef = SettingDef::new(
     "settings-restore-search",
     "settings-restore-search-description",
 );
+
 const REMEMBER_RECENT: SettingDef = SettingDef::new(
     "settings-remember-recent",
     "settings-remember-recent-description",
 );
+
 const RECENT_LIMIT: SettingDef = SettingDef::titled("settings-recent-limit");
 const MISSING_RECENT: SettingDef = SettingDef::new(
     "settings-missing-recent",
     "settings-missing-recent-description",
 );
+
 /// Only on macOS can quitting come from outside, and keep running is set.
 const CONFIRM_CLOSE: SettingDef = SettingDef::new(
     "settings-confirm-close",
@@ -52,10 +55,12 @@ const CONFIRM_CLOSE: SettingDef = SettingDef::new(
         "settings-confirm-close-description"
     },
 );
+
 const OPEN_FILES_IN: SettingDef = SettingDef::new(
     "settings-open-files-in",
     "settings-open-files-in-description",
 );
+
 const KEEP_RUNNING: SettingDef = SettingDef::new("settings-keep-running", "settings-keep-running-description");
 const TEXT_EDITOR: SettingDef = SettingDef::new(
     "settings-text-editor",
@@ -83,6 +88,7 @@ impl SettingsView {
                 def.terms(&[translate!("settings-general"), translate!(group)]),
             ))
         };
+
         let mut windows = PageGroup::new(translate!("settings-windows"))
             .with_item(item(
                 &CONFIRM_CLOSE,
@@ -94,6 +100,7 @@ impl SettingsView {
                 "settings-windows",
                 Self::render_open_files_in,
             ));
+
         // Only macOS applications stay open without windows.
         if cfg!(target_os = "macos") {
             windows = windows.with_item(item(
@@ -102,6 +109,7 @@ impl SettingsView {
                 Self::render_keep_running,
             ));
         }
+
         PageBuilder::new(translate!("settings-general"), flat)
             .with_group(
                 PageGroup::new(translate!("settings-startup"))
@@ -189,6 +197,7 @@ impl SettingsView {
             options.push(current);
             options.sort_unstable();
         }
+
         choice_row(
             "recent-limit",
             RECENT_LIMIT.title(),
@@ -253,6 +262,7 @@ impl SettingsView {
                     .default_value(configured)
                     .placeholder(translate!("settings-text-editor-default"))
             });
+
             let subscription = cx.subscribe(&input, |_, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let program = input.read(cx).value().trim().to_owned();
@@ -262,11 +272,13 @@ impl SettingsView {
                     }
                 }
             });
+
             TextEditorInputHolder {
                 input,
                 _subscription: subscription,
             }
         });
+
         let input = holder.read(cx).input.clone();
         setting_row(
             TEXT_EDITOR.title(),
@@ -287,6 +299,7 @@ impl SettingsView {
                     keep_running,
                     "Updating whether the application keeps running"
                 );
+
                 update(cx, |config| config.windows.keep_running = keep_running);
             },
         )
@@ -331,6 +344,7 @@ mod tests {
             cx.set_global(crate::test_support::app_state(state_dir));
             SessionStore::init_in(state_dir.to_path_buf(), cx);
         });
+
         let (_, cx) = cx.add_window_view(|_, _| Rows);
         cx.simulate_accessibility_activation();
         cx
@@ -347,12 +361,14 @@ mod tests {
             window.render_frame(cx);
             window.find_by_label(&value.label())
         });
+
         cx.simulate_click(item.bounds().center(), Modifiers::default());
         cx.run_until_parked();
         let shown = cx.update(|window, cx| {
             window.render_frame(cx);
             window.find(id).label().map(str::to_owned)
         });
+
         assert!(
             shown.is_some_and(|label| label.ends_with(&format!(": {}", value.label()))),
             "{id} shows its new choice"
@@ -386,6 +402,7 @@ mod tests {
             window.render_frame(cx);
             window.find(id).checked()
         });
+
         assert_eq!(checked, Some(!before), "{id} shows the new setting");
     }
 
@@ -396,15 +413,19 @@ mod tests {
         checks_every_choice(cx, "session-restore", SessionRestore::ALL, |c| {
             c.startup.session_restore
         });
+
         checks_every_choice(cx, "missing-recent", MissingRecentFiles::ALL, |c| {
             c.recent_files.missing
         });
+
         checks_every_choice(cx, "confirm-close", ConfirmClose::ALL, |c| {
             c.windows.confirm_close
         });
+
         checks_every_choice(cx, "open-files-in", OpenFilesIn::ALL, |c| {
             c.windows.open_files_in
         });
+
         checks_every_choice(cx, "recent-limit", &RECENT_LIMITS, |c| c.recent_files.limit);
 
         let untouched = AppConfig::default();
@@ -434,6 +455,7 @@ mod tests {
             flip(cx, "switch-remember-recent", |c| c.recent_files.remember);
             flip(cx, "switch-keep-running", |c| c.windows.keep_running);
         }
+
         let untouched = AppConfig::default();
         assert!(config(cx, |c| c == untouched.config()));
     }
@@ -448,6 +470,7 @@ mod tests {
             assert_eq!(inputs.len(), 1);
             inputs[0].bounds().center()
         });
+
         cx.simulate_click(input, Modifiers::default());
         cx.update(|window, cx| window.input(" Visual Studio Code ", cx));
         cx.run_until_parked();
@@ -470,6 +493,7 @@ mod tests {
                     .clone()
             })
         };
+
         cx.update(|_, cx| {
             choose_limit(cx, 10);
             let store = SessionStore::global(cx);
@@ -478,6 +502,7 @@ mod tests {
                 store.update(cx, |store, cx| store.add_recent(&path, cx));
             }
         });
+
         assert_eq!(recent(cx).len(), 8);
 
         choose(cx, "recent-limit", 5);
@@ -514,6 +539,7 @@ mod tests {
                 .filter_map(|item| item.label().map(str::to_owned))
                 .collect()
         });
+
         assert_eq!(offered, ["5", "7", "10", "20", "50"]);
     }
 }

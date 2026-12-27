@@ -77,6 +77,7 @@ pub fn current(config_dir: &Path) -> Scope {
         elevated = scope.elevated,
         "Found this process's scope"
     );
+
     scope
 }
 
@@ -130,6 +131,7 @@ fn canonical(path: &Path) -> PathBuf {
                 .rev()
                 .fold(canonical, |path, part| path.join(part));
         }
+
         match (existing.parent(), existing.file_name()) {
             (Some(parent), Some(name)) => {
                 missing.push(name.to_os_string());
@@ -158,6 +160,7 @@ mod tests {
             groups: vec![12, 20],
             ..ScopeFacts::default()
         };
+
         let scope = from_facts(Path::new("/"), facts);
         let name = endpoint(&scope);
         assert_eq!(name.protocol, "watch-tower-v1");
@@ -165,6 +168,7 @@ mod tests {
             name.scope,
             format!("{:016x}", fnv1a(&scope.encode_to_vec()))
         );
+
         // `config_dir` "/" and groups 12 and 20; nothing else is set.
         assert_eq!(
             scope.encode_to_vec(),
@@ -187,6 +191,7 @@ mod tests {
             canonical(&dir.join("not/yet")),
             after.join("not").join("yet")
         );
+
         #[cfg(unix)]
         {
             let link = tmp.path().join("link");

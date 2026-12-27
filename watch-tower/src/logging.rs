@@ -55,6 +55,7 @@ pub fn start_logging() -> LoggingGuard {
             "Can't open the log file; logging to stderr"
         ),
     }
+
     let _ = STARTUP_LOGGING.set(logging);
     panic_hook::install();
     if let Err(err) = directories {
@@ -63,6 +64,7 @@ pub fn start_logging() -> LoggingGuard {
             "Can't find the application's folders; settings and session state won't be saved"
         );
     }
+
     LoggingGuard
 }
 

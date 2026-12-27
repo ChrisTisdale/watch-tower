@@ -177,6 +177,7 @@ mod tests {
             keep_running: true,
             open_files_in: OpenFilesIn::NewWindow,
         };
+
         let restored: WindowsConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
         assert_eq!(restored, config);
     }

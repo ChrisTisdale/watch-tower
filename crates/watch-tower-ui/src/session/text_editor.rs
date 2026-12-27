@@ -36,6 +36,7 @@ pub fn open(path: PathBuf, window: &Window, cx: &App) {
             let Err(err) = started.await else {
                 return;
             };
+
             warn!(path = %path.display(), error = error_field(&err), "Couldn't open a file in a text editor");
             if cx
                 .update(|window, cx| notify_failure(&path, &err, window, cx))
@@ -125,11 +126,13 @@ mod tests {
         let not_started = message(&OpenError::NotStarted {
             program: "code".to_owned(),
         });
+
         assert!(not_started.contains("code"), "{not_started}");
         assert_eq!(
             message(&OpenError::Other("xdg-open: exit status: 3".to_owned())),
             "xdg-open: exit status: 3"
         );
+
         let mut messages: Vec<String> = [
             OpenError::Missing,
             OpenError::NotRegularFile,
@@ -139,6 +142,7 @@ mod tests {
         .iter()
         .map(message)
         .collect();
+
         messages.push(not_started);
         messages.sort();
         messages.dedup();

@@ -50,6 +50,7 @@ pub(super) fn revealed_text(id: impl Into<ElementId>, role: Role, text: String) 
         .on_a11y_action(AccessibleAction::ScrollIntoView, move |_, window, cx| {
             bring_into_view(place.get(), window, cx);
         });
+
     if role == Role::Label {
         text_element.aria_value(text.clone())
     } else {
@@ -68,11 +69,13 @@ pub(super) fn bring_into_view(place: Bounds<Pixels>, window: &mut Window, cx: &m
     if place.top() >= ABOVE_PAGE && place.bottom() <= height - BELOW_PAGE {
         return;
     }
+
     let middle = (ABOVE_PAGE + height - BELOW_PAGE) / 2.0;
     let scroll = ScrollEvent {
         position: point(place.center().x, middle),
         delta: ScrollDelta::Pixels(point(px(0.0), middle - place.center().y)),
         ..Default::default()
     };
+
     window.dispatch_event(PlatformInput::Scroll(scroll), cx);
 }

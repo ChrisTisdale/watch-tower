@@ -48,6 +48,7 @@ mod tests {
             .encode_utf16()
             .flat_map(u16::to_be_bytes)
             .collect();
+
         for file in [REGULAR, BOLD] {
             assert!(file.windows(name.len()).any(|bytes| bytes == name));
         }

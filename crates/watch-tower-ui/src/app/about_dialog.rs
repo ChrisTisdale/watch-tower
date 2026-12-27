@@ -120,6 +120,7 @@ mod tests {
             let host = cx.new(|_| Host);
             Root::new(host, window, cx)
         });
+
         cx.simulate_accessibility_activation();
         cx.update(open);
         settle(cx);
@@ -131,6 +132,7 @@ mod tests {
         cx.run_until_parked();
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));
+
         cx.run_until_parked();
         cx.update(TestWindowExt::render_frame);
     }
@@ -199,6 +201,7 @@ mod tests {
             dialogs.contains(&Some(translate!("license-title"))),
             "{dialogs:?}"
         );
+
         cx.update(crate::test_support::assert_controls_are_named);
     }
 }

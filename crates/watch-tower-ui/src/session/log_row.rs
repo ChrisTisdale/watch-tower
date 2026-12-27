@@ -82,6 +82,7 @@ impl HorizontalScroll {
         let before = self.offset.get();
         self.offset
             .set((before - delta).clamp(px(0.0), self.max_offset()));
+
         self.offset.get() != before
     }
 
@@ -97,6 +98,7 @@ impl HorizontalScroll {
         if delta.x.abs() <= delta.y.abs() {
             return false;
         }
+
         self.scroll_by(delta.x)
     }
 
@@ -335,22 +337,27 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
         search,
         current_search,
     } = spec;
+
     let tint = style
         .background
         .filter(|_| cx_row.show_tint && !style.matched_only);
+
     let mut background = tint.map_or(cx_row.background, |tint| cx_row.background.blend(tint));
     if let Some(alpha) = flash {
         background = background.blend(cx_row.flash.opacity(alpha));
     }
+
     if selected {
         background = background.blend(cx_row.selection);
     }
+
     let row_text = style.foreground.filter(|_| !style.matched_only);
     let foreground = ensure_contrast(
         row_text.unwrap_or(cx_row.foreground),
         background,
         MIN_TEXT_CONTRAST,
     );
+
     let colors = RunColors {
         row_background: background,
         token: token_colors(&style),
@@ -358,6 +365,7 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
         current_match: cx_row.current_match,
         whitespace: cx_row.whitespace,
     };
+
     let highlights = build_highlights(
         &line,
         &style.tokens,
@@ -366,6 +374,7 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
         &cx_row.ansi_palette,
         &colors,
     );
+
     let text_width = cx_row.text_width(&line);
     let clipped = text_width - cx_row.scroll_offset > cx_row.viewport_width && cx_row.viewport_width > px(0.0);
     let full_text = line.text.clone();
@@ -477,21 +486,25 @@ mod tests {
             bold: true,
             ..RowStyle::default()
         };
+
         let token = token_colors(&row).unwrap();
         assert_eq!(
             (token.color, token.background, token.bold),
             (Some(red), None, true)
         );
+
         let matched = RowStyle {
             matched_only: true,
             ..row
         };
+
         let token = token_colors(&matched).unwrap();
         assert_eq!(token.background, Some(tint));
         let bold_only = RowStyle {
             bold: true,
             ..RowStyle::default()
         };
+
         assert!(token_colors(&bold_only).is_some_and(|token| token.bold));
         assert!(token_colors(&RowStyle::default()).is_none());
     }
@@ -503,6 +516,7 @@ mod tests {
             point(px(0.0), px(0.0)),
             size(px(100.0), px(50.0)),
         ));
+
         scroll.set_content_width(px(300.0));
         assert!(scroll.scroll_by(px(-50.0)));
         assert_eq!(scroll.offset(), px(50.0));
@@ -523,6 +537,7 @@ mod tests {
             point(px(0.0), px(0.0)),
             size(px(100.0), px(50.0)),
         ));
+
         scroll.set_content_width(px(300.0));
         assert!(scroll.scroll_by(px(-150.0)));
         scroll.grow_content_width(px(20.0));

@@ -79,6 +79,7 @@ pub fn tab_labels(paths: &[PathBuf]) -> Vec<TabLabel> {
                 .then(|| path.parent().and_then(Path::file_name))
                 .flatten()
                 .map(|p| escape_controls(&p.to_string_lossy()).into_owned());
+
             TabLabel {
                 name: own.clone(),
                 parent,
@@ -178,6 +179,7 @@ impl GroupState {
         if x >= self.scroll.bounds().right() {
             return None;
         }
+
         (0..self.scroll.children_count()).find(|&ix| {
             self.tab_bounds(ix)
                 .is_some_and(|tab| !is_right_half(tab, x))
@@ -213,6 +215,7 @@ impl TabStrips {
             .bounds
             .get()
             .filter(|strip| strip.contains(&position))?;
+
         state.slot_at(position.x)
     }
 }
@@ -265,6 +268,7 @@ impl Closes {
         let Some(panel) = group.panels().get(ix) else {
             return Self::Never;
         };
+
         if group.is_panel_closable(panel.panel_id(cx), cx) {
             Self::ByGroup
         } else if !group.is_locked() && group.panels().len() == 1 && panel.closable(cx) {
@@ -322,6 +326,7 @@ impl TabFinder {
         if let Some(group) = &self.group {
             group.select_tab(ix, window, cx);
         }
+
         self.open = false;
         cx.notify();
     }
@@ -334,6 +339,7 @@ impl TabFinder {
         } else {
             self.current.saturating_sub(1)
         };
+
         self.scroll.scroll_to_item(self.current);
         cx.notify();
     }
@@ -398,6 +404,7 @@ impl Render for TabFinder {
                     .into_any_element()
             })
             .collect();
+
         let empty = rows.is_empty();
         v_flex()
             .id("tab-finder")
@@ -461,9 +468,11 @@ impl Render for TabDragPreview {
             .owner
             .upgrade()
             .and_then(|app| app.read(cx).drag_target());
+
         if window.window_handle() != target.unwrap_or(self.source) {
             return gpui_kit::Empty.into_any_element();
         }
+
         let theme = cx.theme();
         div()
             .id("tab-drag-preview")
@@ -498,6 +507,7 @@ impl SessionTabs {
             .iter()
             .map(|panel| session_of(&panel.view()))
             .collect();
+
         let paths: Vec<PathBuf> = sessions
             .iter()
             .map(|s| {
@@ -505,6 +515,7 @@ impl SessionTabs {
                     .map_or_else(PathBuf::new, |s| s.read(cx).path().to_path_buf())
             })
             .collect();
+
         let labels = tab_labels(&paths);
         sessions
             .into_iter()
@@ -519,6 +530,7 @@ impl SessionTabs {
                         (unseen, display_path(session.read(cx).path()).into())
                     },
                 );
+
                 TabView {
                     ix,
                     label: tab_label.name,
@@ -582,6 +594,7 @@ impl SessionTabs {
         let movable = owner
             .upgrade()
             .is_some_and(|app| app.read(cx).can_move_tab());
+
         let on_tab = |act: fn(&mut WatchTower, PanelId, &mut Window, &mut Context<WatchTower>)| {
             let owner = owner.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -593,6 +606,7 @@ impl SessionTabs {
                 }
             }
         };
+
         menu.item(
             PopupMenuItem::new(translate!("menu-move-tab-to-new-window"))
                 .action(Box::new(MoveTabToNewWindow))
@@ -630,17 +644,20 @@ impl SessionTabs {
                 .tab_bounds(ix)
                 .is_some_and(|tab| is_right_half(tab, window.mouse_position().x))
         };
+
         let line_after = goes_after.clone();
         let alone_in = only_tab_of(group);
         tab.drag_over::<DragPanel>(move |style, drag, window, _| {
             if alone_in == Some(drag.source()) {
                 return style;
             }
+
             let style = if line_after(window) {
                 style.border_r_2()
             } else {
                 style.border_l_2()
             };
+
             style.border_color(drop_border)
         })
         .on_drop({
@@ -651,6 +668,7 @@ impl SessionTabs {
                     .panels()
                     .iter()
                     .position(|panel| panel.panel_id(cx) == drag.panel());
+
                 let slot = slot_without_dragged(slot, own_ix);
                 group.drop_panel(drag.clone(), Some(slot), true, window, cx);
             }
@@ -670,6 +688,7 @@ impl SessionTabs {
         } else {
             muted
         };
+
         let hover_group: SharedString = format!("session-tab-{}", tab.ix).into();
         let ix = tab.ix;
         let draggable = group.is_draggable() || (!group.is_locked() && drop_target::can_join(cx));
@@ -749,6 +768,7 @@ impl SessionTabs {
                 Self::accept_drops(tab_el, ix, self.state(group.node()), group, cx)
             })
             .test_support();
+
         match menu {
             Some((panel, owner)) => tab_el
                 .context_menu(move |menu, _, cx| Self::context_menu(menu, panel, closable, &owner, cx))
@@ -767,6 +787,7 @@ impl SessionTabs {
                 active: tab.active,
             })
             .collect();
+
         let finder = window.use_keyed_state(
             SharedString::from(format!("tab-finder-{:?}", group.node())),
             cx,
@@ -784,6 +805,7 @@ impl SessionTabs {
                         _ => {}
                     },
                 );
+
                 TabFinder {
                     query,
                     open: false,
@@ -795,10 +817,12 @@ impl SessionTabs {
                 }
             },
         );
+
         finder.update(cx, |finder, _| {
             finder.entries = entries;
             finder.group = Some(group.clone());
         });
+
         let open = finder.read(cx).open;
         let on_change = finder.clone();
         let content = finder.clone();
@@ -814,12 +838,15 @@ impl SessionTabs {
                         .iter()
                         .position(|entry| entry.active)
                         .unwrap_or_default();
+
                     if open {
                         finder
                             .query
                             .update(cx, |query, cx| query.set_value("", window, cx));
+
                         finder.query.update(cx, |query, cx| query.focus(window, cx));
                     }
+
                     cx.notify();
                 });
             })
@@ -832,6 +859,7 @@ impl SessionTabs {
                     .tooltip(translate!("tab-list-tooltip")),
             )
             .content(move |_, _, _| content.clone());
+
         // In a split, the focus may be in another group. Choosing the file
         // this group already shows must not hand it back there.
         match group.panels().get(group.active_ix()) {
@@ -855,9 +883,11 @@ fn empty_space(group: &TabGroupContext, tab_count: usize, cx: &App) -> Stateful<
             .flex_1()
             .min_w(px(32.0)),
     );
+
     if !group.is_droppable() {
         return empty;
     }
+
     let group = group.clone();
     let node = group.node();
     let target = cx.theme().drop_target;
@@ -884,6 +914,7 @@ fn fade(color: Hsla, at_start: bool) -> Div {
     } else {
         (270.0, color, color.opacity(0.0))
     };
+
     div()
         .absolute()
         .top_0()
@@ -952,6 +983,7 @@ impl TabGroupRenderer for SessionTabs {
         // the window's top-left corner (or hasn't been laid out yet).
         let inset = TAB_STRIP_IS_TITLE_BAR
             && bounds.is_none_or(|b| b.origin.x < TRAFFIC_LIGHT_INSET && b.origin.y < TOP_EDGE_TOLERANCE);
+
         // Where the application draws the title bar, the bars in the window's
         // top corners carry the window buttons and round with the window.
         let CornerButtons {
@@ -959,11 +991,13 @@ impl TabGroupRenderer for SessionTabs {
             left,
             right,
         } = CornerButtons::of(bounds, window, cx);
+
         let radii = window_corner_radii(window, cx);
         let active_ix = group.active_ix();
         if state.shown_ix.replace(Some(active_ix)) != Some(active_ix) {
             state.scroll.scroll_to_item(active_ix);
         }
+
         let offset = state.scroll.offset().x;
         let max = state.scroll.max_offset().x;
         let scrolled_start = offset < -SCROLL_TOLERANCE;
@@ -974,6 +1008,7 @@ impl TabGroupRenderer for SessionTabs {
             .into_iter()
             .map(|tab| self.render_tab(tab, group, cx))
             .collect();
+
         let bounds_state = Rc::clone(&state);
 
         h_flex()
@@ -1091,10 +1126,12 @@ mod tests {
             PathBuf::from("/logs/other/app-server.log"),
             PathBuf::from("/logs/live.log"),
         ]);
+
         let label = |name: &str, parent: Option<&str>| TabLabel {
             name: name.to_string(),
             parent: parent.map(str::to_string),
         };
+
         assert_eq!(labels[0], label("app-server.log", Some("logs")));
         assert_eq!(labels[1], label("app-server.log", Some("other")));
         assert_eq!(labels[2], label("live.log", None));

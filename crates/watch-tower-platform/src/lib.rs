@@ -99,6 +99,7 @@ pub fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
                 error = error_field(&err),
                 "Failed to decode the window icon"
             );
+
             None
         }
     }

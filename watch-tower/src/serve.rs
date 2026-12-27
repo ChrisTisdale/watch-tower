@@ -32,6 +32,7 @@ pub fn run_server(endpoint: Endpoint, own: Option<(Vec<PathBuf>, bool)>) {
             if let Some((files, new_window)) = own {
                 server.open_own_files(files, new_window);
             }
+
             open_window(Mode::Server(server, requests));
         }
         Err(err) => {

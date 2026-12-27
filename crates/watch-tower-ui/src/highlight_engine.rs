@@ -70,16 +70,19 @@ const LINEAR_SRGB_TO_LMS: [[f32; 3]; 3] = [
     [0.211_903_5, 0.680_699_5, 0.107_396_96],
     [0.088_302_46, 0.281_718_85, 0.629_978_7],
 ];
+
 const LMS_TO_OKLAB: [[f32; 3]; 3] = [
     [0.210_454_26, 0.793_617_8, -0.004_072_047],
     [1.977_998_5, -2.428_592_2, 0.450_593_7],
     [0.025_904_037, 0.782_771_77, -0.808_675_77],
 ];
+
 const OKLAB_TO_LMS: [[f32; 3]; 3] = [
     [1.0, 0.396_337_78, 0.215_803_76],
     [1.0, -0.105_561_346, -0.063_854_17],
     [1.0, -0.089_484_18, -1.291_485_5],
 ];
+
 const LMS_TO_LINEAR_SRGB: [[f32; 3]; 3] = [
     [4.076_741_7, -3.307_711_6, 0.230_969_93],
     [-1.268_438, 2.609_757_4, -0.341_319_4],
@@ -158,6 +161,7 @@ pub fn to_oklch(color: Hsla) -> Oklch {
         [linear(rgb.r), linear(rgb.g), linear(rgb.b)],
     )
     .map(f32::cbrt);
+
     let [lightness, a, b] = mat_mul(&LMS_TO_OKLAB, lms);
     Oklch {
         lightness,
@@ -172,6 +176,7 @@ fn from_oklch(color: &Oklch) -> Option<Rgba> {
         color.chroma * color.hue.cos(),
         color.chroma * color.hue.sin(),
     ];
+
     let lms = mat_mul(&OKLAB_TO_LMS, lab).map(|c| c.powi(3));
     let [red, green, blue] = mat_mul(&LMS_TO_LINEAR_SRGB, lms);
     let in_gamut = |c: f32| (-GAMUT_TOLERANCE..=1.0 + GAMUT_TOLERANCE).contains(&c);
@@ -188,6 +193,7 @@ fn oklch_in_gamut(mut color: Oklch) -> Hsla {
         if let Some(rgb) = from_oklch(&color) {
             return rgb.into();
         }
+
         if color.chroma < MIN_CHROMA {
             // With no chroma, every cone response is lightness cubed.
             let gray = gamma(color.lightness.clamp(0.0, 1.0).powi(3));
@@ -199,6 +205,7 @@ fn oklch_in_gamut(mut color: Oklch) -> Hsla {
             }
             .into();
         }
+
         color.chroma *= CHROMA_REDUCTION;
     }
 }
@@ -209,15 +216,18 @@ pub fn ensure_contrast(foreground: Hsla, background: Hsla, min_ratio: f32) -> Hs
         a: 1.0,
         ..background
     };
+
     let color = background.blend(foreground);
     if contrast_ratio(color, background) >= min_ratio {
         return foreground;
     }
+
     let step = if relative_luminance(background) > LIGHT_BACKGROUND_LUMINANCE {
         -LIGHTNESS_STEP
     } else {
         LIGHTNESS_STEP
     };
+
     let oklch = to_oklch(color);
     let mut candidate = color;
     for n in 1..=MAX_LIGHTNESS_STEPS {
@@ -225,14 +235,17 @@ pub fn ensure_contrast(foreground: Hsla, background: Hsla, min_ratio: f32) -> Hs
         if !(0.0..=1.0).contains(&target) {
             break;
         }
+
         candidate = oklch_in_gamut(Oklch {
             lightness: target,
             ..oklch
         });
+
         if contrast_ratio(candidate, background) >= min_ratio {
             return candidate;
         }
     }
+
     candidate
 }
 
@@ -279,11 +292,14 @@ pub fn match_ranges(matcher: &RegexMatcher, text: &str) -> Vec<Range<usize>> {
         if !m.is_empty() && text.is_char_boundary(m.start()) && text.is_char_boundary(m.end()) {
             ranges.push(m.start()..m.end());
         }
+
         ranges.len() < MAX_TOKENS_PER_LINE
     });
+
     if let Err(err) = found {
         trace!(error = %err, "Matcher failed on a row");
     }
+
     ranges
 }
 
@@ -303,11 +319,13 @@ impl CompiledHighlightRule {
             is_regex = config.match_options.is_regex.is_on(),
             "Compiling highlight rule"
         );
+
         let matcher = if config.enabled && !config.pattern.is_empty() {
             Some(build_rule_matcher(&config.match_options, &config.pattern)?)
         } else {
             None
         };
+
         let foreground = config.foreground.as_deref().and_then(parse_rule_color);
         let background = config.background.as_deref().and_then(parse_rule_color);
         Ok(Self {
@@ -339,6 +357,7 @@ impl CompiledHighlightRule {
             style.matched_only = true;
             style.stripe = None;
         }
+
         style
     }
 }
@@ -355,17 +374,20 @@ pub fn recompile_highlight_rules(
             if let Some(unchanged) = previous.iter().find(|compiled| compiled.config == *rule) {
                 return Some(unchanged.clone());
             }
+
             compiled_count += 1;
             CompiledHighlightRule::compile(rule.clone())
                 .inspect_err(|err| debug!(rule = %rule.name, error = error_field(err), "Highlight rule pattern is invalid; rule skipped"))
                 .ok()
         })
         .collect();
+
     debug!(
         total = compiled.len(),
         compiled = compiled_count,
         "Highlight rules compiled"
     );
+
     compiled
 }
 
@@ -434,6 +456,7 @@ mod tests {
         is_regex: Toggle::Off,
         case_sensitive: Toggle::On,
     };
+
     const REGEX: MatchOptions = MatchOptions {
         is_regex: Toggle::On,
         case_sensitive: Toggle::Off,
@@ -446,6 +469,7 @@ mod tests {
         let row = CompiledHighlightRule::compile(rule.clone())
             .unwrap()
             .row_style(&palette);
+
         assert!(!row.matched_only);
         assert!(row.stripe.is_some());
         rule.scope = HighlightScope::Match;
@@ -531,6 +555,7 @@ mod tests {
             ..rule(pattern, LITERAL)
         })
         .unwrap();
+
         assert!(!compiled.matches("ERROR"));
         assert_eq!(compiled.match_ranges("ERROR"), Vec::<Range<usize>>::new());
     }
@@ -623,6 +648,7 @@ mod tests {
             before.chroma,
             after.chroma
         );
+
         let dark = hex("#1A1B26");
         let lifted = ensure_contrast(hex("#7D2F0D"), dark, MIN_TEXT_CONTRAST);
         assert!(contrast_ratio(lifted, dark) >= MIN_TEXT_CONTRAST);
