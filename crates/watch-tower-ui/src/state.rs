@@ -269,6 +269,7 @@ impl Global for AppState {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use watch_tower_config::Toggle;
 
     #[gpui_kit::test]
     fn records_the_system_appearance_and_load_problem(cx: &gpui_kit::TestAppContext) {
@@ -358,7 +359,7 @@ mod tests {
                         id: "typed".to_owned(),
                         name: "Typed".to_owned(),
                         pattern: pattern.to_owned(),
-                        enabled: true,
+                        enabled: Toggle::On,
                         ..rules[0].clone()
                     });
                 });
@@ -394,13 +395,13 @@ mod tests {
             name_key: None,
             pattern: "ERR".to_owned(),
             match_options: watch_tower_config::MatchOptions {
-                is_regex: watch_tower_config::Toggle::Off,
-                case_sensitive: watch_tower_config::Toggle::Off,
+                is_regex: Toggle::Off,
+                case_sensitive: Toggle::Off,
             },
-            enabled: true,
+            enabled: Toggle::On,
             foreground: Some("#FF0000".to_owned()),
             background: None,
-            bold: true,
+            bold: Toggle::On,
             scope: watch_tower_config::HighlightScope::Row,
         }];
 
@@ -430,7 +431,7 @@ mod tests {
 
         cx.update(|cx| {
             AppState::update(cx, Changed::HIGHLIGHT, |config| {
-                config.log_view.follow_tail = false;
+                config.log_view.follow_tail = Toggle::Off;
                 config.highlight_rules[0].pattern = "FAILED".to_owned();
             });
         });

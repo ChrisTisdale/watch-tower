@@ -190,10 +190,10 @@ impl SettingsView {
             switch_row(
                 "switch-show-whitespace",
                 &SHOW_WHITESPACE,
-                AppState::log_view(cx).show_whitespace,
+                AppState::log_view(cx).show_whitespace.is_on(),
                 |checked, cx| {
                     AppState::update(cx, Changed::empty(), |config| {
-                        config.log_view.show_whitespace = checked;
+                        config.log_view.show_whitespace = checked.into();
                     });
                 },
             )

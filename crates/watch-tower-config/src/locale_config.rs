@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::Toggle;
 use serde::{Deserialize, Serialize};
 pub use watch_tower_localization::NumberFormat;
 
@@ -34,18 +35,22 @@ pub struct LocaleConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number_format: Option<String>,
     /// Whether line numbers use digit grouping, such as `1,234`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub group_line_numbers: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub group_line_numbers: Toggle,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl std::fmt::Display for LocaleConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let language = self.locale.as_deref().unwrap_or("system");
         let numbers = self.number_format.as_deref().unwrap_or("the language's");
-        let grouping = if self.group_line_numbers { "on" } else { "off" };
         write!(
             f,
-            "language {language}, number format {numbers}, digit grouping {grouping}"
+            "language {language}, number format {numbers}, digit grouping {}",
+            self.group_line_numbers
         )
     }
 }
@@ -89,7 +94,7 @@ mod tests {
 
         let config: LocaleConfig = toml::from_str("number_format = \"de-CH\"\ngroup_line_numbers = true").unwrap();
         assert_eq!(config.number_format(), NumberFormat::Locale("de-CH"));
-        assert!(config.group_line_numbers);
+        assert!(config.group_line_numbers.is_on());
         assert_eq!(
             toml::from_str::<LocaleConfig>(&toml::to_string(&config).unwrap()).unwrap(),
             config

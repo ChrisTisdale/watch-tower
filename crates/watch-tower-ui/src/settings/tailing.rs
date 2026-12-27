@@ -65,7 +65,7 @@ impl SettingsView {
         switch_row(
             "switch-follow-tail",
             &FOLLOW_TAIL,
-            AppState::log_view(cx).follow_tail,
+            AppState::log_view(cx).follow_tail.is_on(),
             |checked, cx| {
                 debug!(
                     follow_tail = checked,
@@ -73,7 +73,7 @@ impl SettingsView {
                 );
 
                 AppState::update(cx, Changed::empty(), |config| {
-                    config.log_view.follow_tail = checked;
+                    config.log_view.follow_tail = checked.into();
                 });
             },
         )

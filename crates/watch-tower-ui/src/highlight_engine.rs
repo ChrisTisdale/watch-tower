@@ -320,7 +320,7 @@ impl CompiledHighlightRule {
             "Compiling highlight rule"
         );
 
-        let matcher = if config.enabled && !config.pattern.is_empty() {
+        let matcher = if config.enabled.is_on() && !config.pattern.is_empty() {
             Some(build_rule_matcher(&config.match_options, &config.pattern)?)
         } else {
             None
@@ -352,7 +352,7 @@ impl CompiledHighlightRule {
 
     #[must_use]
     pub fn row_style(&self, palette: &HighlightPalette) -> RowStyle {
-        let mut style = palette.row_style(self.foreground, self.background, self.config.bold);
+        let mut style = palette.row_style(self.foreground, self.background, self.config.bold.is_on());
         if self.config.scope == HighlightScope::Match {
             style.matched_only = true;
             style.stripe = None;
@@ -434,10 +434,10 @@ mod tests {
             name_key: None,
             pattern: pattern.to_owned(),
             match_options,
-            enabled: true,
+            enabled: Toggle::On,
             foreground: Some("#FF0000".to_owned()),
             background: None,
-            bold: false,
+            bold: Toggle::Off,
             scope: HighlightScope::Row,
         }
     }
@@ -446,7 +446,7 @@ mod tests {
         default_highlight_rules()
             .into_iter()
             .map(|rule| HighlightRuleConfig {
-                enabled: true,
+                enabled: Toggle::On,
                 ..rule
             })
             .collect()
@@ -532,7 +532,7 @@ mod tests {
         let palette = light_palette();
         let mut second = rule("failed", REGEX);
         second.id = "rule-2".to_owned();
-        second.bold = true;
+        second.bold = Toggle::On;
         let rules = recompile_highlight_rules(&[], &[rule("ERROR", LITERAL), second]);
         assert!(!resolve_row_style("ERROR failed", &rules, &palette).bold);
         assert!(resolve_row_style("it failed", &rules, &palette).bold);
@@ -547,9 +547,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case::disabled(false, "ERROR")]
-    #[case::empty(true, "")]
-    fn rules_that_are_off_or_empty_match_nothing(#[case] enabled: bool, #[case] pattern: &str) {
+    #[case::disabled(Toggle::Off, "ERROR")]
+    #[case::empty(Toggle::On, "")]
+    fn rules_that_are_off_or_empty_match_nothing(#[case] enabled: Toggle, #[case] pattern: &str) {
         let compiled = CompiledHighlightRule::compile(HighlightRuleConfig {
             enabled,
             ..rule(pattern, LITERAL)

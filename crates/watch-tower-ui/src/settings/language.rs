@@ -122,10 +122,10 @@ impl SettingsView {
         switch_row(
             "switch-group-line-numbers",
             &GROUP_LINE_NUMBERS,
-            Self::locale_config(cx).group_line_numbers,
+            Self::locale_config(cx).group_line_numbers.is_on(),
             |checked, cx| {
                 AppState::update(cx, Changed::LOCALE, |config| {
-                    config.locale.group_line_numbers = checked;
+                    config.locale.group_line_numbers = checked.into();
                 });
             },
         )

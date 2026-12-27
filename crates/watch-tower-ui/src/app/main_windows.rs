@@ -433,7 +433,7 @@ pub fn quit(cx: &mut App) {
 /// Whether the application stays open with no windows, as macOS
 /// applications can. It reopens one from the Dock.
 fn keeps_running(cx: &App) -> bool {
-    cfg!(target_os = "macos") && AppState::config(cx).windows.keep_running
+    cfg!(target_os = "macos") && AppState::config(cx).windows.keep_running.is_on()
 }
 
 /// Whether closing the one window left quits the application, as it does
@@ -1548,7 +1548,7 @@ mod tests {
         restart_with(
             &state_dir,
             Vec::new(),
-            |config| config.startup.restore_search = restore_search,
+            |config| config.startup.restore_search = restore_search.into(),
             second,
         );
 
@@ -1644,7 +1644,7 @@ mod tests {
         restart_with(
             &state_dir,
             Vec::new(),
-            |config| config.startup.restore_search = restore_search,
+            |config| config.startup.restore_search = restore_search.into(),
             second,
         );
 
@@ -1767,7 +1767,7 @@ mod tests {
             Vec::new(),
             |config| {
                 config.search.all_files = (!on).into();
-                config.startup.restore_search = restore_search;
+                config.startup.restore_search = restore_search.into();
             },
             second,
         );
@@ -1836,7 +1836,7 @@ mod tests {
 
         cx.update(|cx| {
             AppState::update(cx, Changed::empty(), |config| {
-                config.recent_files.remember = false;
+                config.recent_files.remember = Toggle::Off;
             });
 
             SessionStore::global(cx).update(cx, SessionStore::apply_recent_limit);

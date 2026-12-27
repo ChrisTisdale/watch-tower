@@ -169,10 +169,10 @@ impl SettingsView {
         switch_row(
             "switch-restore-search",
             &RESTORE_SEARCH,
-            AppState::config(cx).startup.restore_search,
+            AppState::config(cx).startup.restore_search.is_on(),
             |restore, cx| {
                 debug!(restore, "Updating whether tabs restore their search");
-                update(cx, |config| config.startup.restore_search = restore);
+                update(cx, |config| config.startup.restore_search = restore.into());
             },
         )
     }
@@ -181,10 +181,10 @@ impl SettingsView {
         switch_row(
             "switch-remember-recent",
             &REMEMBER_RECENT,
-            AppState::config(cx).recent_files.remember,
+            AppState::config(cx).recent_files.remember.is_on(),
             |remember, cx| {
                 debug!(remember, "Updating whether recent files are remembered");
-                update(cx, |config| config.recent_files.remember = remember);
+                update(cx, |config| config.recent_files.remember = remember.into());
                 SessionStore::global(cx).update(cx, SessionStore::apply_recent_limit);
             },
         )
@@ -293,14 +293,16 @@ impl SettingsView {
         switch_row(
             "switch-keep-running",
             &KEEP_RUNNING,
-            AppState::config(cx).windows.keep_running,
+            AppState::config(cx).windows.keep_running.is_on(),
             |keep_running, cx| {
                 debug!(
                     keep_running,
                     "Updating whether the application keeps running"
                 );
 
-                update(cx, |config| config.windows.keep_running = keep_running);
+                update(cx, |config| {
+                    config.windows.keep_running = keep_running.into();
+                });
             },
         )
     }
@@ -451,9 +453,17 @@ mod tests {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let cx = open_rows(cx, tmp.path());
         for _ in 0..2 {
-            flip(cx, "switch-restore-search", |c| c.startup.restore_search);
-            flip(cx, "switch-remember-recent", |c| c.recent_files.remember);
-            flip(cx, "switch-keep-running", |c| c.windows.keep_running);
+            flip(cx, "switch-restore-search", |c| {
+                c.startup.restore_search.is_on()
+            });
+
+            flip(cx, "switch-remember-recent", |c| {
+                c.recent_files.remember.is_on()
+            });
+
+            flip(cx, "switch-keep-running", |c| {
+                c.windows.keep_running.is_on()
+            });
         }
 
         let untouched = AppConfig::default();

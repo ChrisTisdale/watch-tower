@@ -16,8 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-use crate::SessionRestore;
 use crate::config_enum::config_enum;
+use crate::{SessionRestore, Toggle};
 use serde::{Deserialize, Serialize};
 
 config_enum! {
@@ -88,7 +88,7 @@ pub struct WindowsConfig {
     pub confirm_close: ConfirmClose,
     /// Whether the application keeps running once its last window closes.
     /// Only macOS does this; elsewhere the application quits.
-    pub keep_running: bool,
+    pub keep_running: Toggle,
     /// Where files from the command line, or dropped on a window, open.
     pub open_files_in: OpenFilesIn,
 }
@@ -103,7 +103,7 @@ mod tests {
         let default = WindowsConfig::default();
         assert_eq!(toml::from_str::<WindowsConfig>("").unwrap(), default);
         assert_eq!(default.confirm_close, ConfirmClose::CloseWindow);
-        assert!(!default.keep_running);
+        assert!(default.keep_running.is_off());
         assert_eq!(default.open_files_in, OpenFilesIn::NewTab);
     }
 
@@ -174,7 +174,7 @@ mod tests {
     fn settings_survive_roundtrip() {
         let config = WindowsConfig {
             confirm_close: ConfirmClose::CloseWindowOrQuit,
-            keep_running: true,
+            keep_running: Toggle::On,
             open_files_in: OpenFilesIn::NewWindow,
         };
 

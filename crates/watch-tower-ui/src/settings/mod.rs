@@ -1433,14 +1433,18 @@ mod window_tests {
         assert_eq!(rules.len(), before.len() + 1);
         let ix = before.len();
         let added = rules[ix].clone();
-        assert!(added.enabled && added.match_options.is_regex.is_off() && added.match_options.case_sensitive.is_off());
+        assert!(
+            added.enabled.is_on()
+                && added.match_options.is_regex.is_off()
+                && added.match_options.case_sensitive.is_off()
+        );
         cx.update(crate::test_support::assert_controls_are_named);
         let rule = |cx: &mut VisualTestContext| highlight_rules(cx)[ix].clone();
 
         click_rule(cx, "rule-enabled", ix);
-        assert!(!rule(cx).enabled);
+        assert!(rule(cx).enabled.is_off());
         click_rule(cx, "rule-enabled", ix);
-        assert!(rule(cx).enabled);
+        assert!(rule(cx).enabled.is_on());
         click_rule(cx, "rule-regex", ix);
         assert!(rule(cx).match_options.is_regex.is_on());
         click_rule(cx, "rule-case", ix);
@@ -1457,7 +1461,7 @@ mod window_tests {
         cx.update(crate::test_support::assert_controls_are_named);
         cx.update(crate::test_support::assert_names_are_unique);
         click_rule(cx, "rule-bold", ix);
-        assert!(rule(cx).bold);
+        assert!(rule(cx).bold.is_on());
         click_rule(cx, "rule-scope-match", ix);
         assert_eq!(rule(cx).scope, HighlightScope::Match);
         click_rule(cx, "rule-scope-row", ix);
