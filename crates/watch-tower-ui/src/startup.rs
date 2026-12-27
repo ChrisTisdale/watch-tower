@@ -21,6 +21,7 @@ use crate::app::{main_windows, requests};
 use crate::commands::actions::register_global_actions;
 use crate::commands::recorder::ShortcutRecorder;
 use crate::commands::shortcuts;
+use crate::locale;
 use crate::natural_sort;
 use crate::session_state::SessionStore;
 use crate::state::AppState;
@@ -30,7 +31,6 @@ use std::path::PathBuf;
 use tracing::{debug, trace};
 use watch_tower_config::{AppConfig, finish_logging};
 use watch_tower_ipc::server::{Requests, Server};
-use watch_tower_localization as localization;
 use watch_tower_platform as app_icon;
 
 /// How this process gets the files for its windows.
@@ -77,12 +77,7 @@ fn on_run(config: AppConfig, mode: Mode, cx: &mut App) {
 /// Starts the application and opens its windows. Returns when the
 /// application quits.
 pub fn run(app_config: AppConfig, mode: Mode) {
-    let locale = &app_config.config().locale;
-    localization::configure(
-        locale.locale.as_deref(),
-        &locale.number_format(),
-        locale.group_line_numbers,
-    );
+    locale::apply(&app_config.config().locale);
 
     let application = gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)

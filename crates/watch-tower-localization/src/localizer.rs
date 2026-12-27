@@ -381,6 +381,17 @@ pub fn configure(language: Option<&str>, number_format: &NumberFormat<'_>, group
     *NUMBERS.write().unwrap_or_else(PoisonError::into_inner) = numbers;
 }
 
+/// The ID of the language the interface is shown in: the catalog in use, which
+/// is English when the configured or system language has none.
+#[must_use]
+pub fn current_language() -> String {
+    LOCALIZATION
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .language
+        .clone()
+}
+
 /// The native name of the language the interface is shown in.
 #[must_use]
 pub fn current_language_name() -> String {
