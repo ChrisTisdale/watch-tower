@@ -36,9 +36,11 @@ pub fn install(window: &mut Window, cx: &mut App) {
                     "Couldn't install the command line tool"
                 );
             }
+
             let Some(notice) = notice(result) else {
                 return;
             };
+
             if cx.update(|window, cx| notice.show(window, cx)).is_err() {
                 debug!("The window closed before it could tell about the command line tool");
             }
@@ -54,6 +56,7 @@ fn notice(result: Result<(), InstallError>) -> Option<Notice> {
         Err(InstallError::Taken) => translate!("install-command-taken", { "path" => LINK }),
         Err(InstallError::Other(error)) => error,
     };
+
     Some(Notice::error(message).with_title(translate!("install-command-failed-title")))
 }
 
@@ -99,6 +102,7 @@ mod tests {
             let view = cx.new(|_| Blank);
             Root::new(view, window, cx)
         });
+
         let mut shown = 0;
         for (result, is_shown) in [
             (Ok(()), true),
@@ -112,6 +116,7 @@ mod tests {
                 cx.set_global(StandIn(result));
                 install(window, cx);
             });
+
             cx.run_until_parked();
             shown += usize::from(is_shown);
             let count = cx.update(|window, cx| window.notifications(cx).len());

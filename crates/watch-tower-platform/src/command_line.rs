@@ -77,6 +77,7 @@ pub fn install(message: String) -> async_channel::Receiver<Result<(), InstallErr
             tracing::debug!("Nothing waits for the command to be installed any more");
         }
     };
+
     let from_thread = sender.clone();
     let spawned = std::thread::Builder::new()
         .name("install-command".to_owned())
@@ -86,11 +87,14 @@ pub fn install(message: String) -> async_channel::Receiver<Result<(), InstallErr
                     link_as_administrator(exe, link, &message)
                 })
             });
+
             report(&from_thread, result);
         });
+
     if let Err(err) = spawned {
         report(&sender, Err(err.into()));
     }
+
     receiver
 }
 
@@ -115,6 +119,7 @@ fn stays_in_place(exe: &Path) -> bool {
                 .and_then(Path::extension)
                 .is_some_and(|extension| extension == "app")
     });
+
     is_bundled
         && !exe.starts_with("/Volumes")
         && !exe
@@ -134,6 +139,7 @@ fn link(
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
+
     match replace_link(exe, link) {
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
             tracing::debug!("Linking the command takes an administrator");
@@ -147,10 +153,12 @@ fn replace_link(exe: &Path, link: &Path) -> io::Result<()> {
     if let Some(folder) = link.parent() {
         fs::create_dir_all(folder)?;
     }
+
     match fs::remove_file(link) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
         _ => {}
     }
+
     std::os::unix::fs::symlink(exe, link)
 }
 
@@ -161,9 +169,11 @@ fn link_as_administrator(exe: &Path, link: &Path, message: &str) -> Result<(), I
         .args([exe, folder, link])
         .arg(message)
         .output()?;
+
     if output.status.success() {
         return Ok(());
     }
+
     let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if error.ends_with(CANCELLED) {
         Err(InstallError::Cancelled)
@@ -242,6 +252,7 @@ mod tests {
         let changed = link(Path::new("/new"), &path, |_, _| {
             Err(InstallError::Cancelled)
         });
+
         fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(unchanged, Ok(()));
         assert_eq!(changed, Err(InstallError::Cancelled));
@@ -260,6 +271,7 @@ mod tests {
             .arg("message")
             .status()
             .unwrap();
+
         assert!(status.success());
         assert_eq!(fs::read_link(&path).unwrap(), exe);
     }
