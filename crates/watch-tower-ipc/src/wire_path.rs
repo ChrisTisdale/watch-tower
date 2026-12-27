@@ -58,6 +58,7 @@ pub fn from_wire(bytes: &[u8]) -> Option<PathBuf> {
     if !rest.is_empty() {
         return None;
     }
+
     let units: Vec<u16> = units.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
     Some(PathBuf::from(std::ffi::OsString::from_wide(&units)))
 }
@@ -87,6 +88,7 @@ mod tests {
         let path = PathBuf::from(std::ffi::OsString::from_wide(&[
             0x43, 0x3a, 0x5c, 0xd800, 0x61,
         ]));
+
         assert_eq!(from_wire(&to_wire(&path)), Some(path));
         assert_eq!(from_wire(&[0x41]), None, "half a code unit");
     }

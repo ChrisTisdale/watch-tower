@@ -40,6 +40,7 @@ pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1200.0), px(800.0));
 pub fn default_window_bounds(display: Option<DisplayId>, cx: &App) -> Bounds<Pixels> {
     Bounds::centered(display, DEFAULT_WINDOW_SIZE, cx)
 }
+
 /// Whether the tab strip stands in for the system title bar. Only macOS hides
 /// it: it keeps drawing the window buttons over the strip. Windows and Linux
 /// would leave the window with no buttons and nothing to move it by.
@@ -90,6 +91,7 @@ pub fn match_installed_font<'a>(configured: &str, installed: &'a [String]) -> Op
     if wanted.is_empty() {
         return None;
     }
+
     installed
         .iter()
         .find(|name| name.eq_ignore_ascii_case(wanted))
@@ -126,6 +128,7 @@ impl ContentMetrics {
                 .advance(font_id, size, ch)
                 .map_or(size * 0.6, |advance| advance.width)
         };
+
         Self {
             char_advance: advance(font_size, 'm'),
             digit_advance: advance(gutter_font_size, '0'),

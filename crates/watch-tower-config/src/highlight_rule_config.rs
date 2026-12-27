@@ -43,11 +43,13 @@ impl std::fmt::Display for MatchOptions {
         } else {
             "plain text"
         };
+
         let case = if self.case_sensitive.is_on() {
             "case-sensitive"
         } else {
             "ignoring case"
         };
+
         write!(f, "{kind}, {case}")
     }
 }
@@ -202,6 +204,7 @@ mod tests {
             rule_with_id("default-warn"),
             rule_with_id("rule-4"),
         ];
+
         assert_eq!(next_highlight_rule_number(&rules), 5);
         let rules = vec![rule_with_id("rule-x"), rule_with_id("rule-2")];
         assert_eq!(next_highlight_rule_number(&rules), 3);
@@ -233,9 +236,11 @@ mod tests {
         struct Holder {
             highlight_rules: Vec<HighlightRuleConfig>,
         }
+
         let holder = Holder {
             highlight_rules: vec![default_highlight_rules().remove(0), rule_with_id("rule-3")],
         };
+
         let text = toml::to_string(&holder).unwrap();
         assert!(text.contains("is_regex = true"), "{text}");
         let restored: Holder = toml::from_str(&text).unwrap();
@@ -256,6 +261,7 @@ mod tests {
             is_regex: Toggle::On,
             case_sensitive: Toggle::Off,
         };
+
         assert_eq!(options.to_string(), "regex, ignoring case");
     }
 }

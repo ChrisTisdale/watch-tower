@@ -45,8 +45,10 @@ pub fn matches_per_file(counts: impl IntoIterator<Item = usize>, total: usize) -
         if count > share {
             return Some(share);
         }
+
         left -= count;
     }
+
     None
 }
 
@@ -69,6 +71,7 @@ mod tests {
             ("busy files split what is left", &[500, 20, 500], Some(40)),
             ("all busy", &[500, 500, 500], Some(33)),
         ];
+
         for (name, counts, expected) in cases {
             assert_eq!(
                 matches_per_file(counts.iter().copied(), 100),
@@ -88,15 +91,18 @@ mod tests {
                 }
             }
         };
+
         let finish_in = |order: &[usize]| {
             let mut kept = Vec::new();
             for &file in order {
                 kept.push((file, found[file]));
                 cut(&mut kept);
             }
+
             kept.sort_unstable();
             kept
         };
+
         let expected = finish_in(&[0, 1, 2, 3, 4, 5]);
         assert!(expected.iter().map(|(_, count)| count).sum::<usize>() <= 100);
         for order in [[5, 4, 3, 2, 1, 0], [2, 0, 4, 1, 5, 3], [1, 4, 3, 0, 5, 2]] {

@@ -62,6 +62,7 @@ pub(super) const PREVIEW_AFTER: &str = "2026-12-04T09:00:32Z DEBUG [db] pool siz
 pub(super) const PREVIEW_WARNING: &str = "2026-12-04T09:00:32Z WARN  [db] slow query took 1.2s";
 pub(super) const PREVIEW_FORMATTED: &str =
     "2026-12-04T09:00:33Z INFO  [job]\tstatus=\u{1b}[32mok\u{1b}[0m\tduration=\u{1b}[1;33m42ms\u{1b}[0m";
+
 pub(super) const PREVIEW_SAMPLES: [&str; 4] = [PREVIEW_SAMPLE, PREVIEW_WARNING, PREVIEW_BEFORE, PREVIEW_AFTER];
 
 /// Builds a page from its groups.
@@ -92,17 +93,21 @@ impl PageBuilder {
             description,
             items,
         } = group;
+
         if !self.flat {
             let mut group = SettingGroup::new().items(items);
             if let Some(title) = title {
                 group = group.title(title);
             }
+
             if let Some(description) = description {
                 group = group.description(description);
             }
+
             self.page = self.page.group(group);
             return self;
         }
+
         if let Some(title) = title {
             let mut keywords: Vec<SharedString> = Vec::new();
             for item in &items {
@@ -110,10 +115,12 @@ impl PageBuilder {
                     keywords.extend(own.iter().cloned());
                 }
             }
+
             let first = self.items.is_empty();
             let heading = SettingItem::render(move |_, _, cx| group_heading(&title, description.clone(), first, cx));
             self.items.push(heading.keywords(keywords));
         }
+
         self.items.extend(items);
         self
     }
@@ -237,11 +244,13 @@ impl RenderOnce for SettingRow {
             description,
             control,
         } = self;
+
         let expanded = window.use_keyed_state(
             SharedString::from(format!("setting-expanded-{title}")),
             cx,
             |_, _| false,
         );
+
         let below = description
             .clone()
             .filter(|_| *expanded.read(cx))
@@ -251,6 +260,7 @@ impl RenderOnce for SettingRow {
                     .text_color(readable(cx.theme().muted_foreground, cx))
                     .child(text!(description))
             });
+
         let details = description.map(|description| setting_details(&title, description, expanded, cx));
         v_flex()
             .id(SharedString::from(format!("setting-{title}")))
@@ -288,6 +298,7 @@ fn setting_details(title: &str, description: String, expanded: Entity<bool>, cx:
         .accessibility_label(translate!("settings-about-setting", { "setting" => title }))
         .aria_expanded(is_expanded)
         .on_click(move |_, _, cx| expanded.write(cx, !is_expanded));
+
     HoverCard::new(SharedString::from(format!("setting-details-{title}")))
         .anchor(Anchor::TopLeft)
         .open_delay(DETAILS_DELAY)
@@ -403,6 +414,7 @@ pub(super) fn render_preview(
         &HorizontalScroll::default(),
         false,
     );
+
     let rows: Vec<AnyElement> = lines
         .iter()
         .enumerate()
@@ -427,6 +439,7 @@ pub(super) fn render_preview(
             .into_any_element()
         })
         .collect();
+
     v_flex()
         .w_full()
         .overflow_hidden()
@@ -465,21 +478,25 @@ mod tests {
             cx.set_global(crate::test_support::app_state(dir));
             cx.set_reduce_motion(true);
         });
+
         let opening = cx.update(|cx| {
             gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| Row)
             })
         });
+
         cx.run_until_parked();
         let (window, _) = cx
             .foreground_executor()
             .block_test(opening)
             .expect("the window opens");
+
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
+
         cx
     }
 

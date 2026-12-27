@@ -126,6 +126,7 @@ mod tests {
         assert!(!default.show_whitespace);
         let parsed: LogViewConfig =
             toml::from_str("font_size = 100\ntab_width = 0\nrow_density = 'compact'\nansi = 'strip'").unwrap();
+
         assert_eq!(parsed.clamped_font_size(), MAX_CONTENT_FONT_SIZE);
         assert_eq!(parsed.tab_stop(), 1);
         assert_eq!(parsed.row_density, RowDensity::Compact);
@@ -154,6 +155,7 @@ mod tests {
             show_whitespace: flag,
             ..LogViewConfig::default()
         };
+
         let restored: LogViewConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
         assert_eq!(restored, config);
     }

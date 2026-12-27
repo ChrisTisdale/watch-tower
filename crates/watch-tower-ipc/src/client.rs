@@ -90,6 +90,7 @@ impl FilesWait {
             .connection
             .receive(MESSAGE_LIMIT, None)
             .map_err(|_| ServerEnded)?;
+
         match ServerMessage::decode(bytes.as_slice()).map(|message| message.message) {
             Ok(Some(server_message::Message::FilesClosed(_))) => Ok(()),
             _ => Err(ServerEnded),
@@ -175,6 +176,7 @@ pub fn open_in_server(
         wait = files.wait_until_closed,
         "Looking for the running Watch Tower"
     );
+
     let mut last_start: Option<Instant> = None;
     while Instant::now() < deadline {
         let connection = match ipc::connect(&endpoint, deadline) {
@@ -185,11 +187,13 @@ pub fn open_in_server(
                         started = last_start.is_some(),
                         "Nobody is listening; starting a server"
                     );
+
                     start_server().map_err(OpenHere::CantStartServer)?;
                     last_start = Some(Instant::now());
                 } else {
                     trace!("Nobody is listening yet");
                 }
+
                 thread::sleep(limits::RETRY);
                 continue;
             }
@@ -200,6 +204,7 @@ pub fn open_in_server(
             }
             Err(ConnectError::Io(err)) => return Err(OpenHere::Io(err)),
         };
+
         trace!("Connected to the server");
         match attempt(connection, &request, files.wait_until_closed) {
             Attempt::Opened(opened) => {
@@ -209,12 +214,14 @@ pub fn open_in_server(
                     elapsed = ?started.elapsed(),
                     "The running Watch Tower opened the files"
                 );
+
                 return Ok(opened);
             }
             Attempt::OpenHere(open_here) => return Err(open_here),
             Attempt::Retry => thread::sleep(limits::RETRY),
         }
     }
+
     Err(OpenHere::NoServer)
 }
 
@@ -223,12 +230,14 @@ fn request(files: &OpenFiles) -> Result<Vec<u8>, OpenHere> {
     if files.paths.len() > MAX_PATHS {
         return Err(OpenHere::CantSend(format!("more than {MAX_PATHS} files")));
     }
+
     if let Some(path) = files.paths.iter().find(|path| !path.is_absolute()) {
         return Err(OpenHere::CantSend(format!(
             "{} isn't an absolute path",
             path.display()
         )));
     }
+
     let message = ClientMessage {
         message: Some(client_message::Message::OpenRequest(OpenRequest {
             paths: files.paths.iter().map(|path| to_wire(path)).collect(),
@@ -237,10 +246,12 @@ fn request(files: &OpenFiles) -> Result<Vec<u8>, OpenHere> {
             activation_token: files.activation_token.clone().unwrap_or_default(),
         })),
     };
+
     let bytes = message.encode_to_vec();
     if bytes.len() > MESSAGE_LIMIT {
         return Err(OpenHere::CantSend("the request is too large".to_owned()));
     }
+
     Ok(bytes)
 }
 
@@ -255,6 +266,7 @@ fn attempt(connection: Connection, request: &[u8], wait_until_closed: bool) -> A
         Ok(false) => return Attempt::OpenHere(OpenHere::OtherUsersServer),
         Err(err) => return Attempt::OpenHere(OpenHere::Io(err)),
     }
+
     #[cfg(windows)]
     connection.allow_foreground();
     if connection
@@ -265,6 +277,7 @@ fn attempt(connection: Connection, request: &[u8], wait_until_closed: bool) -> A
         debug!("Couldn't send the request whole; trying again");
         return Attempt::Retry;
     }
+
     // The server answers itself when it can't take the request, so this only
     // runs out if it is suspended. It is the longest the server may take,
     // which is while its first window opens.
@@ -277,6 +290,7 @@ fn attempt(connection: Connection, request: &[u8], wait_until_closed: bool) -> A
         Err(ReceiveError::TimedOut) => return Attempt::OpenHere(OpenHere::LostTouch("no answer in time".to_owned())),
         Err(err) => return Attempt::OpenHere(OpenHere::LostTouch(err.to_string())),
     };
+
     match Status::try_from(response.status) {
         Ok(Status::Opened) if wait_until_closed => Attempt::Opened(Opened::Waiting(FilesWait { connection })),
         Ok(Status::Opened) => Attempt::Opened(Opened::Done),
@@ -303,6 +317,7 @@ mod tests {
             ipc::test_process_number().expect("process number"),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
+
         scope::current(std::path::Path::new(&dir))
     }
 
@@ -323,6 +338,7 @@ mod tests {
         let server::Bind::Bound(endpoint) = server::bind(scope).expect("bind") else {
             panic!("already running");
         };
+
         let (server, requests) = endpoint.start().expect("start");
         server.mark_ready();
         (server, requests)
@@ -339,6 +355,7 @@ mod tests {
                 }
             }
         });
+
         server
     }
 
@@ -349,6 +366,7 @@ mod tests {
             assert_eq!(active.paths, files(false).paths);
             drop(active.opened());
         });
+
         assert!(matches!(
             open_in_server(&scope, &files(false), &mut no_server),
             Ok(Opened::Done)
@@ -362,9 +380,11 @@ mod tests {
         let _server = serve(&scope, move |active| {
             guards.send(active.opened()).expect("send");
         });
+
         let Ok(Opened::Waiting(waiting)) = open_in_server(&scope, &files(true), &mut no_server) else {
             panic!("not waiting");
         };
+
         let guard = kept.recv_timeout(TIME_LIMIT).expect("guard");
         let waiter = thread::spawn(move || waiting.wait());
         thread::sleep(std::time::Duration::from_millis(50));
@@ -380,9 +400,11 @@ mod tests {
         let server = serve(&scope, move |active| {
             guards.send(active.opened()).expect("send");
         });
+
         let Ok(Opened::Waiting(waiting)) = open_in_server(&scope, &files(true), &mut no_server) else {
             panic!("not waiting");
         };
+
         let _guard = kept.recv_timeout(TIME_LIMIT).expect("guard");
         server.shut_down();
         assert_eq!(in_time(move || waiting.wait()), Ok(Ok(())));
@@ -408,6 +430,7 @@ mod tests {
             server = Some(serve(&starting, |active| drop(active.opened())));
             Ok(())
         };
+
         assert!(matches!(
             open_in_server(&scope, &files(false), &mut start),
             Ok(Opened::Done)
@@ -421,12 +444,14 @@ mod tests {
         let ipc::Bind::Bound(mut ending) = ipc::bind(&scope::endpoint(&scope)).expect("bind") else {
             panic!("already running");
         };
+
         let mut first = Some(thread::spawn(move || {
             let deadline = Instant::now() + limits::SERVER_RECEIVE;
             let connection = ending.accept().expect("accept");
             connection
                 .receive(MESSAGE_LIMIT, Some(deadline))
                 .expect("a request");
+
             drop(ending);
             let refusal = ServerMessage {
                 message: Some(server_message::Message::OpenResponse(OpenResponse {
@@ -434,22 +459,27 @@ mod tests {
                     detail: String::new(),
                 })),
             };
+
             connection
                 .send(&refusal.encode_to_vec(), deadline)
                 .expect("refuse");
+
             assert!(matches!(
                 connection.receive(MESSAGE_LIMIT, Some(deadline)),
                 Err(ReceiveError::Closed)
             ));
         }));
+
         let mut next = None;
         let mut start = || {
             if let Some(first) = first.take() {
                 in_time(move || first.join().expect("the first server")).expect("ends in time");
             }
+
             next = Some(serve(&scope, |active| drop(active.opened())));
             Ok(())
         };
+
         assert!(matches!(
             open_in_server(&scope, &files(false), &mut start),
             Ok(Opened::Done)

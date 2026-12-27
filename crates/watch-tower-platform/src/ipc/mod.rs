@@ -147,12 +147,15 @@ pub fn test_process_number() -> io::Result<u32> {
                 protocol: "watch-tower-test".to_owned(),
                 scope: format!("process-{number}"),
             };
+
             if let Bind::Bound(listener) = bind(&name)? {
                 return Ok((number, Mutex::new(listener)));
             }
+
             number += 1;
         }
     });
+
     match &*HELD {
         Ok((number, _)) => Ok(*number),
         Err(err) => Err(io::Error::new(err.kind(), err.to_string())),
@@ -306,6 +309,7 @@ impl Connection {
 fn frame(message: &[u8]) -> io::Result<Vec<u8>> {
     let len =
         u32::try_from(message.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "message too large"))?;
+
     let mut frame = Vec::with_capacity(HEADER_LEN + message.len());
     frame.extend_from_slice(&len.to_le_bytes());
     frame.extend_from_slice(message);
@@ -318,6 +322,7 @@ fn stated_len(header: [u8; HEADER_LEN], limit: usize) -> Result<usize, ReceiveEr
     if len == 0 || len > limit {
         return Err(ReceiveError::BadLength);
     }
+
     Ok(len)
 }
 
@@ -404,12 +409,15 @@ mod tests {
             connection
                 .send(&[first.len().to_le_bytes()[0]], soon())
                 .expect("reply");
+
             assert!(matches!(
                 connection.receive(16, Some(soon())),
                 Err(ReceiveError::Closed)
             ));
+
             second
         });
+
         let client = connect(&name, soon()).expect("connect");
         assert!(client.peer_is_this_user().expect("peer"));
         let large: Vec<u8> = (0..1_000_000_u32).map(|n| n.to_le_bytes()[0]).collect();
@@ -431,6 +439,7 @@ mod tests {
             let connection = listener.accept().expect("accept");
             connection.receive(4, Some(soon()))
         });
+
         let client = connect(&name, soon()).expect("connect");
         client.send(b"too long", soon()).expect("send");
         assert!(matches!(
@@ -447,11 +456,13 @@ mod tests {
             let connection = listener.accept().expect("accept");
             connection.receive(16, Some(Instant::now() + Duration::from_millis(100)))
         });
+
         let client = connect(&name, soon()).expect("connect");
         assert!(matches!(
             in_time(move || server.join().expect("server")).expect("ends in time"),
             Err(ReceiveError::TimedOut)
         ));
+
         drop(client);
     }
 

@@ -50,25 +50,31 @@ where
         if let Some(name) = thread.name() {
             write!(writer, "{name} ")?;
         }
+
         write!(writer, "{:0>2?} ", thread.id())?;
         let mut in_span = false;
         for span in ctx.event_scope().into_iter().flat_map(Scope::from_root) {
             in_span = true;
             write!(writer, "{}:", span.name())?;
         }
+
         if in_span {
             writer.write_char(' ')?;
         }
+
         write!(writer, "{}: ", metadata.target())?;
         if let Some(file) = metadata.file() {
             write!(writer, "{file}:")?;
         }
+
         if let Some(line) = metadata.line() {
             write!(writer, "{line}:")?;
         }
+
         if metadata.file().is_some() || metadata.line().is_some() {
             writer.write_char(' ')?;
         }
+
         write!(writer, "{}", Fields::of_event(event).text(STYLE))?;
         for span in ctx.event_scope().into_iter().flat_map(Scope::from_root) {
             let fields = Fields::of_span(&span);
@@ -76,6 +82,7 @@ where
                 write!(writer, " {}", fields.text(STYLE))?;
             }
         }
+
         writeln!(writer)
     }
 }

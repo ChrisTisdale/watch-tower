@@ -49,12 +49,14 @@ pub fn init(server: Server, requests: Requests, cx: &mut App) {
             .spawn(async move { server.drain(watch_tower_ipc::limits::DRAIN) })
     })
     .detach();
+
     cx.spawn(async move |cx| {
         while let Ok(request) = requests.recv().await {
             cx.update(|cx| receive(request, cx));
         }
     })
     .detach();
+
     main_windows::quit_if_idle_later(cx);
 }
 
@@ -65,6 +67,7 @@ fn receive(request: PendingRequest, cx: &mut App) {
         wait_until_closed = request.wait_until_closed,
         "Received files to open"
     );
+
     debug!(paths = ?request.paths, "Files to open");
     main_windows::request_received(cx);
     let mut paths = request.paths.clone();
@@ -81,8 +84,10 @@ fn receive(request: PendingRequest, cx: &mut App) {
                     timeout = ?STARTUP_RESOLVE_TIMEOUT,
                     "Files are slow to resolve; opening them by the paths given"
                 );
+
                 ResolvedFile::unresolved(paths)
             });
+
         cx.update(|cx| {
             carry_out(request, files, cx);
             main_windows::request_done(cx);

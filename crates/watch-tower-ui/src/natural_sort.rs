@@ -35,11 +35,14 @@ fn chunks(text: &str) -> Vec<Chunk<'_>> {
             chunks.push(chunk(&text[start..ix], digits == Some(true)));
             start = ix;
         }
+
         digits = Some(is_digit);
     }
+
     if start < text.len() {
         chunks.push(chunk(&text[start..], digits == Some(true)));
     }
+
     chunks
 }
 
@@ -72,10 +75,12 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             (Chunk::Number(_), Chunk::Text(_)) => Ordering::Less,
             (Chunk::Text(_), Chunk::Number(_)) => Ordering::Greater,
         };
+
         if order != Ordering::Equal {
             return order;
         }
     }
+
     left.len().cmp(&right.len()).then_with(|| a.cmp(b))
 }
 

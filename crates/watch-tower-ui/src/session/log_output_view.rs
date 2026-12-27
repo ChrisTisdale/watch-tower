@@ -98,6 +98,7 @@ fn gutter_line_estimate(line_count: usize, indexing: bool, file_len: Option<u64>
     } else {
         0
     };
+
     line_count.max(estimate)
 }
 
@@ -287,10 +288,12 @@ impl LogOutputView {
                 this.selection.clear();
                 this.flash_row = None;
             }
+
             let first_index_done = this.first_index_done;
             this.paused_at = this
                 .paused_at
                 .map(|paused_at| paused_baseline(paused_at, len, first_index_done));
+
             let just_indexed = !first_index_done && !buf.read(cx).is_indexing();
             this.first_index_done |= !buf.read(cx).is_indexing();
             let pending_jump = this.pending_jump.take_if(|_| just_indexed);
@@ -298,16 +301,19 @@ impl LogOutputView {
                 this.follow_tail || (just_indexed && pending_jump.is_none()),
                 len,
             );
+
             match pending_jump {
                 Some(PendingJump::Top) => this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top),
                 Some(PendingJump::Line(line)) => this.show_line(line, cx),
                 None => {}
             }
+
             if let Some(target) = target {
                 trace!(line = target, "Auto-scrolling to bottom on buffer update");
                 this.scroll_handle
                     .scroll_to_item(target, ScrollStrategy::Bottom);
             }
+
             cx.notify();
         })
         .detach();
@@ -380,14 +386,17 @@ impl LogOutputView {
             follow_tail = follow,
             "Following the end of the file changed"
         );
+
         self.stopped_by_scroll = false;
         self.pending_jump = None;
         if follow == self.follow_tail {
             if follow {
                 self.scroll_to_end(cx);
             }
+
             return;
         }
+
         self.follow_tail = follow;
         self.follow_change = Some(follow);
         if follow {
@@ -410,6 +419,7 @@ impl LogOutputView {
                 state.base_handle.max_offset().y,
             )
         };
+
         let at_end = shows_end(scrolled, max_scroll, row_height / 2.0);
         // The user has chosen what to look at since the jump.
         self.pending_jump = None;
@@ -453,6 +463,7 @@ impl LogOutputView {
             self.scroll_handle
                 .scroll_to_item(count - 1, ScrollStrategy::Bottom);
         }
+
         cx.notify();
     }
 
@@ -475,8 +486,10 @@ impl LogOutputView {
                 line_index,
                 "Still reading the file; jumping once it is read"
             );
+
             self.pending_jump = Some(PendingJump::Line(line_index));
         }
+
         cx.notify();
     }
 
@@ -487,12 +500,14 @@ impl LogOutputView {
             debug!(line_index, "The file has no lines to jump to");
             return;
         };
+
         let line_index = line_index.min(last);
         self.selection.select_only(line_index);
         self.flash_row = Some(RowFlash {
             row: line_index,
             started: Instant::now(),
         });
+
         self.scroll_handle
             .scroll_to_item(line_index, ScrollStrategy::Center);
     }
@@ -502,10 +517,12 @@ impl LogOutputView {
             debug!("Nothing selected to copy");
             return;
         }
+
         let plan = self
             .buffer
             .read(cx)
             .line_copy(self.selection.rows().ranges().iter().cloned());
+
         let lines = plan.line_count();
         let path = plan.path().to_owned();
         let generation = self.content_generation;
@@ -515,6 +532,7 @@ impl LogOutputView {
                 .background_executor()
                 .spawn(async move { plan.read(MAX_COPY_BYTES) })
                 .await;
+
             let updated = this.update_in(cx, |this, window, cx| {
                 this.copy_task = None;
                 // The file was replaced while reading: the lines may not be the selected ones.
@@ -522,6 +540,7 @@ impl LogOutputView {
                     debug!("File content replaced during copy; dropping it");
                     return;
                 }
+
                 finish_copy(
                     result.map(|spans| spans.join("\n")),
                     lines,
@@ -530,6 +549,7 @@ impl LogOutputView {
                     cx,
                 );
             });
+
             if let Err(err) = updated {
                 debug!(
                     error = error_field(&*err),
@@ -554,6 +574,7 @@ impl LogOutputView {
             ContentMetrics::current(window, cx).row_height,
             window.mouse_position(),
         );
+
         self.menu.opening_from_keyboard = true;
         let view = cx.entity();
         window.defer(cx, move |window, cx| {
@@ -623,6 +644,7 @@ impl LogOutputView {
             .bounds()
             .size
             .height;
+
         whole_rows(height, row_height).saturating_sub(1).max(1)
     }
 
@@ -651,9 +673,11 @@ impl LogOutputView {
             if self.follow_tail && !matches!(movement, Movement::Last) {
                 self.set_follow_tail(false, cx);
             }
+
             self.flash_row = None;
             self.scroll_handle
                 .scroll_to_item(row, ScrollStrategy::Nearest);
+
             cx.notify();
         }
     }
@@ -662,6 +686,7 @@ impl LogOutputView {
         if self.follow_tail || !self.first_index_done {
             return None;
         }
+
         let unseen = unseen_lines(self.paused_at, line_count);
         let theme = cx.theme();
         let fill = theme.button_primary.opacity(RESUME_BUTTON_OPACITY);
@@ -670,6 +695,7 @@ impl LogOutputView {
             theme.background.blend(fill),
             MIN_TEXT_CONTRAST,
         );
+
         Some(
             h_flex()
                 .absolute()
@@ -701,6 +727,7 @@ impl LogOutputView {
             Some(true) => translate!("follow-on"),
             Some(false) => translate!("follow-off"),
         };
+
         announcement("follow-status", status)
     }
 
@@ -771,6 +798,7 @@ impl LogOutputView {
         if model.is_indexing() || !model.is_empty() {
             return None;
         }
+
         let theme = cx.theme();
         let muted = ensure_contrast(theme.muted_foreground, theme.background, MIN_TEXT_CONTRAST);
         let name = isolate(&display_file_name(model.path()));
@@ -785,6 +813,7 @@ impl LogOutputView {
                 translate!("file-empty-detail"),
             )
         };
+
         Some(
             v_flex()
                 .absolute()
@@ -892,14 +921,17 @@ impl LogOutputView {
             if opacity.is_some() && !cx.reduce_motion() {
                 window.request_animation_frame();
             }
+
             opacity.map(|opacity| FlashFrame {
                 row: flash.row,
                 opacity,
             })
         });
+
         if flash.is_none() {
             self.flash_row = None;
         }
+
         flash
     }
 
@@ -928,6 +960,7 @@ impl LogOutputView {
                     &h_scroll,
                     focused,
                 );
+
                 let measured_range = visible_range.clone();
                 // Rows whose page is still being read draw empty until it arrives.
                 let lines = view
@@ -950,6 +983,7 @@ impl LogOutputView {
                             selected: view.selection.contains(ix),
                             cursor: view.selection.cursor == Some(ix),
                         };
+
                         let spec = RowSpec {
                             id: ("log-row", ix).into(),
                             line_number: ix + 1,
@@ -963,6 +997,7 @@ impl LogOutputView {
                             search,
                             current_search: None,
                         };
+
                         let log = cx.entity();
                         let choose = move |window: &mut Window, cx: &mut App| {
                             log.update(cx, |this, cx| {
@@ -970,6 +1005,7 @@ impl LogOutputView {
                                 this.handle_row_click(ix, false, false, cx);
                             });
                         };
+
                         list_option(render_row(spec, &row_cx), access, choose)
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -995,6 +1031,7 @@ impl LogOutputView {
                             .test_support()
                     })
                     .collect::<Vec<_>>();
+
                 if is_measure_pass(&measured_range, line_count) {
                     // Only one row: its width says nothing about the others.
                 } else if all_loaded {
@@ -1002,6 +1039,7 @@ impl LogOutputView {
                 } else {
                     view.h_scroll.grow_content_width(widest);
                 }
+
                 rows
             }),
         )
@@ -1020,14 +1058,17 @@ impl Render for LogOutputView {
             let model = self.buffer.read(cx);
             (model.is_indexing(), model.file_len())
         };
+
         let gutter = gutter_width(
             gutter_line_estimate(line_count, indexing, file_len),
             metrics.digit_advance,
         );
+
         if self.scrollbar_moved.replace(false) && self.apply_user_scroll(row_height, cx) {
             // The toolbar observes this view; tell it after this frame.
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
+
         let focused = self.shows_focus(window, cx);
         let flash = self.current_flash(window, cx);
         let list = self.render_list(line_count, metrics, gutter, focused, flash, cx);
@@ -1042,6 +1083,7 @@ impl Render for LogOutputView {
                     if this.h_scroll.handle_scroll(event, row_height) {
                         cx.notify();
                     }
+
                     // The list has already moved by a vertical wheel or
                     // trackpad scroll (it handles the event first).
                     let delta = event.delta.pixel_delta(row_height);
@@ -1093,6 +1135,7 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(tmp.path()));
         });
+
         let buffer = cx.new(|cx| FileBufferModel::open(path, cx));
         let view = cx.new(|cx| LogOutputView::new(buffer, cx));
         (tmp, view)
@@ -1112,6 +1155,7 @@ mod tests {
             assert!(!view.first_index_done, "not read yet");
             view.jump_to_line(line, cx);
         });
+
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
             assert!(view.first_index_done);
@@ -1139,6 +1183,7 @@ mod tests {
             view.jump_to_line(120, cx);
             view.jump_to_bottom(cx);
         });
+
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
             assert_eq!(view.selection.cursor, None);
@@ -1159,6 +1204,7 @@ mod tests {
         let matcher = Arc::new(
             watch_tower_search::build_matcher(&watch_tower_config::MatchOptions::default(), "error").expect("matcher"),
         );
+
         assert_eq!(
             search_ranges(Some(&matcher), "ERROR then error"),
             [0..5, 11..16]

@@ -97,6 +97,7 @@ mod tests {
             section: cx.focus_handle(),
             chosen: Rc::clone(&chosen),
         });
+
         cx.simulate_accessibility_activation();
         let section = cx.update(|_, cx| view.read(cx).section.clone());
         cx.simulate_click(point(px(10.0), px(10.0)), Modifiers::default());
@@ -110,6 +111,7 @@ mod tests {
             cx.update(|window, cx| window.focused(cx).is_some() && !section.is_focused(window)),
             "the focus is on the button, not back on the section"
         );
+
         chosen.set(false);
         cx.simulate_keystrokes("enter down enter");
         assert!(chosen.get(), "the focused button opens the menu again");

@@ -47,6 +47,7 @@ fn push_escape(text: &mut String, c: char) {
         let digit = char::from_digit((code >> (shift * 4)) & 0xF, 16).unwrap_or('0');
         text.push(digit.to_ascii_uppercase());
     }
+
     text.push('}');
 }
 
@@ -58,6 +59,7 @@ pub fn escape_controls(text: &str) -> Cow<'_, str> {
     if !text.chars().any(needs_escape) {
         return Cow::Borrowed(text);
     }
+
     let mut escaped = String::with_capacity(text.len() + 8);
     for c in text.chars() {
         if needs_escape(c) {
@@ -66,6 +68,7 @@ pub fn escape_controls(text: &str) -> Cow<'_, str> {
             escaped.push(c);
         }
     }
+
     Cow::Owned(escaped)
 }
 

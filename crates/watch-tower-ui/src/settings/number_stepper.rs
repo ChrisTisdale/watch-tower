@@ -50,12 +50,14 @@ impl NumberHolder {
             let nearest = u8::try_from(typed).unwrap_or(u8::MAX).clamp(min, max);
             (ended || u32::from(nearest) == typed).then_some(nearest)
         });
+
         if let Some(number) = number
             && number != self.value
         {
             self.value = number;
             (self.apply)(number, window, cx);
         }
+
         if ended {
             self.show(window, cx);
         }
@@ -154,6 +156,7 @@ impl RenderOnce for NumberStepper {
                     .min(f64::from(*range.start()))
                     .max(f64::from(*range.end()))
             });
+
             let subscription = cx.subscribe_in(&input, window, NumberHolder::edited);
             NumberHolder {
                 input,
@@ -163,12 +166,14 @@ impl RenderOnce for NumberStepper {
                 _subscription: subscription,
             }
         });
+
         holder.update(cx, |holder, cx| {
             if holder.value != value {
                 holder.value = value;
                 holder.show(window, cx);
             }
         });
+
         let input = holder.read(cx).input.clone();
         let compact = self.compact;
         let focused = input.focus_handle(cx).is_focused(window);
@@ -178,12 +183,14 @@ impl RenderOnce for NumberStepper {
             IconName::ChevronUp,
             cx,
         );
+
         let decrease = step_button(
             Button::new("decrement"),
             self.decrease,
             IconName::ChevronDown,
             cx,
         );
+
         // Inside the border, so a pixel tighter than the field's own corners.
         let corner = (cx.theme().radius - px(1.0)).max(px(0.0));
         div()

@@ -77,6 +77,7 @@ pub fn run(check: bool) -> Result<()> {
             packages.insert((package.name.clone(), package.version.clone()), package);
         }
     }
+
     let text = render(&sections(packages.into_values())?);
     let path = root.join(OUTPUT);
     if check {
@@ -84,6 +85,7 @@ pub fn run(check: bool) -> Result<()> {
         ensure!(written == text, OutOfDateSnafu);
         return Ok(());
     }
+
     fs::write(&path, text).with_context(|_| WriteSnafu { path })
 }
 
@@ -349,6 +351,7 @@ impl Package {
         if license.contains(" AND ") {
             return Vec::new();
         }
+
         license
             .split(" OR ")
             .flat_map(|part| part.split('/'))
@@ -365,12 +368,14 @@ impl Package {
             .iter()
             .filter(|(id, _)| choices.contains(id))
             .find(|(_, part)| files.iter().any(|path| file_name(path).contains(part)));
+
         if let Some((_, part)) = preferred {
             files.retain(|path| {
                 let name = file_name(path);
                 name.contains(part) || is_general_name(&name)
             });
         }
+
         let mut texts = Vec::new();
         for path in &files {
             let bytes = fs::read(path).with_context(|_| ReadSnafu { path })?;
@@ -380,9 +385,11 @@ impl Package {
                 texts.push(text);
             }
         }
+
         if texts.is_empty() {
             texts.push(self.standard_text()?);
         }
+
         Ok(texts)
     }
 
@@ -393,16 +400,19 @@ impl Package {
             .iter()
             .map(|file| dir.join(file))
             .collect();
+
         for path in entries(dir)? {
             if !is_license_name(&file_name(&path)) {
                 continue;
             }
+
             if path.is_dir() {
                 files.extend(entries(&path)?.into_iter().filter(|path| path.is_file()));
             } else {
                 files.push(path);
             }
         }
+
         files.sort();
         files.dedup();
         Ok(files)
@@ -416,8 +426,10 @@ impl Package {
             } else {
                 self.authors.join(", ")
             };
+
             return Ok(clean(&format!("Copyright (c) {authors}\n\n{MIT}")));
         }
+
         STANDARD_TEXTS
             .iter()
             .find(|(id, _)| choices.contains(id))
@@ -474,6 +486,7 @@ impl Section {
         if !self.users.iter().any(|other| other == user) {
             self.users.push(user.to_owned());
         }
+
         for notice in notices {
             if !self.notices.contains(&notice) {
                 self.notices.push(notice);
@@ -494,6 +507,7 @@ fn metadata(root: &Path, target: &str) -> Result<Metadata> {
         .current_dir(root)
         .output()
         .context(RunCargoSnafu)?;
+
     ensure!(
         output.status.success(),
         CargoMetadataSnafu {
@@ -501,6 +515,7 @@ fn metadata(root: &Path, target: &str) -> Result<Metadata> {
             stderr: String::from_utf8_lossy(&output.stderr),
         }
     );
+
     serde_json::from_slice(&output.stdout).context(ParseMetadataSnafu)
 }
 
@@ -511,18 +526,21 @@ fn application_packages(metadata: Metadata) -> Result<Vec<Package>> {
         .iter()
         .find(|package| package.source.is_none() && package.name == APPLICATION)
         .context(NoApplicationSnafu)?;
+
     let nodes: HashMap<_, _> = metadata
         .resolve
         .nodes
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect();
+
     let mut found = HashSet::new();
     let mut pending = vec![application.id.as_str()];
     while let Some(id) = pending.pop() {
         if !found.insert(id.to_owned()) {
             continue;
         }
+
         let dependencies = nodes.get(id).into_iter().flat_map(|node| &node.deps);
         pending.extend(
             dependencies
@@ -530,6 +548,7 @@ fn application_packages(metadata: Metadata) -> Result<Vec<Package>> {
                 .map(|dependency| dependency.pkg.as_str()),
         );
     }
+
     Ok(metadata
         .packages
         .into_iter()
@@ -548,6 +567,7 @@ fn sections(packages: impl Iterator<Item = Package>) -> Result<BTreeMap<&'static
                 .add(&link(font.name, font.url), [font.notice.to_owned()]);
         }
     }
+
     for package in packages {
         // Without the version, so an update only changes the list when it
         // changes a license.
@@ -563,12 +583,14 @@ fn sections(packages: impl Iterator<Item = Package>) -> Result<BTreeMap<&'static
                 license: package.license.as_deref().unwrap_or("no license"),
             }
         );
+
         for text in &texts {
             let mut names = license_names(text);
             // A notice that has no license in it applies to all of them.
             if names.is_empty() {
                 names.clone_from(&all);
             }
+
             for name in names {
                 sections
                     .entry(name)
@@ -577,6 +599,7 @@ fn sections(packages: impl Iterator<Item = Package>) -> Result<BTreeMap<&'static
             }
         }
     }
+
     Ok(sections)
 }
 
@@ -591,6 +614,7 @@ fn license_names(text: &str) -> Vec<&'static str> {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase();
+
     LICENSES
         .iter()
         .filter(|license| license.is_in(&text))
@@ -611,9 +635,11 @@ fn is_copyright_notice(line: &str) -> bool {
     if line.contains("[year]") || line.contains("[yyyy]") {
         return false;
     }
+
     let names_holder = line
         .strip_prefix("Copyright ")
         .is_some_and(|rest| rest.starts_with(char::is_uppercase));
+
     names_holder
         || line.starts_with("(C) ")
         || line.contains('©')
@@ -630,14 +656,17 @@ fn render(sections: &BTreeMap<&str, Section>) -> String {
          <!-- Generated by `cargo xtask licenses`. The License dialog shows the sections. -->\n\n\
          Watch Tower is made possible by these open source projects.\n",
     );
+
     for license in &LICENSES {
         let Some(section) = sections.get(license.name) else {
             continue;
         };
+
         let mut text = section.notices.join("\n");
         if !text.is_empty() {
             text.push_str("\n\n");
         }
+
         text.push_str(&clean(license.text));
         let fence = fence(&text);
         let users = section.users.join(", ");
@@ -645,8 +674,10 @@ fn render(sections: &BTreeMap<&str, Section>) -> String {
             "\n## {}\n\n{users}\n\n{fence}text\n{text}\n{fence}\n",
             license.name
         );
+
         out.push_str(&section);
     }
+
     out
 }
 
@@ -657,6 +688,7 @@ fn fence(text: &str) -> String {
         .map(str::len)
         .max()
         .unwrap_or_default();
+
     "`".repeat(longest.max(2) + 1)
 }
 
@@ -715,6 +747,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
+
         Package {
             id: "example".to_owned(),
             name: "example".to_owned(),
@@ -799,6 +832,7 @@ mod tests {
             author.clone_into(&mut package.name);
             package
         });
+
         let text = render(&sections(packages).unwrap());
         let (_, mit) = text.split_once("## MIT License\n").unwrap();
         assert!(mit.contains("[Ada](https://crates.io/crates/Ada), [Grace](https://crates.io/crates/Grace)\n"));
@@ -821,6 +855,7 @@ mod tests {
             "ISC AND MIT",
             &[("LICENSE", &format!("{isc}\n{MIT}"))],
         );
+
         let sections = sections(std::iter::once(package)).unwrap();
         for name in ["ISC License", "MIT License"] {
             let link = "[example](https://crates.io/crates/example)";

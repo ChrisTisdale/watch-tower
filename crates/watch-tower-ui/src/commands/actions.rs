@@ -153,6 +153,7 @@ fn in_active_window(command: &'static str, cx: &mut App, update: impl FnOnce(&mu
             debug!(command, "No window is active for the command");
             return;
         };
+
         debug!(command, "Changing the active window");
         if let Err(err) = window_handle.update(cx, |_, window, _| update(window)) {
             debug!(
@@ -191,6 +192,7 @@ fn in_main_window(command: &str, cx: &mut App, update: impl FnOnce(&mut Window, 
         debug!(command, "No main window is open for the command");
         return;
     };
+
     if let Err(err) = window_handle.update(cx, |_, window, cx| {
         window.activate_window();
         update(window, cx);
@@ -220,6 +222,7 @@ fn zoomed_font_size(current: u8, delta: i8) -> u8 {
     if delta == 0 {
         return DEFAULT_CONTENT_FONT_SIZE;
     }
+
     current
         .saturating_add_signed(delta)
         .clamp(MIN_CONTENT_FONT_SIZE, MAX_CONTENT_FONT_SIZE)
@@ -243,6 +246,7 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|_: &ToggleFullScreen, cx| {
         in_active_window("ToggleFullScreen", cx, |window| window.toggle_fullscreen());
     });
+
     cx.on_action(bring_all_to_front_action);
     cx.on_action(activate_window_action);
     cx.on_action(open_file_action);

@@ -103,6 +103,7 @@ impl SearchableDropdown {
                 closed_label: None,
             })
             .collect();
+
         self.current = current;
         self
     }
@@ -118,6 +119,7 @@ impl SearchableDropdown {
                 closed_label: Some(name.into()),
             },
         );
+
         self
     }
 }
@@ -138,6 +140,7 @@ impl RenderOnce for SearchableDropdown {
                 },
             );
         }
+
         let select = self.select;
         let holder = window.use_keyed_state(self.id, cx, |window, cx| {
             let state = cx.new(|cx| SelectState::new(Options::new(Vec::new()), None, window, cx).searchable(true));
@@ -150,12 +153,14 @@ impl RenderOnce for SearchableDropdown {
                     }
                 },
             );
+
             SelectHolder {
                 select: state,
                 options: Vec::new(),
                 _subscription: subscription,
             }
         });
+
         let state = holder.read(cx).select.clone();
         let options_changed = holder.read(cx).options != self.options;
         if options_changed || state.read(cx).selected_value() != Some(&self.current) {
@@ -163,8 +168,10 @@ impl RenderOnce for SearchableDropdown {
                 if options_changed {
                     state.set_items(Options::new(self.options.clone()), window, cx);
                 }
+
                 state.set_selected_value(&self.current, window, cx);
             });
+
             holder.update(cx, |holder, _| holder.options = self.options);
         }
 

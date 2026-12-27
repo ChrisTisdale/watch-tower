@@ -47,6 +47,7 @@ pub fn targeting(cx: &App) -> Option<Targeting> {
     {
         cx.try_global::<stand_in::System>()?.targeting
     }
+
     #[cfg(not(test))]
     if cfg!(target_os = "macos") {
         Some(Targeting::ByPosition)
@@ -74,6 +75,7 @@ pub fn at(position: Point<Pixels>, source: &Window, cx: &mut App) -> Option<Targ
     if targeting(cx) == Some(Targeting::Confirmed) {
         return last_active_at(on_screen(position, source), source, cx);
     }
+
     let (target, bounds) = by_position(position, source, cx)?;
     is_uncovered(bounds, cx).then_some(target)
 }
@@ -91,6 +93,7 @@ pub fn at_release(
     if targeting(cx) == Some(Targeting::Confirmed) {
         return at(position, source, cx);
     }
+
     let (target, bounds) = by_position(position, source, cx)?;
     (last == Some(target.window) || is_uncovered(bounds, cx)).then_some(target)
 }
@@ -99,6 +102,7 @@ fn by_position(position: Point<Pixels>, source: &Window, cx: &mut App) -> Option
     if targeting(cx) != Some(Targeting::ByPosition) {
         return None;
     }
+
     // Bounds are relative to each window's own display, and nothing tells how
     // the displays are arranged.
     let display = source.display(cx)?;
@@ -107,6 +111,7 @@ fn by_position(position: Point<Pixels>, source: &Window, cx: &mut App) -> Option
         trace!("The pointer is on another display");
         return None;
     }
+
     let own = source.window_handle();
     let windows: Vec<_> = front_to_back(cx)
         .into_iter()
@@ -118,13 +123,16 @@ fn by_position(position: Point<Pixels>, source: &Window, cx: &mut App) -> Option
                     (display, window.bounds())
                 })
                 .ok()?;
+
             (on == Some(display.id())).then_some((window, bounds))
         })
         .collect();
+
     let (window, bounds) = frontmost_at(&windows, pointer)?;
     let is_main = main_windows::open_windows(cx)
         .iter()
         .any(|open| open.handle == window);
+
     is_main.then(|| {
         let position = pointer - bounds.origin;
         (Target { window, position }, bounds)
@@ -150,6 +158,7 @@ fn last_active_at(pointer: Point<ScaledPixels>, source: &Window, cx: &mut App) -
                 .map(|(bounds, scale)| (window, bounds, scale))
         })
         .collect();
+
     let (window, position) = first_on_screen_at(&windows, pointer)?;
     Some(Target { window, position })
 }
@@ -168,6 +177,7 @@ fn first_on_screen_at<W: Copy>(
                 px(position.x.as_f32() / scale),
                 px(position.y.as_f32() / scale),
             );
+
             (window, position)
         })
 }
@@ -177,6 +187,7 @@ pub fn open_to_drop_at(position: Point<Pixels>, source: &Window, cx: &mut App) -
         let has_dialog = target
             .window
             .update(cx, |_, window, cx| window.has_active_dialog(cx));
+
         matches!(has_dialog, Ok(false))
     })
 }
@@ -219,8 +230,10 @@ fn move_pointer(Target { window, position }: Target, cx: &mut App) {
             pressed_button: Some(MouseButton::Left),
             modifiers: Modifiers::default(),
         };
+
         window.dispatch_event(PlatformInput::MouseMove(event), cx);
     });
+
     if moved.is_err() {
         trace!("The window a tab is dragged over has closed");
     }
@@ -244,10 +257,12 @@ fn is_uncovered(bounds: Bounds<Pixels>, _: &App) -> bool {
         trace!("Another application's window is at the pointer");
         return false;
     };
+
     let is_same = is_nearly(bounds, [found.x, found.y, found.width, found.height]);
     if !is_same {
         trace!(?found, ?bounds, "Another window is at the pointer");
     }
+
     is_same
 }
 
@@ -317,6 +332,7 @@ mod tests {
             ("front", rect(0.0, 0.0, 200.0, 200.0)),
             ("back", rect(100.0, 100.0, 200.0, 200.0)),
         ];
+
         let window = frontmost_at(&windows, point(px(x), px(y))).map(|(window, _)| window);
         assert_eq!(window, found);
     }

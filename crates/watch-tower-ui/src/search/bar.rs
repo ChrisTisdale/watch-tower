@@ -100,6 +100,7 @@ impl NewMatches {
         if self.count == 0 {
             return None;
         }
+
         let theme = cx.theme();
         Some(
             div()
@@ -152,6 +153,7 @@ impl QueryField<'_> {
             CountTone::Warning => ensure_contrast(theme.warning, theme.background, MIN_TEXT_CONTRAST),
             CountTone::Danger => ensure_contrast(theme.danger, theme.background, MIN_TEXT_CONTRAST),
         };
+
         let count_width = if window.viewport_size().width < NARROW_WINDOW_WIDTH {
             NARROW_MATCH_COUNT_WIDTH
         } else {
@@ -231,6 +233,7 @@ pub fn all_files_toggle(scope: SearchScope, on: Toggle, window: &Window, cx: &Ap
             translate!("search-all-files")
         })
         .accessibility_label(translate!("search-all-files-label"));
+
     if on.is_on() {
         button.tooltip(translate!("search-all-files-off-tooltip"))
     } else {

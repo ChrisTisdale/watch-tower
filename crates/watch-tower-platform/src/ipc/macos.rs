@@ -111,6 +111,7 @@ fn peer_user(stream: &UnixStream) -> io::Result<libc::uid_t> {
     if unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) } != 0 {
         return Err(io::Error::last_os_error());
     }
+
     Ok(uid)
 }
 
@@ -133,10 +134,12 @@ fn user_dir_from_tmpdir() -> Option<PathBuf> {
     if tmp.file_name()? != "T" {
         return None;
     }
+
     let parent = tmp.parent()?;
     if !(parent.starts_with("/var/folders") || parent.starts_with("/private/var/folders")) {
         return None;
     }
+
     let dir = parent.join("0");
     let metadata = fs::symlink_metadata(&dir).ok()?;
     (metadata.is_dir() && metadata.uid() == this_user()).then_some(dir)
@@ -156,11 +159,13 @@ fn confstr_user_dir() -> io::Result<PathBuf> {
             buf.len(),
         )
     };
+
     if needed == 0 || needed > buf.len() {
         return Err(io::Error::other(
             "the user's temporary directory is unknown",
         ));
     }
+
     let dir = CStr::from_bytes_until_nul(&buf).map_err(io::Error::other)?;
     Ok(PathBuf::from(OsStr::from_bytes(dir.to_bytes())))
 }
@@ -173,6 +178,7 @@ fn private_directory(dir: &Path) -> io::Result<()> {
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
         Err(err) => return Err(err),
     }
+
     let metadata = fs::symlink_metadata(dir)?;
     let mode = metadata.permissions().mode() & 0o777;
     if !metadata.is_dir() || metadata.uid() != this_user() || mode != 0o700 {
@@ -181,6 +187,7 @@ fn private_directory(dir: &Path) -> io::Result<()> {
             format!("{} isn't a private directory of this user", dir.display()),
         ));
     }
+
     Ok(())
 }
 
@@ -197,23 +204,27 @@ pub fn bind(name: &EndpointName) -> io::Result<Bind> {
     if let Some(dir) = lock_path.parent() {
         private_directory(dir)?;
     }
+
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(&lock_path)?;
+
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(Bind::AlreadyRunning),
         Err(TryLockError::Error(err)) => return Err(err),
     }
+
     // Only the holder of the lock may do this, so the socket is a leftover.
     match fs::remove_file(&socket) {
         Ok(()) => debug!(socket = %socket.display(), "Removed the socket of an earlier server"),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(err),
     }
+
     let listener = UnixListener::bind(&socket)?;
     Ok(Bind::Bound(super::Listener(Listener {
         listener,
@@ -232,6 +243,7 @@ pub fn connect(name: &EndpointName, deadline: Instant) -> Result<Connection, Con
     if Instant::now() >= deadline {
         return Err(ConnectError::TimedOut);
     }
+
     match UnixStream::connect(&socket) {
         Ok(stream) => Ok(Connection(unix::Connection::new(stream))),
         Err(err)
@@ -279,6 +291,7 @@ mod tests {
             .mode(0o755)
             .create(&dir)
             .expect("create");
+
         assert!(private_directory(&dir).is_err());
         let link = tmp.path().join("link");
         let target = tmp.path().join("target");
@@ -286,6 +299,7 @@ mod tests {
             .mode(0o700)
             .create(&target)
             .expect("create");
+
         std::os::unix::fs::symlink(&target, &link).expect("link");
         assert!(private_directory(&link).is_err(), "a link isn't followed");
     }
@@ -298,15 +312,18 @@ mod tests {
         if let Some(dir) = socket.parent() {
             private_directory(dir).expect("private");
         }
+
         fs::remove_file(&socket).ok();
         drop(UnixListener::bind(&socket).expect("leftover"));
         assert!(matches!(
             connect(&name, Instant::now() + std::time::Duration::from_secs(1)),
             Err(ConnectError::NoServer)
         ));
+
         let Bind::Bound(listener) = bind(&name).expect("bind") else {
             panic!("already running");
         };
+
         assert!(connect(&name, Instant::now() + std::time::Duration::from_secs(1)).is_ok());
         listener.closer().close();
     }

@@ -59,6 +59,7 @@ impl ColorChoice {
         let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
             return Self::None;
         };
+
         match parse_rule_color(value) {
             Some(RuleColor::Theme { token, percent }) => Self::Theme(token, percent),
             _ => Self::Custom,
@@ -90,6 +91,7 @@ impl RulePreview {
             enabled: true,
             ..rule.clone()
         });
+
         let error = compiled.as_ref().err().map(PatternError::message);
         let compiled = compiled.ok();
         Self {
@@ -104,12 +106,14 @@ fn preview_line(rule: &HighlightRuleConfig, compiled: Option<&CompiledHighlightR
     if let Some(line) = compiled.and_then(|compiled| PREVIEW_SAMPLES.iter().find(|line| compiled.matches(line))) {
         return (*line).to_owned();
     }
+
     if rule.match_options.is_regex.is_off() && !rule.pattern.trim().is_empty() {
         return format!(
             "2026-12-04T09:00:31Z INFO  [app] {} id=42",
             rule.pattern.trim()
         );
     }
+
     PREVIEW_SAMPLES[0].to_owned()
 }
 
@@ -269,6 +273,7 @@ impl HighlightRulesEditor {
             bold: false,
             scope: HighlightScope::Row,
         });
+
         AppState::update(cx, Changed::HIGHLIGHT, |config| {
             config.highlight_rules = all;
         });
@@ -279,6 +284,7 @@ impl HighlightRulesEditor {
         let Some(ix) = all.iter().position(|r| r.id == rule_id) else {
             return;
         };
+
         let removed = all.remove(ix);
         debug!(rule_id = %removed.id, "Deleting a highlight rule");
         let neighbor = all.get(ix).or_else(|| all.last());
@@ -286,6 +292,7 @@ impl HighlightRulesEditor {
         AppState::update(cx, Changed::HIGHLIGHT, |config| {
             config.highlight_rules = all;
         });
+
         let message = translate!("settings-rule-deleted", { "name" => removed.display_name() });
         Notice::plain(message)
             .with_timeout(NoticeTimeout::Never)
@@ -338,12 +345,14 @@ impl HighlightRulesEditor {
                             .default_value(value)
                             .placeholder(placeholder)
                     });
+
                     let subscription = cx.subscribe(&input, move |_, input, event: &InputEvent, cx| {
                         if matches!(event, InputEvent::Change) {
                             let new_value = input.read(cx).value().to_string();
                             update_rule(&rule_id, cx, |rule| apply(rule, new_value));
                         }
                     });
+
                     RuleInputHolder {
                         input,
                         _subscription: subscription,
@@ -351,6 +360,7 @@ impl HighlightRulesEditor {
                 }
             },
         );
+
         holder.update(cx, |holder, cx| {
             if holder.input.read(cx).value() != value {
                 holder.input.update(cx, |input, cx| {
@@ -358,6 +368,7 @@ impl HighlightRulesEditor {
                 });
             }
         });
+
         holder
     }
 
@@ -372,12 +383,14 @@ impl HighlightRulesEditor {
         } else {
             "background"
         };
+
         let value = if foreground {
             rule.foreground.clone()
         } else {
             rule.background.clone()
         }
         .unwrap_or_default();
+
         let holder = window.use_keyed_state(
             SharedString::from(format!("highlight-rule-{field}-{}", rule.id)),
             cx,
@@ -394,11 +407,13 @@ impl HighlightRulesEditor {
                             state
                         }
                     });
+
                     let input = cx.new(|cx| {
                         InputState::new(window, cx)
                             .default_value(value)
                             .placeholder("#RRGGBB")
                     });
+
                     let input_picker = picker.clone();
                     let input_rule_id = rule_id.clone();
                     let input_subscription = cx.subscribe_in(
@@ -411,10 +426,12 @@ impl HighlightRulesEditor {
                                     input_picker.update(cx, |picker, cx| picker.set_value(color, window, cx));
                                     set_color(&input_rule_id, foreground, Some(value), cx);
                                 }
+
                                 cx.refresh_windows();
                             }
                         },
                     );
+
                     let picker_input = input.clone();
                     let picker_subscription = cx.subscribe_in(
                         &picker,
@@ -429,6 +446,7 @@ impl HighlightRulesEditor {
                             }
                         },
                     );
+
                     RuleColorHolder {
                         input,
                         picker,
@@ -437,6 +455,7 @@ impl HighlightRulesEditor {
                 }
             },
         );
+
         holder.update(cx, |holder, cx| {
             if let Some(color) = fixed_color(&value)
                 && holder.input.read(cx).value().trim() != value
@@ -444,11 +463,13 @@ impl HighlightRulesEditor {
                 holder
                     .input
                     .update(cx, |input, cx| input.set_value(value.clone(), window, cx));
+
                 holder
                     .picker
                     .update(cx, |picker, cx| picker.set_value(color, window, cx));
             }
         });
+
         holder
     }
 
@@ -469,6 +490,7 @@ impl HighlightRulesEditor {
                     *open = !*open;
                     cx.notify();
                 });
+
                 window.refresh();
             })
     }
@@ -579,6 +601,7 @@ impl HighlightRulesEditor {
             cx,
             |_, _| false,
         );
+
         let is_expanded = *expanded.read(cx);
         let name = Self::text_holder(
             rule,
@@ -589,6 +612,7 @@ impl HighlightRulesEditor {
             window,
             cx,
         );
+
         let pattern = Self::text_holder(
             rule,
             "pattern",
@@ -598,6 +622,7 @@ impl HighlightRulesEditor {
             window,
             cx,
         );
+
         let name_input = name.read(cx).input.clone();
         if focus.read(cx).as_ref() == Some(&rule.id) {
             focus.write(cx, None);
@@ -606,11 +631,13 @@ impl HighlightRulesEditor {
                 input.update(cx, |input, cx| input.focus(window, cx));
             });
         }
+
         let RulePreview {
             line: preview,
             rules: preview_rules,
             error,
         } = RulePreview::of(rule);
+
         let theme = cx.theme();
         let mono = theme.mono_font_family.clone();
         let border = theme.border;
@@ -719,6 +746,7 @@ impl HighlightRulesEditor {
                     .on_click(move |_, _, cx| update_rule(&id, cx, |rule| rule.bold = !rule.bold)),
             )
             .into_any_element();
+
         v_flex()
             .pl(DETAIL_INDENT)
             .pt_1()
@@ -771,6 +799,7 @@ impl HighlightRulesEditor {
         } else {
             rule.background.clone()
         };
+
         let choice = ColorChoice::of(value.as_deref());
         let palette = HighlightPalette::from_theme(cx.theme());
         let id = rule.id.clone();
@@ -779,6 +808,7 @@ impl HighlightRulesEditor {
             _ if foreground => 100,
             _ => DEFAULT_TINT_OPACITY,
         };
+
         let chip_label = |color: &str| {
             translate!("settings-rule-color-label", {
                 "field" => color_field(foreground),
@@ -786,6 +816,7 @@ impl HighlightRulesEditor {
                 "rule" => isolate(&rule.display_name()),
             })
         };
+
         let chip_id = |name: &str| SharedString::from(format!("rule-{field}-{name}-{}", rule.id));
 
         let mut chips = h_flex().gap_1().flex_wrap().items_center().child(
@@ -801,12 +832,14 @@ impl HighlightRulesEditor {
                 move |_, _, cx| set_color(&id, foreground, None, cx)
             }),
         );
+
         for token in ThemeColorToken::CHOICES {
             let selected = matches!(choice, ColorChoice::Theme(t, _) if t == token);
             let swatch = palette.resolve(RuleColor::Theme {
                 token,
                 percent: 100,
             });
+
             let label = token_label(token);
             let id = id.clone();
             chips = chips.child(
@@ -820,10 +853,12 @@ impl HighlightRulesEditor {
                     }),
             );
         }
+
         let resolved = value
             .as_deref()
             .and_then(parse_rule_color)
             .map(|color| palette.resolve(color));
+
         chips = chips.child(
             toggle_button(
                 Button::new(chip_id("custom")),
@@ -854,6 +889,7 @@ impl HighlightRulesEditor {
                 let invalid = value
                     .as_deref()
                     .is_some_and(|v| parse_rule_color(v).is_none());
+
                 column.child(Self::render_custom_color(
                     rule, foreground, invalid, window, cx,
                 ))
@@ -869,6 +905,7 @@ impl HighlightRulesEditor {
                 .mr_1()
                 .child(text!(translate!("settings-rule-opacity"))),
         );
+
         for option in TINT_OPACITIES {
             let id = rule.id.clone();
             opacities = opacities.child(
@@ -887,6 +924,7 @@ impl HighlightRulesEditor {
                 }),
             );
         }
+
         let rule_id = rule.id.clone();
         opacities
             .child(
@@ -1049,6 +1087,7 @@ mod tests {
                 );
             }
         }
+
         assert_eq!(
             theme_color_value(ThemeColorToken::Danger, 100),
             "theme:danger"

@@ -195,10 +195,12 @@ pub fn init(cx: &mut App) {
         windows
             .by_activity
             .retain(|window| window.window_id() != id);
+
         // Tells the clients that waited for this window or its tabs.
         windows
             .waiters
             .retain_mut(|waiter| waiter.waits_for.window_closed(id));
+
         // Quitting doesn't come here, so the windows open then stay saved.
         let key = windows.keys.remove(&id);
         windows.views.remove(&id);
@@ -206,15 +208,18 @@ pub fn init(cx: &mut App) {
         windows
             .open
             .retain(|window| window.handle.window_id() != id);
+
         let open = windows.open.len();
         if open != before {
             update_menu(cx);
             drop_target::windows_changed(cx);
         }
+
         if let Some(key) = key {
             info!(window = %key, open, "Closed a window");
             SessionStore::global(cx).update(cx, |session, _| session.remove_window(key));
         }
+
         quit_if_unused(cx);
     })
     .detach();
@@ -230,6 +235,7 @@ pub fn add(window: AnyWindowHandle, key: WindowKey, view: WeakEntity<WatchTower>
         handle: window,
         title: translate!("app-title"),
     });
+
     mark_active(window, cx);
     update_menu(cx);
     drop_target::windows_changed(cx);
@@ -242,12 +248,14 @@ pub fn close(window: AnyWindowHandle, cx: &mut App) {
         .try_global::<MainWindows>()
         .and_then(|windows| windows.views.get(&window.window_id()))
         .and_then(WeakEntity::upgrade);
+
     let closed = window.update(cx, |_, window, cx| {
         let may_close = view.is_none_or(|view| view.update(cx, |view, cx| view.may_close(window, cx)));
         if may_close {
             window.remove_window();
         }
     });
+
     if let Err(err) = closed {
         debug!(error = error_field(&*err), "Couldn't close the window");
     }
@@ -268,14 +276,17 @@ pub fn set_title(window: AnyWindowHandle, title: &str, cx: &mut App) {
     let changed = open_windows(cx)
         .iter()
         .any(|open| open.handle == window && open.title != title);
+
     if !changed {
         return;
     }
+
     for open in &mut cx.global_mut::<MainWindows>().open {
         if open.handle == window {
             title.clone_into(&mut open.title);
         }
     }
+
     update_menu(cx);
 }
 
@@ -317,6 +328,7 @@ pub fn drop_on(target: Target, source: &MoveSource, cx: &mut App) {
         .try_global::<MainWindows>()
         .and_then(|windows| windows.views.get(&target.window.window_id()))
         .and_then(WeakEntity::upgrade);
+
     let dropped = target.window.update(cx, |_, window, cx| {
         if let Some(view) = view {
             view.update(cx, |view, cx| {
@@ -324,6 +336,7 @@ pub fn drop_on(target: Target, source: &MoveSource, cx: &mut App) {
             });
         }
     });
+
     if dropped.is_err() {
         debug!("The window a tab was dropped on has closed");
     }
@@ -343,11 +356,13 @@ fn open_tabs(cx: &App) -> (usize, usize) {
     let Some(windows) = cx.try_global::<MainWindows>() else {
         return (0, 0);
     };
+
     let views: Vec<_> = windows
         .views
         .values()
         .filter_map(WeakEntity::upgrade)
         .collect();
+
     let tabs = views.iter().map(|view| view.read(cx).tab_count()).sum();
     (views.len(), tabs)
 }
@@ -357,6 +372,7 @@ fn quit_asks(tabs: usize, cx: &App) -> bool {
     if tabs < 2 {
         return false;
     }
+
     let config = AppState::config(cx);
     config
         .windows
@@ -374,16 +390,19 @@ pub fn quit(cx: &mut App) {
         end(cx);
         return;
     };
+
     let main_windows = cx.global_mut::<MainWindows>();
     if main_windows.confirming_quit {
         return;
     }
+
     main_windows.confirming_quit = true;
     info!(windows, tabs, "Asking before quitting");
     let description = match AppState::config(cx).startup.session_restore {
         SessionRestore::PreviousWindows => translate!("quit-description-restored"),
         SessionRestore::EmptyWindow => translate!("quit-description"),
     };
+
     let asked = window.update(cx, |_, window, cx| {
         window.activate_window();
         window.open_alert_dialog(cx, move |alert, _, _| {
@@ -400,11 +419,13 @@ pub fn quit(cx: &mut App) {
                 .on_close(|_, _, cx| cx.global_mut::<MainWindows>().confirming_quit = false)
         });
     });
+
     if let Err(err) = asked {
         warn!(
             error = error_field(&*err),
             "Couldn't ask before quitting; quitting"
         );
+
         end(cx);
     }
 }
@@ -449,6 +470,7 @@ fn end(cx: &App) {
     {
         server.shut_down();
     }
+
     cx.quit();
 }
 
@@ -479,6 +501,7 @@ pub fn quit_if_idle_later(cx: &App) {
         cx.background_executor()
             .timer(watch_tower_ipc::limits::IDLE)
             .await;
+
         cx.update(|cx| {
             if !cx.global::<MainWindows>().started && is_unused(cx) {
                 info!("Started for a client that never came; quitting");
@@ -516,6 +539,7 @@ fn startup_windows(cx: &mut App) -> Vec<SavedWindow> {
         MissingRecentFiles::Keep => {}
         MissingRecentFiles::RemoveOnStartup => SessionStore::remove_missing_recent(cx),
     }
+
     let saved = SessionStore::global(cx).update(cx, |session, _| session.take_windows());
     match AppState::config(cx).startup.session_restore {
         SessionRestore::PreviousWindows => saved,
@@ -526,6 +550,7 @@ fn startup_windows(cx: &mut App) -> Vec<SavedWindow> {
                     "Not restoring the windows of the last run, as set"
                 );
             }
+
             Vec::new()
         }
     }
@@ -538,12 +563,14 @@ fn restore(saved: Vec<SavedWindow>, mut files: Option<StartupFiles>, mut pending
         windows = saved.len(),
         "Restoring the windows of the last run"
     );
+
     let last = saved.len().saturating_sub(1);
     for (ix, window) in saved.into_iter().enumerate() {
         let placement = match window.geometry.clone() {
             Some(geometry) => saved_placement(geometry, window.display.as_deref(), cx),
             None => placement(cx),
         };
+
         // The last one was in front; files and a request that started this
         // go to it.
         let (files, joins) = if ix == last {
@@ -551,6 +578,7 @@ fn restore(saved: Vec<SavedWindow>, mut files: Option<StartupFiles>, mut pending
         } else {
             (None, Vec::new())
         };
+
         open_at(
             placement,
             Content::Saved(Box::new(window), files),
@@ -566,6 +594,7 @@ pub fn reopen(cx: &mut App) {
     let none_open = cx
         .try_global::<MainWindows>()
         .is_some_and(|windows| windows.open.is_empty() && windows.opening.is_empty());
+
     if none_open {
         info!("Reopening a window");
         let files = StartupFiles::new(Vec::new(), cx);
@@ -603,9 +632,11 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
                     cx,
                 );
             }
+
             return;
         }
     }
+
     if !request.new_window && !files.is_empty() {
         let target = most_recent(cx).and_then(|handle| {
             let view = cx
@@ -613,8 +644,10 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
                 .views
                 .get(&handle.window_id())?
                 .clone();
+
             Some((handle, view))
         });
+
         // As with files dropped on a window, a window without tabs takes them
         // even when they are set to open in a window of their own.
         let target = target.filter(|(_, view)| {
@@ -623,10 +656,12 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
                     .upgrade()
                     .is_some_and(|view| view.read(cx).tab_count() == 0)
         });
+
         if let Some((handle, view)) = target {
             let opened = handle.update(cx, |_, window, cx| {
                 view.update(cx, |this, cx| this.open_resolved_files(files, window, cx))
             });
+
             if let Ok(Ok(tabs)) = opened {
                 let token = request.activation_token.clone();
                 add_waiter(handle.window_id(), tabs, request.opened(), cx);
@@ -634,8 +669,10 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
             } else {
                 request.window_failed("the window closed");
             }
+
             return;
         }
+
         let joins = cx
             .global::<MainWindows>()
             .opening
@@ -643,6 +680,7 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
             .rev()
             .map(|(_, joins)| Rc::clone(joins))
             .find(|joins| joins.borrow().is_some());
+
         if in_new_tab
             && let Some(joins) = joins
             && let Some(waiting) = joins.borrow_mut().as_mut()
@@ -652,6 +690,7 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
             return;
         }
     }
+
     let placement = placement(cx);
     open_at(
         placement,
@@ -667,12 +706,14 @@ fn add_waiter(window: WindowId, tabs: Vec<EntityId>, guard: WaitGuard, cx: &mut 
     if !guard.is_waited_on() {
         return;
     }
+
     debug!(tabs = tabs.len(), "A client waits for its tabs to close");
     let waits_for = if tabs.is_empty() {
         WaitsFor::Window(window)
     } else {
         WaitsFor::Tabs(tabs.into_iter().map(|tab| (window, tab)).collect())
     };
+
     cx.global_mut::<MainWindows>().waiters.push(Waiter {
         waits_for,
         _guard: guard,
@@ -685,11 +726,13 @@ pub fn tabs_changed(window: WindowId, open: &HashSet<EntityId>, cx: &mut App) {
     if !cx.has_global::<MainWindows>() {
         return;
     }
+
     cx.global_mut::<MainWindows>().waiters.retain_mut(|waiter| {
         let waits = waiter.waits_for.tabs_changed(window, open);
         if !waits {
             debug!("The tabs a client waited for are closed");
         }
+
         waits
     });
 }
@@ -712,6 +755,7 @@ fn raise(handle: AnyWindowHandle, token: Option<String>, cx: &mut App) {
         let activated = handle.update(cx, |_, window, _| {
             watch_tower_platform::activate_with_token(window, &token)
         });
+
         match activated {
             Ok(Ok(true)) => debug!("Asked the compositor to activate the window"),
             Ok(Ok(false)) => trace!("The activation token isn't used here"),
@@ -722,6 +766,7 @@ fn raise(handle: AnyWindowHandle, token: Option<String>, cx: &mut App) {
             Err(_) => trace!("The window closed before it could be activated"),
         }
     }
+
     cx.spawn(async move |cx| {
         cx.background_executor().timer(ATTENTION_DELAY).await;
         cx.update(|cx| {
@@ -731,6 +776,7 @@ fn raise(handle: AnyWindowHandle, token: Option<String>, cx: &mut App) {
                     window.request_attention();
                 }
             });
+
             if asked.is_err() {
                 trace!("The window closed before it could ask for attention");
             }
@@ -745,6 +791,7 @@ fn finish_requests(pending: Vec<Pending>, window: &Window, cx: &mut Context<Watc
     if pending.is_empty() {
         return;
     }
+
     cx.defer_in(window, move |this, window, cx| {
         let handle = window.window_handle();
         // A token is used once, so the newest request's is the one to use.
@@ -754,6 +801,7 @@ fn finish_requests(pending: Vec<Pending>, window: &Window, cx: &mut Context<Watc
             token = request.activation_token.clone().or(token);
             add_waiter(handle.window_id(), tabs, request.opened(), cx);
         }
+
         cx.defer(move |cx| raise(handle, token, cx));
     });
 }
@@ -774,6 +822,7 @@ pub fn open_moved(tab: MovedTab, released: Option<Released>, cx: &mut App) {
     let placement = released
         .and_then(|released| released_placement(released, cx))
         .unwrap_or_else(|| placement(cx));
+
     open_at(placement, Content::Moved(tab), Vec::new(), cx);
 }
 
@@ -790,6 +839,7 @@ fn open_window(
             std::io::Error::other("no window, as the test asked").into()
         ));
     }
+
     gpui_kit::open_window(options, cx, build)
 }
 
@@ -814,6 +864,7 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
             Content::Saved(window, _) => SavedWindow::clone(window),
         }
     };
+
     let key = SessionStore::global(cx).update(cx, |session, _| session.add_window(saved));
     // macOS animates maximizing a window that is on screen, which takes about
     // a third of a second. A hidden one changes size at once, so show it after.
@@ -833,15 +884,18 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
         icon: app_icon::window_icon(),
         ..Default::default()
     };
+
     let moved_from = match &content {
         Content::Moved(tab) => Some(tab.source().clone()),
         Content::Files(_) | Content::Saved(..) => None,
     };
+
     let opening = open_window(options, cx, move |window, cx| {
         if show_after_maximizing {
             // GPUI has already queued the maximizing, and this is queued behind it.
             window.activate_window();
         }
+
         // From now on, requests no longer join this window but find it open.
         let pending = joined.borrow_mut().take().unwrap_or_default();
         cx.new(|cx| {
@@ -854,33 +908,40 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
                     if let Some(layout) = saved.layout {
                         WatchTower::restore_layout(layout, saved.all_files, window, cx);
                     }
+
                     if let Some(files) = files {
                         WatchTower::open_startup_files(files, window, cx);
                     }
                 }
             }
+
             finish_requests(pending, window, cx);
             watch_tower
         })
     });
+
     cx.spawn(async move |cx| {
         let result = opening.await;
         cx.update(|cx| {
             cx.global_mut::<MainWindows>()
                 .opening
                 .retain(|(id, _)| *id != opening_id);
+
             if result.is_ok() {
                 info!(window = %key, "Opened a window");
             }
+
             if let Err(err) = &result {
                 error!(error = error_field(&**err), "Couldn't open a main window");
                 for (_, request) in joins.borrow_mut().take().unwrap_or_default() {
                     request.window_failed("the window couldn't be opened");
                 }
+
                 SessionStore::global(cx).update(cx, |session, _| session.remove_window(key));
                 if let Some(source) = moved_from {
                     source.move_failed(cx);
                 }
+
                 if is_unused(cx) && cx.global::<MainWindows>().server.is_none() {
                     // Without a window there is nothing to show the error in, and on
                     // macOS quitting doesn't return to `main`, so report it and exit.
@@ -889,6 +950,7 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
                     std::process::exit(1);
                 }
             }
+
             quit_if_unused(cx);
         });
     })
@@ -910,6 +972,7 @@ fn recent_window(cx: &mut App) -> Option<RecentWindow> {
                 Some(saved) if window.is_maximized() => saved.bounds(),
                 _ => window.window_bounds().get_bounds(),
             };
+
             RecentWindow {
                 bounds,
                 display: window.display(cx),
@@ -928,12 +991,14 @@ fn placement(cx: &mut App) -> Placement {
             display: display.map(|display| display.id()),
         };
     }
+
     let saved = SessionStore::global(cx).read(cx).state().window.clone();
     let bounds = match saved {
         Some(saved) if saved.maximized => WindowBounds::Maximized(saved.bounds()),
         Some(saved) => WindowBounds::Windowed(WindowGeometry::bounds(saved)),
         None => WindowBounds::Windowed(default_window_bounds(None, cx)),
     };
+
     Placement {
         bounds,
         display: None,
@@ -953,6 +1018,7 @@ fn released_placement(released: Released, cx: &mut App) -> Option<Placement> {
             .iter()
             .map(|display| Screen::of(&**display))
             .collect();
+
         placed_among_displays(bounds, released.pointer, &screens)
     }
 }
@@ -966,6 +1032,7 @@ fn placed_from_display(bounds: Bounds<Pixels>, pointer: Point<Pixels>, own: Scre
     } else {
         bounds
     };
+
     Placement {
         bounds: WindowBounds::Windowed(bounds),
         display: Some(own.id),
@@ -976,6 +1043,7 @@ fn placed_among_displays(bounds: Bounds<Pixels>, pointer: Point<Pixels>, screens
     let screen = screens
         .iter()
         .find(|screen| screen.bounds.contains(&pointer))?;
+
     Some(Placement {
         bounds: WindowBounds::Windowed(kept_inside(bounds, screen.visible)),
         display: Some(screen.id),
@@ -1000,12 +1068,14 @@ fn saved_placement(geometry: WindowGeometry, display: Option<&str>, cx: &App) ->
         .displays()
         .into_iter()
         .find(|found| display.is_some() && display_uuid(&**found).as_deref() == display);
+
     let maximized = geometry.maximized;
     let bounds = if display.is_some() && found.is_none() {
         default_window_bounds(None, cx)
     } else {
         geometry.bounds()
     };
+
     Placement {
         bounds: if maximized {
             WindowBounds::Maximized(bounds)
@@ -1023,9 +1093,11 @@ fn cascaded(bounds: Bounds<Pixels>, visible: Option<Bounds<Pixels>>) -> Bounds<P
         bounds.origin + point(CASCADE_OFFSET, CASCADE_OFFSET),
         bounds.size,
     );
+
     let Some(visible) = visible else {
         return moved;
     };
+
     let size = moved.size.min(&visible.size);
     let fits = moved.right() <= visible.right() && moved.bottom() <= visible.bottom();
     Bounds::new(if fits { moved.origin } else { visible.origin }, size)
@@ -1058,6 +1130,7 @@ mod tests {
             let files = StartupFiles::new(files, cx);
             open(files, cx);
         });
+
         cx.run_until_parked();
         cx.update(|cx| most_recent(cx)).expect("a window opened")
     }
@@ -1066,6 +1139,7 @@ mod tests {
         window
             .update(cx, |_, window, _| window.activate_window())
             .expect("the window is open");
+
         cx.run_until_parked();
     }
 
@@ -1073,6 +1147,7 @@ mod tests {
         window
             .update(cx, |_, window, _| window.remove_window())
             .expect("the window is open");
+
         cx.run_until_parked();
     }
 
@@ -1086,6 +1161,7 @@ mod tests {
             let files = StartupFiles::new(Vec::new(), &app);
             open(files, &mut app);
         }
+
         cx.run_until_parked();
         assert_eq!(cx.windows().len(), 1);
     }
@@ -1111,6 +1187,7 @@ mod tests {
                     .collect()
             })
         };
+
         assert_eq!(listed(cx), [first, second], "the list keeps its order");
 
         cx.dispatch_action(second, ActivateWindow { window: first });
@@ -1136,8 +1213,10 @@ mod tests {
             second
                 .update(cx, |_, window, _| window.remove_window())
                 .expect("the window is open");
+
             assert!(!is_unused(cx), "a window is being opened");
         });
+
         cx.run_until_parked();
         assert!(!cx.update(|cx| is_unused(cx)));
 
@@ -1186,6 +1265,7 @@ mod tests {
         for log in &logs {
             std::fs::write(log, "one\n").expect("write the log");
         }
+
         // Files are watched from threads of their own.
         cx.executor().allow_parking();
         let state_dir = tmp.path().join("state");
@@ -1201,6 +1281,7 @@ mod tests {
                 .recent_files
                 .clone()
         });
+
         assert_eq!(recent, expected);
         let titles: Vec<String> = cx.update(|cx| {
             open_windows(cx)
@@ -1208,6 +1289,7 @@ mod tests {
                 .map(|window| window.title.clone())
                 .collect()
         });
+
         assert_eq!(titles.len(), 2);
         assert!(titles[0].contains("a.log"), "{titles:?}");
         assert!(titles[1].contains("b.log"), "{titles:?}");
@@ -1280,17 +1362,20 @@ mod tests {
             titles[1].contains("b.log"),
             "the same tab is shown: {titles:?}"
         );
+
         second.update(|cx| {
             let session = SessionStore::global(cx).read(cx).state();
             assert_eq!(
                 session.recent_files, recent,
                 "restoring a file isn't using it"
             );
+
             let layout = session.windows[1].layout.as_ref().expect("it has tabs");
             let tabs = &layout.center.children[0];
             assert_eq!(tabs.children.len(), 3);
             assert_eq!(tabs.info.active_index(), Some(1));
         });
+
         let window = second.update(|cx| most_recent(cx)).expect("restored");
         second.dispatch_action(window, crate::commands::actions::OpenRecentFile { path: a });
         second.run_until_parked();
@@ -1312,9 +1397,11 @@ mod tests {
         for file in [a, b] {
             open_with(vec![file], first);
         }
+
         for window in first.windows() {
             close(window, first);
         }
+
         restart(&state_dir, Vec::new(), second);
         let titles = titles(second);
         assert_eq!(titles.len(), 1);
@@ -1339,6 +1426,7 @@ mod tests {
             |config| config.startup.session_restore = SessionRestore::EmptyWindow,
             second,
         );
+
         let titles = titles(second);
         assert_eq!(titles.len(), 1, "{titles:?}");
         assert!(!titles[0].contains(".log"), "{titles:?}");
@@ -1380,6 +1468,7 @@ mod tests {
             |config| config.windows.open_files_in = OpenFilesIn::NewWindow,
             second,
         );
+
         let titles = titles(second);
         assert_eq!(titles.len(), 3, "{titles:?}");
         assert!(titles[2].contains("c.log"), "{titles:?}");
@@ -1401,6 +1490,7 @@ mod tests {
             |config| config.startup.session_restore = SessionRestore::EmptyWindow,
             second,
         );
+
         let titles = titles(second);
         assert_eq!(titles.len(), 1, "{titles:?}");
         assert!(titles[0].contains("b.log"), "{titles:?}");
@@ -1451,6 +1541,7 @@ mod tests {
                 tab.update(cx, |tab, cx| tab.restore(searched_tab(), window, cx));
             })
             .expect("the window is open");
+
         first.run_until_parked();
         first.update(App::shutdown);
 
@@ -1460,6 +1551,7 @@ mod tests {
             |config| config.startup.restore_search = restore_search,
             second,
         );
+
         let window = second.update(|cx| most_recent(cx)).expect("restored");
         let tab = first_tab(window, second);
         second.update(|cx| tab.read(cx).saved(cx))
@@ -1497,8 +1589,10 @@ mod tests {
                     app.update(cx, |app, cx| app.split_off(ix, side, window, cx));
                 })
                 .expect("the window is open");
+
             first.run_until_parked();
         }
+
         let saved = app.read_with(first, WatchTower::file_names_by_group);
         assert_eq!(saved.len(), 3, "{saved:?}");
         first.update(App::shutdown);
@@ -1514,6 +1608,7 @@ mod tests {
             let strip = window.find("active-panel").bounds();
             (window.viewport_size().width, strip.size.width)
         });
+
         assert_eq!(strip, width, "nothing is left of the split");
     }
 
@@ -1536,11 +1631,13 @@ mod tests {
         let search = view(window, first)
             .read_with(first, |view, _| view.all_files().cloned())
             .expect("the search is open");
+
         window
             .update(first, |_, window, cx| {
                 search.update(cx, |search, cx| search.restore(searched_all(), window, cx));
             })
             .expect("the window is open");
+
         first.run_until_parked();
         first.update(App::shutdown);
 
@@ -1550,12 +1647,14 @@ mod tests {
             |config| config.startup.restore_search = restore_search,
             second,
         );
+
         let window = second.update(|cx| most_recent(cx)).expect("restored");
         assert_eq!(tab_count(window, second), 2, "it isn't a file");
         settle(second);
         let search = view(window, second)
             .read_with(second, |view, _| view.all_files().cloned())
             .expect("the search is back");
+
         second.update(|cx| {
             let session = SessionStore::global(cx).read(cx).state();
             let layout = session.windows[0].layout.as_ref().expect("it has tabs");
@@ -1634,12 +1733,14 @@ mod tests {
                 });
             })
             .expect("the window is open");
+
         cx.run_until_parked();
         assert_eq!(
             own_searches_shown(window, cx),
             [false, false, false],
             "a file opened later leaves its log the room too"
         );
+
         let empty = open_with(Vec::new(), cx);
         assert!(!all_files_on(empty, cx), "nothing to search");
     }
@@ -1670,6 +1771,7 @@ mod tests {
             },
             second,
         );
+
         let window = second.update(|cx| most_recent(cx)).expect("restored");
         (
             all_files_on(window, second),
@@ -1710,18 +1812,22 @@ mod tests {
                     .clone()
             })
         };
+
         cx.update(|cx| {
             AppState::update(cx, Changed::empty(), |config| config.recent_files.limit = 2);
         });
+
         for file in [a, b.clone(), c.clone()] {
             open_with(vec![file], cx);
         }
+
         assert_eq!(recent(cx), vec![c.clone(), b], "only two are kept");
 
         cx.update(|cx| {
             AppState::update(cx, Changed::empty(), |config| config.recent_files.limit = 1);
             SessionStore::global(cx).update(cx, SessionStore::apply_recent_limit);
         });
+
         assert_eq!(
             recent(cx),
             vec![c.clone()],
@@ -1732,13 +1838,16 @@ mod tests {
             AppState::update(cx, Changed::empty(), |config| {
                 config.recent_files.remember = false;
             });
+
             SessionStore::global(cx).update(cx, SessionStore::apply_recent_limit);
         });
+
         assert_eq!(
             recent(cx),
             Vec::<PathBuf>::new(),
             "turning them off clears them"
         );
+
         open_with(vec![c], cx);
         assert_eq!(recent(cx), Vec::<PathBuf>::new(), "and none are added");
     }
@@ -1754,6 +1863,7 @@ mod tests {
             let window = open_with(vec![file], first);
             close(window, first);
         }
+
         std::fs::remove_file(&a).expect("delete the log");
         restart_with(
             &state_dir,
@@ -1761,6 +1871,7 @@ mod tests {
             |config| config.recent_files.missing = MissingRecentFiles::RemoveOnStartup,
             second,
         );
+
         let recent = second.update(|cx| {
             SessionStore::global(cx)
                 .read(cx)
@@ -1768,6 +1879,7 @@ mod tests {
                 .recent_files
                 .clone()
         });
+
         assert_eq!(recent, vec![b]);
     }
 
@@ -1789,6 +1901,7 @@ mod tests {
                 .recent_files
                 .clone()
         });
+
         assert_eq!(recent, vec![a]);
     }
 
@@ -1812,6 +1925,7 @@ mod tests {
         let asking = several
             .update(cx, |_, window, cx| window.has_active_dialog(cx))
             .expect("the window is open");
+
         assert!(asking);
         close_with_command(several, cx);
         assert!(
@@ -1834,6 +1948,7 @@ mod tests {
                 config.windows.confirm_close = ConfirmClose::Quit;
             });
         });
+
         let first = open_with(vec![a, b], cx);
         let last = open_with(vec![c, d], cx);
 
@@ -1842,14 +1957,17 @@ mod tests {
             !cx.windows().contains(&first),
             "closing a window that doesn't quit doesn't ask"
         );
+
         close_with_command(last, cx);
         assert!(
             cx.windows().contains(&last),
             "closing the last one quits, so it asks"
         );
+
         let asking = last
             .update(cx, |_, window, cx| window.has_active_dialog(cx))
             .expect("the window is open");
+
         assert!(asking);
     }
 
@@ -1864,6 +1982,7 @@ mod tests {
                 config.windows.confirm_close = ConfirmClose::Never;
             });
         });
+
         let several = open_with(vec![a, b], cx);
         let other = open_with(Vec::new(), cx);
         close_with_command(several, cx);
@@ -1884,11 +2003,13 @@ mod tests {
                 .update(cx, |_, window, cx| window.has_active_dialog(cx))
                 .expect("the window is open")
         };
+
         cx.update(|cx| {
             AppState::update(cx, Changed::empty(), |config| {
                 config.windows.confirm_close = ConfirmClose::Quit;
             });
         });
+
         assert!(
             cx.update(|cx| quit_asks(2, cx)),
             "two tabs across two windows"
@@ -1909,15 +2030,18 @@ mod tests {
                 config.windows.confirm_close = ConfirmClose::QuitWhenNotRestored;
             });
         });
+
         assert!(
             !cx.update(|cx| quit_asks(2, cx)),
             "the tabs will be restored"
         );
+
         cx.update(|cx| {
             AppState::update(cx, Changed::empty(), |config| {
                 config.startup.session_restore = SessionRestore::EmptyWindow;
             });
         });
+
         assert!(
             cx.update(|cx| quit_asks(2, cx)),
             "the tabs won't be restored"
@@ -1955,6 +2079,7 @@ mod tests {
             let files = StartupFiles::new(vec![c], cx);
             open_standalone(files, cx);
         });
+
         second.run_until_parked();
         let shown = titles(second);
         assert_eq!(shown.len(), 1, "only its own window: {shown:?}");
@@ -1984,10 +2109,12 @@ mod tests {
                 watch_tower_platform::ipc::test_process_number().expect("process number"),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
+
             let scope = watch_tower_ipc::scope::current(Path::new(&dir));
             let server::Bind::Bound(endpoint) = server::bind(&scope).expect("bind") else {
                 panic!("already running");
             };
+
             (scope, endpoint.start().expect("start"))
         }
 
@@ -2001,9 +2128,11 @@ mod tests {
             let Ok(request) = requests.try_recv() else {
                 panic!("no request");
             };
+
             let Start::Started(active) = request.start() else {
                 panic!("not started");
             };
+
             cx.update(|cx| open_for_client(ResolvedFile::unresolved(files), active, cx));
         }
 
@@ -2049,11 +2178,13 @@ mod tests {
                 shown[0].contains("b.log"),
                 "the last file is in front: {shown:?}"
             );
+
             let window = cx.update(|cx| most_recent(cx)).expect("a window");
             let tabs = cx.update(|cx| {
                 let view = cx.global::<MainWindows>().views[&window.window_id()].clone();
                 view.upgrade().expect("open").read(cx).tab_count()
             });
+
             assert_eq!(tabs, 2);
         }
 
@@ -2145,20 +2276,25 @@ mod tests {
                 wait_until_closed: true,
                 activation_token: None,
             };
+
             std::thread::spawn(move || {
                 let opened = client::open_in_server(&scope, &files, &mut || {
                     Err(std::io::Error::other("no server"))
                 });
+
                 let Ok(Opened::Waiting(waiting)) = opened else {
                     panic!("not waiting: {opened:?}");
                 };
+
                 done.send(waiting.wait()).expect("send");
             });
+
             let requests = requests.clone();
             let request = in_time(move || requests.recv_blocking().expect("a request")).expect("arrives in time");
             let Start::Started(active) = request.start() else {
                 panic!("not started");
             };
+
             cx.update(|cx| open_for_client(ResolvedFile::unresolved(paths), active, cx));
             cx.run_until_parked();
             finished
@@ -2189,6 +2325,7 @@ mod tests {
             let result = finished
                 .recv_timeout(Duration::from_secs(5))
                 .expect("the client returned");
+
             assert_eq!(result, Ok(()));
             let tabs = cx.update(|cx| view.upgrade().expect("open").read(cx).tab_count());
             assert_eq!(tabs, 1, "the other tab stays");
@@ -2203,6 +2340,7 @@ mod tests {
                 set_server(server.clone(), cx);
                 quit(cx);
             });
+
             assert!(server.is_shutting_down());
         }
     }
@@ -2272,6 +2410,7 @@ mod tests {
                 .into_iter()
                 .filter(|window| !before.contains(window))
                 .collect();
+
             assert_eq!(opened.len(), 1, "one window opened");
             assert_eq!(names(opened[0], cx), [name]);
             opened[0]
@@ -2288,6 +2427,7 @@ mod tests {
                 .append(true)
                 .open(path)
                 .expect("open the log");
+
             file.write_all(text.as_bytes()).expect("append to the log");
         }
 
@@ -2309,14 +2449,17 @@ mod tests {
                         tab.restore(searched_tab(), window, cx);
                         tab.jump_to_line(200, cx);
                     });
+
                     let (buffer, log) = {
                         let tab = old.read(cx);
                         (tab.buffer().clone(), tab.log_view().clone())
                     };
+
                     buffer.update(cx, |buffer, cx| buffer.set_tailing(false, cx));
                     log.update(cx, |log, cx| log.select_row(205, cx));
                 })
                 .expect("the window is open");
+
             settle(cx);
             draw(window, cx);
             let state = |tab: &Entity<FileSessionPanel>, cx: &TestAppContext| {
@@ -2332,6 +2475,7 @@ mod tests {
                     )
                 })
             };
+
             let before = state(&old, cx);
             let (scrolled, selected) = before.2.clone();
             assert!(scrolled > px(0.0));
@@ -2347,6 +2491,7 @@ mod tests {
             let results = new.read_with(cx, |tab, cx| {
                 tab.search_pane().read(cx).results_view().read(cx).len()
             });
+
             assert_eq!(results, 500, "the search ran again");
             assert_eq!(names(window, cx), ["a.log"]);
 
@@ -2357,6 +2502,7 @@ mod tests {
                 tab.buffer()
                     .update(cx, |buffer, cx| buffer.set_tailing(true, cx));
             });
+
             settle(cx);
             assert_eq!(line_count(&new, cx), 502, "it still reads the file");
         }
@@ -2367,6 +2513,7 @@ mod tests {
             let window = open_tabs(tmp.path(), ["a.log", "b.log"], cx);
             let shown =
                 |tab: &Entity<FileSessionPanel>, cx: &TestAppContext| tab.read_with(cx, |tab, _| tab.shows_search());
+
             cx.dispatch_action(window, crate::commands::actions::ToggleSearchPane);
             cx.run_until_parked();
             assert!(!shown(&tab(window, "b.log", cx), cx));
@@ -2423,6 +2570,7 @@ mod tests {
                     .cloned()
                     .expect("the first window is listed first")
             };
+
             assert!(shown(cx).contains("c.log"));
             let moved_to = move_tab(window, "a.log", cx);
             assert!(shown(cx).contains("c.log"), "an inactive tab was moved");
@@ -2431,6 +2579,7 @@ mod tests {
                 Some(moved_to),
                 "the new window is in front"
             );
+
             let focused = |window: AnyWindowHandle, name: &str, cx: &mut TestAppContext| {
                 let tab = tab(window, name, cx);
                 window
@@ -2439,6 +2588,7 @@ mod tests {
                     })
                     .expect("the window is open")
             };
+
             assert!(focused(moved_to, "a.log", cx));
 
             activate(window, cx);
@@ -2470,6 +2620,7 @@ mod tests {
                     })
                     .expect("the window is open")
             };
+
             assert!(available(cx));
             move_tab(window, "b.log", cx);
             assert!(!available(cx));
@@ -2482,6 +2633,7 @@ mod tests {
             for name in ["a.log", "a.log", "b.log"] {
                 request_move(window, name, cx);
             }
+
             cx.run_until_parked();
             assert_eq!(cx.windows().len(), 2);
             assert_eq!(names(window, cx), ["b.log"]);
@@ -2501,13 +2653,16 @@ mod tests {
                         .search_pane()
                         .clone()
                         .update(cx, |pane, cx| pane.focus_input(window, cx));
+
                     window.input("one", cx);
                 })
                 .expect("the window is open");
+
             settle(cx);
             let found = tab.read_with(cx, |tab, cx| {
                 tab.search_pane().read(cx).results_view().read(cx).len()
             });
+
             assert_eq!(found, 1);
 
             moved_to
@@ -2519,6 +2674,7 @@ mod tests {
                     });
                 })
                 .expect("the window is open");
+
             settle(cx);
             let copied = cx.read_from_clipboard().and_then(|item| item.text());
             assert_eq!(copied.as_deref(), Some("one"));
@@ -2537,6 +2693,7 @@ mod tests {
                     });
                 })
                 .expect("the window is open");
+
             move_tab(window, "b.log", cx);
             settle(cx);
             let copied = cx.read_from_clipboard().and_then(|item| item.text());
@@ -2557,6 +2714,7 @@ mod tests {
             let notified = window
                 .update(cx, |_, window, cx| window.notifications(cx).len())
                 .expect("the window is open");
+
             assert_eq!(notified, 1);
             let saved = cx.update(|cx| SessionStore::global(cx).read(cx).state().windows.len());
             assert_eq!(saved, 1);
@@ -2576,6 +2734,7 @@ mod tests {
                     app.update(cx, |app, cx| app.close_active_tab(window, cx));
                 })
                 .expect("the window is open");
+
             cx.run_until_parked();
             assert_eq!(names(window, cx), ["a.log"]);
             let moved_to = cx.update(|cx| most_recent(cx)).expect("a window");
@@ -2592,11 +2751,13 @@ mod tests {
             window
                 .update(cx, |_, window, cx| window.input("one", cx))
                 .expect("the window is open");
+
             settle(cx);
             let found = |cx: &TestAppContext| {
                 let search = view(window, cx)
                     .read_with(cx, |view, _| view.all_files().cloned())
                     .expect("the search is on");
+
                 search.read_with(cx, |search, cx| {
                     search
                         .results_view()
@@ -2607,12 +2768,14 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
             };
+
             assert_eq!(found(cx), ["a.log", "b.log"]);
             let highlighted = |tab: &Entity<FileSessionPanel>, cx: &TestAppContext| {
                 tab.read_with(cx, |tab, cx| {
                     tab.log_view().read(cx).highlighted("one two").concat()
                 })
             };
+
             assert_eq!(highlighted(&tab(window, "b.log", cx), cx), "one");
             assert_eq!(own_searches_shown(window, cx), [false, false]);
 
@@ -2641,6 +2804,7 @@ mod tests {
                         .clone()
                 })
             };
+
             let before = recent(first);
             move_tab(window, "a.log", first);
             assert_eq!(recent(first), before, "moving a file isn't using it");
@@ -2652,6 +2816,7 @@ mod tests {
                 .into_iter()
                 .map(|window| names(window, second))
                 .collect();
+
             tabs.sort();
             assert_eq!(tabs, [["a.log"], ["b.log"]]);
         }
@@ -2692,12 +2857,14 @@ mod tests {
                     .update(cx, |_, window, _| window.bounds())
                     .expect("the window is open")
             };
+
             let from = bounds(window, cx);
             let moved_to = move_tab(window, "b.log", cx);
             let expected = cx.update(|cx| {
                 let visible = cx.primary_display().map(|display| display.visible_bounds());
                 cascaded(from, visible)
             });
+
             assert_eq!(bounds(moved_to, cx), expected);
         }
 
@@ -2709,6 +2876,7 @@ mod tests {
                     view.update(cx, |view, cx| view.close_tab(panel, window, cx));
                 })
                 .expect("the window is open");
+
             cx.run_until_parked();
         }
 
@@ -2728,11 +2896,13 @@ mod tests {
                 finished.recv_timeout(STILL_WAITING).is_err(),
                 "it was moved"
             );
+
             close(window, cx);
             assert!(
                 finished.recv_timeout(STILL_WAITING).is_err(),
                 "its old window closed"
             );
+
             close_tab(moved_to, "b.log", cx);
             assert_eq!(finished.recv_timeout(RETURNS_WITHIN), Ok(Ok(())));
         }
@@ -2749,12 +2919,14 @@ mod tests {
             if !moved_first {
                 order.reverse();
             }
+
             let [(first, first_name), (last, last_name)] = order;
             close_tab(first, first_name, cx);
             assert!(
                 finished.recv_timeout(STILL_WAITING).is_err(),
                 "the other file is still open"
             );
+
             close_tab(last, last_name, cx);
             assert_eq!(finished.recv_timeout(RETURNS_WITHIN), Ok(Ok(())));
         }
@@ -2786,6 +2958,7 @@ mod tests {
                     });
                 })
                 .expect("the window is open");
+
             cx.run_until_parked();
             move_tab(window, "b.log", cx);
             assert!(finished.recv_timeout(STILL_WAITING).is_err());
@@ -2851,6 +3024,7 @@ mod tests {
                 release(&mut cx, outside);
                 assert!(!drag_active(&mut cx));
             };
+
             drag_out(0, cx);
             assert_eq!(cx.windows().len(), 2);
             assert_eq!(names(window, cx), ["b.log", "c.log"], "an inactive tab");
@@ -2886,6 +3060,7 @@ mod tests {
                     window.find(("session-tab", 0_usize)).bounds(),
                 )
             });
+
             assert_eq!(bounds.size, size(px(700.0), px(500.0)));
             let pointer = origin + released - bounds.origin;
             assert!(tab.contains(&pointer), "{pointer:?} is on the tab {tab:?}");
@@ -2999,6 +3174,7 @@ mod tests {
                     window.try_find("tab-drag-preview").is_some()
                 })
             };
+
             assert!(shows_preview(window, cx));
             assert!(!shows_preview(other, cx), "though it repaints");
         }
@@ -3017,6 +3193,7 @@ mod tests {
                     window.render_frame(cx);
                 });
             };
+
             focus_search(&mut visual);
             visual.update(|window, cx| window.input("one", cx));
             settle(cx);
@@ -3025,6 +3202,7 @@ mod tests {
                     tab.search_query(cx).map(|(query, _)| query.to_string())
                 })
             };
+
             pick_up(&mut visual, 0);
             focus_search(&mut visual);
             visual.simulate_keystrokes("escape");
@@ -3067,6 +3245,7 @@ mod tests {
                 window.render_frame(cx);
                 window.find(("resizable-handle", 0_usize)).bounds().center()
             });
+
             visual.simulate_mouse_down(splitter, MouseButton::Left, Modifiers::none());
             move_to(&mut visual, splitter + point(px(0.0), px(6.0)), LEFT);
             assert!(drag_active(&mut visual), "the splitter is dragged");
@@ -3088,6 +3267,7 @@ mod tests {
                 let outside = below(&mut visual, distance);
                 move_to(&mut visual, outside, LEFT);
             }
+
             assert!(!drag_active(&mut visual));
             let outside = below(&mut visual, 100.0);
             release(&mut visual, outside);
@@ -3116,16 +3296,19 @@ mod tests {
                     assert!(content.contains(&position), "{position:?}");
                     assert!(window.try_find("drop-highlight").is_none());
                 });
+
                 release(&mut visual, position);
                 assert!(!drag_active(&mut visual));
                 visual.update(|window, cx| {
                     window.render_frame(cx);
                     assert!(window.try_find("tab-drag-preview").is_none());
                 });
+
                 let order = view(window, cx).read_with(cx, WatchTower::file_names_by_group);
                 assert_eq!(order, [["a.log", "b.log", "c.log"]], "{position:?}");
                 assert_eq!(titles(cx), title, "the same tab is shown");
             }
+
             assert_eq!(cx.windows().len(), 1);
         }
     }
@@ -3209,6 +3392,7 @@ mod tests {
                 let highlight = window
                     .try_find("drop-highlight")
                     .map(|highlight| highlight.bounds());
+
                 assert!(highlight.is_none_or(|highlight| highlight == content));
                 highlight.is_some()
             })
@@ -3232,9 +3416,11 @@ mod tests {
                 ["x.log", "y.log"],
                 cx,
             );
+
             let log = |window, name: &str, cx: &TestAppContext| {
                 tab(window, name, cx).read_with(cx, |tab, _| tab.log_view().entity_id())
             };
+
             let moved = log(from, "a.log", cx);
             drop_outside(from, 0, 100.0, cx);
             assert_eq!(names(from, cx).len(), 5, "it stays until it is taken");
@@ -3255,6 +3441,7 @@ mod tests {
                 [["a.log", "x.log", "b.log", "y.log"]],
                 "right half, from close to the edge"
             );
+
             drop_outside(from, 0, 100.0, cx);
             enter(to, content(to, cx), cx);
             assert_eq!(order(to, cx)[0].last().map(String::as_str), Some("c.log"));
@@ -3266,6 +3453,7 @@ mod tests {
                 [["a.log", "x.log", "b.log", "y.log", "c.log", "d.log"]],
                 "after the last tab"
             );
+
             wait(500, cx);
             assert_eq!(cx.windows().len(), 2, "no window was opened");
             assert_eq!(names(from, cx), ["e.log"]);
@@ -3343,6 +3531,7 @@ mod tests {
                 2,
                 "the first wait is over, not this one"
             );
+
             enter(to, content(to, cx), cx);
             enter(to, content(to, cx), cx);
             wait(200, cx);
@@ -3428,9 +3617,11 @@ mod tests {
                         });
                     })
                     .expect("the window is open");
+
                 settle(cx);
                 draw(window, cx);
             }
+
             assert_eq!(names(to, cx), ["x.log", "link.log"]);
             drop_outside(from, 1, 100.0, cx);
             enter(to, content(to, cx), cx);
@@ -3470,6 +3661,7 @@ mod tests {
                 if arrives {
                     enter(to, content(to, cx), cx);
                 }
+
                 wait(200, cx);
                 assert_eq!(cx.windows().len(), before - 1);
                 assert_eq!(names(to, cx), ["x.log"]);
@@ -3531,6 +3723,7 @@ mod tests {
             settle(cx);
             to.update(cx, |_, window, cx| window.input("one", cx))
                 .expect("the window is open");
+
             settle(cx);
             activate(from, cx);
             drop_outside(from, 0, 100.0, cx);
@@ -3539,6 +3732,7 @@ mod tests {
             let highlighted = tab(to, "a.log", cx).read_with(cx, |tab, cx| {
                 tab.log_view().read(cx).highlighted("one two").concat()
             });
+
             assert_eq!(highlighted, "one");
             assert_eq!(own_searches_shown(to, cx), [false, false]);
         }
@@ -3557,6 +3751,7 @@ mod tests {
                 drop_outside(from, 1, 100.0, cx);
                 enter(to, content(to, cx), cx);
             }
+
             assert_eq!(names(to, cx), ["x.log", "c.log", "b.log"]);
             let still_waits = Duration::from_millis(100);
             assert!(finished.recv_timeout(still_waits).is_err());
@@ -3565,6 +3760,7 @@ mod tests {
                 finished.recv_timeout(still_waits).is_err(),
                 "the tab that was open there counts too"
             );
+
             close_tab(to, "c.log", cx);
             assert_eq!(finished.recv_timeout(Duration::from_secs(5)), Ok(Ok(())));
         }
@@ -3584,6 +3780,7 @@ mod tests {
                 .into_iter()
                 .map(|window| names(window, second))
                 .collect();
+
             tabs.sort();
             assert_eq!(tabs, [vec!["a.log", "x.log"], vec!["b.log"]]);
         }
@@ -3631,6 +3828,7 @@ mod tests {
                 release(&mut cx, center);
                 dragged
             };
+
             assert!(!can_drag(cx));
             let other = open_with(logs(tmp.path(), ["x.log"]).to_vec(), cx);
             assert!(can_drag(cx));
@@ -3667,6 +3865,7 @@ mod tests {
                 });
             })
             .expect("the window is open");
+
             cx.run_until_parked();
             let still_waits = Duration::from_millis(100);
             assert!(finished.recv_timeout(still_waits).is_err());
@@ -3707,6 +3906,7 @@ mod tests {
             cx.update(|cx| stand_in::install(Targeting::ByPosition, cx));
             let [from, to] =
                 [(from, 0.0), (to, 910.0)].map(|(files, x)| open_in_place(files, rect(x, 50.0, 900.0, 600.0), cx));
+
             activate(from, cx);
             (from, to)
         }
@@ -3717,9 +3917,11 @@ mod tests {
                     bounds: WindowBounds::Windowed(bounds),
                     display: cx.primary_display().map(|display| display.id()),
                 };
+
                 let files = StartupFiles::new(files, cx);
                 open_at(placement, Content::Files(files), Vec::new(), cx);
             });
+
             cx.run_until_parked();
             let window = cx.update(|cx| most_recent(cx)).expect("a window opened");
             activate(window, cx);
@@ -3820,6 +4022,7 @@ mod tests {
                 rect(1000.0, 50.0, 800.0, 600.0),
                 cx,
             );
+
             activate(from, cx);
             drop_over(from, 0, back, content(back, cx), cx);
             assert_eq!(names(front, cx), ["y.log", "a.log"]);
@@ -3941,6 +4144,7 @@ mod tests {
             let outside = drag_over(from, 0, to, content(to, cx), cx);
             to.update(cx, |_, window, _| window.remove_window())
                 .expect("the window is open");
+
             cx.run_until_parked();
             let mut visual = VisualTestContext::from_window(from, cx);
             move_to(&mut visual, outside, LEFT);
@@ -3982,6 +4186,7 @@ mod tests {
                 [["b.log", "x.log", "a.log"]],
                 "where it was released"
             );
+
             wait(200, cx);
             assert_eq!(cx.windows().len(), 2);
         }
@@ -4107,6 +4312,7 @@ mod tests {
             height: 500.0,
             maximized: false,
         };
+
         cx.update(|cx| {
             let usual = default_window_bounds(None, cx);
             let place = |display| saved_placement(geometry.clone(), display, cx).bounds;
@@ -4141,6 +4347,7 @@ mod tests {
             placed_among_displays(rect(x, y, 800.0, 600.0), pointer, &screens)
                 .map(|placement| (placement.bounds.get_bounds(), placement.display))
         };
+
         let on = |id: u64, x: f32, y: f32| Some((rect(x, y, 800.0, 600.0), Some(DisplayId::new(id))));
         assert_eq!(place(300.0, 200.0), on(1, 300.0, 200.0));
         assert_eq!(place(-20.0, 5.0), on(1, 0.0, 30.0));
@@ -4161,6 +4368,7 @@ mod tests {
             point(px(150.0), px(110.0)),
             &[screen(1, 0.0)],
         );
+
         assert_eq!(
             placement.map(|placement| placement.bounds.get_bounds()),
             Some(screen(1, 0.0).visible)
@@ -4175,6 +4383,7 @@ mod tests {
             assert_eq!(placement.display, Some(DisplayId::new(7)));
             placement.bounds.get_bounds()
         };
+
         assert_eq!(place(1700.0, 900.0), rect(1120.0, 430.0, 800.0, 600.0));
         assert_eq!(place(2100.0, -300.0), rect(2100.0, -300.0, 800.0, 600.0));
     }

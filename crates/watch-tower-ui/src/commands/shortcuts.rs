@@ -52,10 +52,12 @@ pub fn binding_specs(shortcuts: &[EffectiveShortcut], os: ShortcutOs) -> Vec<Bin
         } else {
             &mut scoped
         };
+
         let mut keys: Vec<&Accelerator> = shortcut.accelerators.iter().collect();
         if keys.len() > 1 {
             keys.push(keys[0]);
         }
+
         for context in def.scope.contexts() {
             for accel in &keys {
                 target.push(BindingSpec {
@@ -67,6 +69,7 @@ pub fn binding_specs(shortcuts: &[EffectiveShortcut], os: ShortcutOs) -> Vec<Bin
             }
         }
     }
+
     global.extend(scoped);
     global
 }
@@ -84,11 +87,13 @@ pub fn apply(cx: &mut App) {
                     .map_err(|err| warn!(context, error = %err, "Invalid key context"))
                     .ok()
             });
+
             KeyBinding::load(&spec.keystroke, (spec.action)(), predicate, false, None, cx)
                 .map_err(|err| warn!(id = spec.id, keystroke = spec.keystroke, error = %err, "Invalid shortcut"))
                 .ok()
         })
         .collect();
+
     let others: Vec<KeyBinding> = {
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
@@ -98,11 +103,13 @@ pub fn apply(cx: &mut App) {
             .cloned()
             .collect()
     };
+
     debug!(
         bindings = ours.len(),
         kept = others.len(),
         "Binding application keyboard shortcuts"
     );
+
     cx.clear_key_bindings();
     cx.bind_keys(others);
     cx.bind_keys(ours);
@@ -141,6 +148,7 @@ mod tests {
             ShortcutOs::Windows => OperatingSystem::Windows,
             ShortcutOs::Linux => OperatingSystem::Linux,
         };
+
         let parsed = Keystroke::parse_with_os(keystroke, gpui_os).unwrap();
         let m = parsed.modifiers;
         format!(
@@ -226,9 +234,11 @@ mod tests {
             (format!("{m}-shift-w"), "CloseWindow", None),
             (format!("{m}-shift-n"), "MoveTabToNewWindow", None),
         ];
+
         if os != ShortcutOs::Windows {
             list.push((format!("{m}-q"), "Quit", None));
         }
+
         if os == ShortcutOs::Mac {
             list.extend([
                 ("cmd-m".to_owned(), "MinimizeWindow", None),
@@ -246,6 +256,7 @@ mod tests {
                 ("alt-a".to_owned(), "SearchAllFiles", None),
             ]);
         }
+
         if os == ShortcutOs::Mac {
             list.extend([
                 ("cmd-up".to_owned(), "JumpToTop", None),
@@ -257,6 +268,7 @@ mod tests {
                 ("ctrl-end".to_owned(), "JumpToBottom", None),
             ]);
         }
+
         list.extend(expected_in_lists(m));
         let mut set: BTreeSet<Binding> = list
             .into_iter()
@@ -268,6 +280,7 @@ mod tests {
                 )
             })
             .collect();
+
         for n in 1..=8 {
             set.insert((
                 normalize(&format!("{m}-{n}"), os),
@@ -275,6 +288,7 @@ mod tests {
                 None,
             ));
         }
+
         set
     }
 
@@ -296,6 +310,7 @@ mod tests {
             .filter(|s| s.id == "tabs.next")
             .map(|s| s.keystroke.as_str())
             .collect();
+
         assert_eq!(next_tab, ["ctrl-shift-]", "ctrl-tab", "ctrl-shift-]"]);
     }
 
@@ -311,6 +326,7 @@ mod tests {
             .filter(|s| s.id == "follow.toggle")
             .map(|s| s.keystroke.as_str())
             .collect();
+
         assert_eq!(follow, ["cmd-k"]);
         assert!(!specs.iter().any(|s| s.id == "view.reset_zoom"));
     }

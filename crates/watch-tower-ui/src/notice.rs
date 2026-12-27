@@ -54,6 +54,7 @@ struct NoticeAction {
     closes: bool,
     run: ActionHandler,
 }
+
 pub struct Notice {
     kind: Option<NotificationType>,
     title: Option<SharedString>,
@@ -116,6 +117,7 @@ impl Notice {
         self.title = Some(title.into());
         self
     }
+
     #[must_use]
     pub fn with_details(mut self, details: impl Into<SharedString>) -> Self {
         self.details = Some(details.into());
@@ -127,6 +129,7 @@ impl Notice {
         self.timeout = timeout;
         self
     }
+
     #[must_use]
     pub fn with_action(
         self,
@@ -136,6 +139,7 @@ impl Notice {
     ) -> Self {
         self.push_action(id, label.into(), false, Rc::new(run))
     }
+
     #[must_use]
     pub fn with_closing_action(
         self,
@@ -153,6 +157,7 @@ impl Notice {
             closes,
             run,
         });
+
         self
     }
 
@@ -172,11 +177,13 @@ impl Notice {
             timeout,
             actions,
         } = self;
+
         let details_open = Rc::new(Cell::new(false));
         let usage = Usage {
             focus: cx.focus_handle(),
             bounds: Rc::default(),
         };
+
         let notification = Notification::new()
             .id1::<NoticeId>(key.clone())
             .placement(Anchor::BottomRight)
@@ -192,6 +199,7 @@ impl Notice {
                             .text_sm()
                             .line_height(TEXT_LINE_HEIGHT)
                     };
+
                     let bounds = Rc::clone(&usage.bounds);
                     div()
                         .id("notice-content")
@@ -220,6 +228,7 @@ impl Notice {
                         .into_any_element()
                 }
             });
+
         window.push_notification(notification, cx);
 
         if let NoticeTimeout::After(timeout) = timeout {
@@ -232,6 +241,7 @@ impl Notice {
                     {
                         cx.background_executor().timer(IN_USE_RECHECK).await;
                     }
+
                     cx.update(|window, cx| window.remove_notification1::<NoticeId>(key, cx))
                         .ok();
                 })
@@ -250,6 +260,7 @@ fn render_buttons(
     let open = details_open.get();
     let spoken =
         |button: &str| translate!("notice-button-label", { "button" => button, "message" => isolate(message) });
+
     let buttons = actions.iter().map(|action| {
         let run = Rc::clone(&action.run);
         let closes = action.closes;
@@ -265,6 +276,7 @@ fn render_buttons(
                 }
             }))
     });
+
     v_flex()
         .gap_2()
         .pt_2()
@@ -339,6 +351,7 @@ mod tests {
             let view = cx.new(|_| Blank);
             Root::new(view, window, cx)
         });
+
         cx.simulate_accessibility_activation();
         cx
     }
@@ -360,12 +373,14 @@ mod tests {
                 .with_timeout(NoticeTimeout::After(Duration::from_secs(30)))
                 .show(window, cx);
         });
+
         wait(cx, Duration::from_secs(20));
         cx.update(|window, cx| {
             Notice::warning("second")
                 .with_timeout(NoticeTimeout::After(Duration::from_secs(30)))
                 .show(window, cx);
         });
+
         wait(cx, Duration::from_secs(9));
         assert_eq!(shown(cx), 2);
 
@@ -398,6 +413,7 @@ mod tests {
                 .with_timeout(NoticeTimeout::Never)
                 .show(window, cx);
         });
+
         wait(cx, Duration::from_secs(3600));
         assert_eq!(shown(cx), 1);
 
@@ -406,6 +422,7 @@ mod tests {
             let notice = notices.first().expect("the notice is shown").clone();
             notice.update(cx, |notice, cx| notice.dismiss(window, cx));
         });
+
         cx.run_until_parked();
         wait(cx, Duration::from_secs(1));
         assert_eq!(shown(cx), 0);
@@ -421,6 +438,7 @@ mod tests {
                 .with_timeout(NoticeTimeout::Never)
                 .show(window, cx);
         });
+
         cx.run_until_parked();
         assert!(cx.update(assert_controls_are_named) >= 3);
     }
@@ -432,11 +450,13 @@ mod tests {
             Notice::plain("brief").show(window, cx);
             window.render_frame(cx);
         });
+
         wait(cx, Duration::from_secs(1));
         let button = cx.update(|window, cx| {
             window.render_frame(cx);
             window.find("notice-dismiss").bounds().center()
         });
+
         cx.simulate_mouse_move(button, None, Modifiers::default());
         wait(cx, Duration::from_secs(30));
         assert_eq!(shown(cx), 1, "the pointer is over it");

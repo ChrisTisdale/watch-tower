@@ -97,6 +97,7 @@ fn log_filter(level: LoggingLevel, overrides: Option<&Targets>) -> Targets {
     let level = overrides
         .and_then(Targets::default_level)
         .unwrap_or_else(|| level.into());
+
     let filter = Targets::new().with_default(level);
     match overrides {
         Some(overrides) => filter.with_targets(overrides.iter()),
@@ -239,9 +240,11 @@ impl FromStr for TracingSpan {
         if s.eq_ignore_ascii_case("none") {
             return Ok(Self::NONE);
         }
+
         if s.eq_ignore_ascii_case("all") {
             return Ok(Self::ALL);
         }
+
         s.split('|')
             .map(str::trim)
             .try_fold(Self::NONE, |spans, name| {
@@ -304,16 +307,20 @@ impl Display for TracingSpan {
         if self.is_empty() {
             return f.write_str("None");
         }
+
         if self.is_all() {
             return f.write_str("All");
         }
+
         let mut names = Self::NAMED
             .iter()
             .filter(|&&(span, _)| self.contains(span))
             .map(|&(_, name)| name);
+
         if let Some(first) = names.next() {
             f.write_str(first)?;
         }
+
         names.try_for_each(|name| write!(f, " | {name}"))
     }
 }
@@ -404,6 +411,7 @@ impl LogSizeLimit {
             "type": "integer",
             "enum": bytes,
         });
+
         if let Some(sizes) = schema
             .get_mut("oneOf")
             .and_then(serde_json::Value::as_array_mut)
@@ -430,6 +438,7 @@ pub fn finish_logging() {
     let guard = LOGGER
         .get()
         .and_then(|logger| logger.try_lock().ok()?.guard.take());
+
     drop(guard);
 }
 
@@ -472,6 +481,7 @@ impl FromStr for TimestampFormat {
         if format.is_empty() {
             return Ok(Self::default());
         }
+
         strtime::format(format, &ZonedDateTime::now())
             .map(|_| Self(format.to_owned()))
             .map_err(|_| {
@@ -558,6 +568,7 @@ impl LoggingConfig {
             Ok(writer) => (writer, None),
             Err(err) => (in_background(io::stderr()), Some(err)),
         };
+
         let max_level = most_detailed(&filter);
         let layer = self.build_layer(filter, writer);
         let (layer, handle) = reload::Layer::new(layer);
@@ -568,10 +579,12 @@ impl LoggingConfig {
                 guard: Some(guard),
             }))
             .map_err(|_| LoggingError::AlreadyInitialized)?;
+
         LogTracer::builder()
             .with_max_level(log::LevelFilter::from(LoggingLevel::from(max_level)))
             .init()
             .context(SetLoggerSnafu)?;
+
         match env_override() {
             EnvOverride::Unset => {}
             EnvOverride::Valid(targets) => debug!(filter = %targets, "Using the log filter from {LOG_ENV_VAR}"),
@@ -582,6 +595,7 @@ impl LoggingConfig {
                 );
             }
         }
+
         writer_error.map_or(Ok(()), Err)
     }
 
@@ -602,6 +616,7 @@ impl LoggingConfig {
             .handle
             .reload(layer)
             .map_err(|_| LoggingError::ReloadFailed)?;
+
         logger.guard = Some(guard);
         drop(logger);
         log::set_max_level(log::LevelFilter::from(LoggingLevel::from(max_level)));
@@ -615,6 +630,7 @@ impl LoggingConfig {
             .logging_path
             .as_ref()
             .unwrap_or(&app_directories.log_dir);
+
         let base = Self::absolute(base).unwrap_or_else(|_| base.clone());
         self.file
             .parent()
@@ -684,6 +700,7 @@ impl LoggingConfig {
             .logging_path
             .as_ref()
             .unwrap_or(&app_directories.log_dir);
+
         Self::absolute(log_dir)?;
         let dir = self.log_directory(app_directories);
         Self::create_directory_if_necessary(&dir).context(CreateLogDirectorySnafu { path: &dir })?;
@@ -781,6 +798,7 @@ mod tests {
             tracing_span: TracingSpan::NEW | TracingSpan::CLOSE,
             max_log_files: 8,
         };
+
         let serialized = toml::to_string(&config).unwrap();
         assert_eq!(
             toml::from_str::<LoggingConfig>(&serialized).unwrap(),
@@ -816,6 +834,7 @@ mod tests {
         let err = toml::from_str::<LoggingConfig>(&format!("max_log_size = {size}"))
             .unwrap_err()
             .to_string();
+
         assert!(err.contains("invalid log size limit: 2"), "{err}");
     }
 
@@ -843,6 +862,7 @@ mod tests {
             assert_eq!(span.to_string().parse::<TracingSpan>().unwrap(), span);
             assert_eq!(TracingSpan::try_from(i64::from(bits)).unwrap(), span);
         }
+
         assert_eq!(TracingSpan::NONE.to_string(), "None");
         assert_eq!(TracingSpan::ALL.to_string(), "All");
         assert_eq!(TracingSpan::default().to_string(), "Enter | Exit | Close");
@@ -860,6 +880,7 @@ mod tests {
                 .to_string(),
             "invalid span events: later (expected none or new or enter or exit or close or all)"
         );
+
         let events = FmtSpan::from(TracingSpan::NEW | TracingSpan::EXIT);
         assert_eq!(events, FmtSpan::NEW | FmtSpan::EXIT);
     }
@@ -872,6 +893,7 @@ mod tests {
                 level
             );
         }
+
         assert_eq!(LoggingLevel::try_from(0).unwrap(), LoggingLevel::Off);
         assert_eq!(LoggingLevel::try_from(5).unwrap(), LoggingLevel::Error);
         assert_eq!(LoggingFormat::try_from(3).unwrap(), LoggingFormat::Json);
@@ -883,6 +905,7 @@ mod tests {
             LoggingFormat::try_from(0).unwrap_err().to_string(),
             "invalid log format: 0 (expected compact or pretty or json)"
         );
+
         let config: LoggingConfig = toml::from_str("level = 3\nformat = 'Pretty'").unwrap();
         assert_eq!(
             (config.level, config.format),
@@ -913,9 +936,11 @@ mod tests {
             format,
             ..LoggingConfig::default()
         });
+
         let from = output
             .find("\"timestamp\":\"")
             .map_or(0, |at| at + "\"timestamp\":\"".len());
+
         let start = from + output[from..].find(|c: char| c.is_ascii_digit()).unwrap();
         let timestamp = &output[start..start + "2026-01-31T18:05:09.123456-05:00".len()];
         let offset = &timestamp["2026-01-31T18:05:09.123456".len()..];
@@ -933,6 +958,7 @@ mod tests {
             timestamp_format: "at %Y!".parse().unwrap(),
             ..LoggingConfig::default()
         });
+
         let start = output.find("at ").unwrap() + "at ".len();
         let (year, _) = output[start..].split_once('!').unwrap();
         assert_eq!(year.len(), 4, "{output}");
@@ -1044,6 +1070,7 @@ mod tests {
             format,
             ..LoggingConfig::default()
         });
+
         assert!(
             output.contains(&format!(" tester[{}]", std::process::id())),
             "{output}"
@@ -1057,6 +1084,7 @@ mod tests {
             format: LoggingFormat::Json,
             ..LoggingConfig::default()
         });
+
         assert!(
             output.starts_with(&format!(
                 "{{\"pid\":{},\"role\":\"tester\",",
@@ -1076,6 +1104,7 @@ mod tests {
                 valid_override(&value, ignored),
             ))
         };
+
         assert_eq!(level(false), LevelFilter::TRACE);
         assert_eq!(level(true), LevelFilter::WARN);
     }
@@ -1091,17 +1120,20 @@ mod tests {
                 format,
                 ..LoggingConfig::default()
             };
+
             config.build_layer(
                 log_filter(config.level, None),
                 Mutex::new(file.reopen().unwrap()),
             )
         };
+
         let (reloadable, handle) = reload::Layer::new(layer(from));
         subscriber::with_default(Registry::default().with(reloadable), || {
             let _span = tracing::error_span!("connection", number = 7).entered();
             handle.reload(layer(to)).unwrap();
             tracing::warn!("hello");
         });
+
         let output = std::fs::read_to_string(file.path()).unwrap();
         assert!(output.contains("hello"), "{output}");
         assert!(output.contains("connection"), "{output}");

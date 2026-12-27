@@ -46,6 +46,7 @@ const TIMESTAMP_FORMAT: SettingDef = SettingDef::new(
     "settings-log-timestamp-format",
     "settings-log-timestamp-format-description",
 );
+
 const LOG_SPANS: SettingDef = SettingDef::new("settings-log-spans", "settings-log-spans-description");
 const LOG_FOLDER: SettingDef = SettingDef::new("settings-log-folder", "settings-log-folder-description");
 
@@ -91,6 +92,7 @@ impl SettingsView {
                     LOG_ROTATION.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]),
                 )),
             );
+
         let group = if AppState::config(cx).logging.rotation.uses_size() {
             group.with_item(
                 SettingItem::render(|_, _, cx| {
@@ -109,6 +111,7 @@ impl SettingsView {
         } else {
             group
         };
+
         group
             .with_item(
                 SettingItem::render(|_, _, cx| {
@@ -118,6 +121,7 @@ impl SettingsView {
                         options.push(current);
                         options.sort_unstable();
                     }
+
                     Self::render_logging_choice(
                         "logging-retention",
                         &LOG_RETENTION,
@@ -170,6 +174,7 @@ impl SettingsView {
             || translate!("settings-log-folder-unknown"),
             |folder| folder.display().to_string(),
         );
+
         setting_row(
             LOG_FOLDER.title(),
             LOG_FOLDER.description(),
@@ -220,12 +225,14 @@ impl SettingsView {
                 SettingItem::render(|_, _, cx| Self::render_span_events_item(cx)).keywords(keywords({
                     let mut terms =
                         LOG_SPANS.terms(&[translate!("settings-diagnostics"), translate!("settings-logging")]);
+
                     terms.extend([
                         translate!("settings-log-spans-new"),
                         translate!("settings-log-spans-enter"),
                         translate!("settings-log-spans-exit"),
                         translate!("settings-log-spans-close"),
                     ]);
+
                     terms
                 })),
             )
@@ -255,6 +262,7 @@ impl SettingsView {
                 translate!("settings-log-spans-close"),
             ),
         ];
+
         let checkboxes = events
             .into_iter()
             .fold(h_flex().gap_3(), |row, (id, event, label)| {
@@ -269,11 +277,13 @@ impl SettingsView {
                             } else {
                                 logging.tracing_span &= !event;
                             }
+
                             debug!(span_events = %logging.tracing_span, "Updating span events");
                             Self::apply_logging(logging, window, cx);
                         }),
                 )
             });
+
         setting_row(LOG_SPANS.title(), LOG_SPANS.description(), checkboxes)
     }
 
@@ -309,6 +319,7 @@ impl SettingsView {
                     .default_value(configured.as_str().to_owned())
                     .placeholder(TimestampFormat::DEFAULT)
             });
+
             let subscription = cx.subscribe_in(
                 &input,
                 window,
@@ -321,19 +332,23 @@ impl SettingsView {
                                     format = format.as_str(),
                                     "Updating the log timestamp format"
                                 );
+
                                 logging.timestamp_format = format;
                                 Self::apply_logging(logging, window, cx);
                             }
                         }
+
                         cx.refresh_windows();
                     }
                 },
             );
+
             TimestampInputHolder {
                 input,
                 _subscription: subscription,
             }
         });
+
         let input = holder.read(cx).input.clone();
         let invalid = input.read(cx).value().parse::<TimestampFormat>().is_err();
         let danger = cx.theme().danger;
@@ -370,6 +385,7 @@ impl SettingsView {
                                     url = TIMESTAMP_CODES_URL,
                                     "Opening the list of timestamp format codes"
                                 );
+
                                 cx.open_url(TIMESTAMP_CODES_URL);
                             }),
                     ),
@@ -385,6 +401,7 @@ impl SettingsView {
             let message = translate!("settings-logging-failed", { "error" => error });
             Notice::error(message).show(window, cx);
         }
+
         applied
     }
 }
@@ -411,6 +428,7 @@ mod tests {
                     cx,
                 );
             });
+
             assert!(titles.borrow().contains(&LOG_ROTATION.title()));
             assert_eq!(
                 titles.borrow().contains(&LOG_SIZE_LIMIT.title()),
@@ -444,6 +462,7 @@ mod tests {
             window.focus_next(cx);
             window.focus_next(cx);
         });
+
         cx.simulate_keystrokes("enter");
         cx.simulate_event(KeyUpEvent {
             keystroke: Keystroke::parse("enter").expect("a valid key"),

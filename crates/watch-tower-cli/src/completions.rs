@@ -39,10 +39,12 @@ pub fn write(shell: Shell, output: Option<&Path>) -> Result<(), CliError> {
         let mut file = File::create(path).with_context(|_| CreateOutputSnafu {
             path: path.display().to_string(),
         })?;
+
         generate(shell, &mut file)?;
     } else {
         generate(shell, &mut std::io::stdout())?;
     }
+
     debug!(%shell, "Wrote the shell completion script");
     Ok(())
 }

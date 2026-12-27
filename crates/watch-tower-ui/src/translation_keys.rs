@@ -89,12 +89,15 @@ fn literal_args<'a>(source: &'a str, call: &str, count: usize) -> Vec<&'a str> {
                 let Some(literal) = trimmed.strip_prefix('"') else {
                     break;
                 };
+
                 let Some(end) = literal.find('"') else {
                     break;
                 };
+
                 found.push(&literal[..end]);
                 rest = &literal[end + 1..];
             }
+
             found
         })
         .collect()
@@ -123,6 +126,7 @@ fn translation_keys_match_the_catalogs() {
         !english_ids.is_empty(),
         "the English catalog has no messages"
     );
+
     let translated: Vec<(&String, Vec<&str>)> = catalogs
         .iter()
         .filter(|(locale, _)| *locale != "en")
@@ -135,12 +139,14 @@ fn translation_keys_match_the_catalogs() {
             .split("#[cfg(test)]\nmod tests")
             .next()
             .unwrap_or_default();
+
         let used = ["translate!(", "translate(", "english_text("]
             .into_iter()
             .flat_map(|call| literal_args(source, call, 1))
             .chain(literal_args(source, "SettingDef::new(", 2))
             // Skip text that only looks like a call, as in this test.
             .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+
         for id in used {
             assert!(english_ids.contains(&id), "missing translation: {id}");
             for (locale, ids) in &translated {
@@ -148,6 +154,7 @@ fn translation_keys_match_the_catalogs() {
             }
         }
     }
+
     // Shortcut names are keyed by the shortcut's ID at runtime.
     let shortcut_keys: Vec<String> = SHORTCUTS.iter().map(ShortcutDef::label_key).collect();
     for id in &shortcut_keys {
@@ -156,6 +163,7 @@ fn translation_keys_match_the_catalogs() {
             "missing translation: {id}"
         );
     }
+
     let unused: Vec<&str> = english_ids
         .iter()
         .copied()
@@ -166,12 +174,14 @@ fn translation_keys_match_the_catalogs() {
                 .any(|source| source.contains(&format!("\"{id}\"")))
         })
         .collect();
+
     assert_eq!(unused, Vec::<&str>::new(), "English messages no code uses");
     for (locale, ids) in &translated {
         assert!(
             ids.contains(&"language-name"),
             "{locale} does not name its language"
         );
+
         for id in ids {
             assert!(
                 english_ids.contains(id),

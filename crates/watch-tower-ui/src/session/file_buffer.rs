@@ -56,6 +56,7 @@ impl FileBufferModel {
             dirty,
             _poll_task: poll_task,
         };
+
         model.start_watcher(false, cx);
         model.refresh_from_disk(cx);
         model
@@ -131,6 +132,7 @@ impl FileBufferModel {
         if let Some(job) = display.job {
             Self::load_pages(job, cx);
         }
+
         display.lines
     }
 
@@ -140,11 +142,13 @@ impl FileBufferModel {
                 .background_executor()
                 .spawn(async move { job.read() })
                 .await;
+
             let updated = this.update(cx, |model, cx| {
                 if model.state.finish_page_load(read) {
                     cx.notify();
                 }
             });
+
             if updated.is_err() {
                 trace!("File closed before its pages were read; dropping them");
             }
@@ -163,20 +167,24 @@ impl FileBufferModel {
         let Some(job) = self.state.begin_scan() else {
             return;
         };
+
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { job.run() })
                 .await;
+
             let updated = this.update(cx, |model, cx| {
                 let finish = model.state.finish_scan(result);
                 if finish.changed {
                     cx.notify();
                 }
+
                 if finish.rescan {
                     model.refresh_from_disk(cx);
                 }
             });
+
             if updated.is_err() {
                 trace!("File closed before its scan finished; dropping the result");
             }
@@ -195,12 +203,14 @@ impl FileBufferModel {
                 if !event && !recheck {
                     continue;
                 }
+
                 // Never wait on the disk here: a dead network share can block a read for minutes.
                 let ok = this
                     .update(cx, |model, cx| {
                         if recheck {
                             model.check_watcher(cx);
                         }
+
                         // Scan rather than compare size and time, which a network client may serve from its cache.
                         if model.state.is_tailing() {
                             trace!(event, "Rescanning file");
@@ -208,6 +218,7 @@ impl FileBufferModel {
                         }
                     })
                     .is_ok();
+
                 if !ok {
                     break;
                 }
@@ -219,6 +230,7 @@ impl FileBufferModel {
         if self.watcher_starting {
             return;
         }
+
         if self.watcher_failed.swap(false, Ordering::AcqRel)
             && let Some(watcher) = self.watcher.take()
         {
@@ -228,6 +240,7 @@ impl FileBufferModel {
                 .spawn(async move { drop(watcher) })
                 .detach();
         }
+
         if self.watcher.is_none() {
             self.start_watcher(true, cx);
         }
@@ -237,6 +250,7 @@ impl FileBufferModel {
         if self.watcher_starting {
             return;
         }
+
         self.watcher_starting = true;
         let path = self.state.path().to_path_buf();
         let dirty = Arc::clone(&self.dirty);
@@ -246,10 +260,12 @@ impl FileBufferModel {
                 .background_executor()
                 .spawn(async move { start_watcher(&path, &dirty, &failed, retry) })
                 .await;
+
             let updated = this.update(cx, |model, _| {
                 model.watcher_starting = false;
                 model.watcher = watcher;
             });
+
             if updated.is_err() {
                 trace!("File closed before its watcher started; dropping it");
             }
@@ -284,6 +300,7 @@ mod tests {
         append(&path, "two\n");
         cx.executor()
             .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
+
         cx.run_until_parked();
         assert_eq!(model.read_with(cx, |model, _| model.len()), 2);
 
@@ -291,6 +308,7 @@ mod tests {
         append(&path, "three\n");
         cx.executor()
             .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS * 2);
+
         cx.run_until_parked();
         assert_eq!(model.read_with(cx, |model, _| model.len()), 2, "paused");
 
@@ -313,6 +331,7 @@ mod tests {
         std::fs::write(&path, "here\n").unwrap();
         cx.executor()
             .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
+
         cx.run_until_parked();
         model.read_with(cx, |model, _| {
             assert_eq!(model.last_error(), None);
@@ -330,11 +349,13 @@ mod tests {
         model.update(cx, |model, cx| {
             model.display_lines(0..3, cx);
         });
+
         cx.run_until_parked();
 
         std::fs::remove_file(&path).unwrap();
         cx.executor()
             .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
+
         cx.run_until_parked();
         assert_eq!(
             model.read_with(cx, |model, _| model.last_problem()),
@@ -344,20 +365,24 @@ mod tests {
         std::fs::write(&path, "alpha\nbeta\n").unwrap();
         cx.executor()
             .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
+
         cx.run_until_parked();
         append(&path, "gamma\n");
         cx.executor()
             .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
+
         cx.run_until_parked();
         model.update(cx, |model, cx| {
             model.display_lines(0..3, cx);
         });
+
         cx.run_until_parked();
         let lines = model.update(cx, |model, cx| model.display_lines(0..3, cx));
         let text: Vec<_> = lines
             .into_iter()
             .map(|line| line.map(|line| line.text))
             .collect();
+
         assert_eq!(
             text,
             ["alpha", "beta", "gamma"].map(|text| Some(text.to_string()))
@@ -380,8 +405,10 @@ mod tests {
         model.update(cx, |model, _| {
             model.watcher_failed.store(true, Ordering::Release);
         });
+
         cx.executor()
             .advance_clock(POLL_COALESCE_INTERVAL * RECHECK_TICKS);
+
         cx.run_until_parked();
         model.read_with(cx, |model, _| {
             assert!(model.watcher.is_some(), "a new watcher started");

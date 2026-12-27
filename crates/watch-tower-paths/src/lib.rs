@@ -38,6 +38,7 @@ pub fn resolve_path(path: &Path) -> Result<PathBuf, ResolveError> {
         let path = path
             .canonicalize()
             .with_context(|_| CanonicalizeSnafu { path })?;
+
         trace!(path = %path.display(), "Canonicalized the path");
         return Ok(path);
     }
@@ -54,6 +55,7 @@ pub fn resolve_path(path: &Path) -> Result<PathBuf, ResolveError> {
         .with_context(|_| CanonicalizeSnafu {
             path: &resolved_path,
         })?;
+
     trace!(path = %canonical.display(), "Canonicalized the home-relative path");
     Ok(canonical)
 }

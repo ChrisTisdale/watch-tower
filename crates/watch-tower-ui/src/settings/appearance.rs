@@ -40,10 +40,12 @@ const SHOW_WHITESPACE: SettingDef = SettingDef::new(
     "settings-show-whitespace",
     "settings-show-whitespace-description",
 );
+
 const CONTENT_FONT_SIZE: SettingDef = SettingDef::new(
     "settings-content-font-size",
     "settings-content-font-size-description",
 );
+
 const ROW_DENSITY: SettingDef = SettingDef::titled("settings-row-density");
 const TAB_WIDTH: SettingDef = SettingDef::titled("settings-tab-width");
 const ANSI: SettingDef = SettingDef::new("settings-ansi", "settings-ansi-description");
@@ -66,11 +68,13 @@ impl SettingsView {
                 vec![translate!("settings-appearance"), translate!("settings-theme"), title],
             ))
         };
+
         let themes = PageGroup::new(translate!("settings-theme")).with_item(
             SettingItem::render(|_, _, cx| Self::render_theme_source_item(cx)).keywords(keywords(
                 THEME_SOURCE.terms(&[translate!("settings-appearance"), translate!("settings-theme")]),
             )),
         );
+
         let themes = match theme::desktop::theme_source(cx) {
             ThemeSource::Desktop => themes,
             ThemeSource::System => themes
@@ -87,6 +91,7 @@ impl SettingsView {
                 translate!("settings-color-theme"),
             )),
         };
+
         PageBuilder::new(translate!("settings-appearance"), flat)
             .with_group(themes)
             .with_group(Self::log_text_group(keywords))
@@ -98,6 +103,7 @@ impl SettingsView {
         if theme::desktop::is_available() {
             options.insert(0, ThemeSource::Desktop);
         }
+
         choice_row(
             "theme-source",
             THEME_SOURCE.title(),
@@ -131,9 +137,11 @@ impl SettingsView {
                 appearance.dark_theme.clone(),
             ),
         };
+
         let options = theme::available_themes(cx)
             .into_iter()
             .map(|option| (Some(option.name.to_string()), option.label.to_string()));
+
         setting_row(
             title.clone(),
             None,
@@ -141,6 +149,7 @@ impl SettingsView {
                 let Some(name) = name else {
                     return;
                 };
+
                 AppState::update(cx, Changed::THEME, |config| {
                     let theme = &mut config.appearance.theme;
                     let field = match selection {
@@ -148,6 +157,7 @@ impl SettingsView {
                         ThemeSelection::Light => &mut theme.light_theme,
                         ThemeSelection::Dark => &mut theme.dark_theme,
                     };
+
                     *field = name;
                 });
             })
@@ -164,6 +174,7 @@ impl SettingsView {
                 options.push(current);
                 options.sort_unstable();
             }
+
             render_log_view_choice(
                 "tab-width",
                 &TAB_WIDTH,
@@ -198,6 +209,7 @@ impl SettingsView {
                 PREVIEW_AFTER,
                 PREVIEW_FORMATTED,
             ];
+
             v_flex()
                 .w_full()
                 .gap_1()
@@ -219,9 +231,11 @@ impl SettingsView {
                 translate!("settings-log-text"),
                 title,
             ];
+
             terms.extend(description);
             keywords(terms)
         };
+
         PageGroup::new(translate!("settings-log-text"))
             .with_item(
                 SettingItem::render(|_, _, cx| Self::render_content_font_item(cx)).keywords(terms(
@@ -298,6 +312,7 @@ impl SettingsView {
             .as_deref()
             .map(str::trim)
             .filter(|font| !font.is_empty());
+
         let matched = configured.and_then(|font| match_installed_font(font, installed));
         let description = match configured {
             Some(font) if matched.is_none() => {
@@ -305,6 +320,7 @@ impl SettingsView {
             }
             _ => translate!("settings-content-font-description"),
         };
+
         let current = matched.or(configured).map(str::to_owned);
         let options = selectable_fonts(installed).map(|font| (Some(font.to_owned()), font.to_owned()));
         let default_label = translate!("settings-content-font-default", { "font" => default_font.clone() });

@@ -73,6 +73,7 @@ pub fn with_key(mut current: Vec<Accelerator>, accel: Accelerator, mode: Capture
         CaptureMode::Replace(index) if index < current.len() => current[index] = accel,
         CaptureMode::Replace(_) | CaptureMode::Add => current.push(accel),
     }
+
     current
 }
 
@@ -110,6 +111,7 @@ impl ShortcutRecorder {
             Self::stop(cx);
             return;
         }
+
         debug!(id = def.id, %mode, "Recording keys for a shortcut");
         let recorder = cx.global_mut::<Self>();
         recorder.recording = Some(Recording {
@@ -117,6 +119,7 @@ impl ShortcutRecorder {
             def,
             mode,
         });
+
         recorder.feedback = None;
         cx.refresh_windows();
     }
@@ -125,9 +128,11 @@ impl ShortcutRecorder {
         let idle = cx
             .try_global::<Self>()
             .is_none_or(|r| r.recording.is_none() && r.feedback.is_none());
+
         if idle {
             return;
         }
+
         let recorder = cx.global_mut::<Self>();
         recorder.recording = None;
         recorder.feedback = None;
@@ -160,6 +165,7 @@ impl ShortcutRecorder {
         let Some(recording) = cx.try_global::<Self>().and_then(|r| r.recording.as_ref()) else {
             return;
         };
+
         let target_window = recording.window;
         let def = recording.def;
         let mode = recording.mode;
@@ -167,19 +173,23 @@ impl ShortcutRecorder {
             Self::stop(cx);
             return;
         }
+
         if window.window_handle() != target_window {
             return;
         }
+
         cx.stop_propagation();
         let keystroke = &event.keystroke;
         if keystroke.key == "escape" && !keystroke.modifiers.modified() {
             Self::stop(cx);
             return;
         }
+
         let os = ShortcutOs::current();
         let Some(accel) = Accelerator::from_keystroke(keystroke, os) else {
             return;
         };
+
         Self::offer(def, mode, accel, os, cx);
     }
 
@@ -201,10 +211,12 @@ impl ShortcutRecorder {
             Verdict::Blocked(reason) => (true, Some(Feedback::Blocked(reason, accel))),
             Verdict::Conflict(other) => (false, Some(Feedback::Conflict { other, accel, mode })),
         };
+
         let recorder = cx.global_mut::<Self>();
         if !keep_recording {
             recorder.recording = None;
         }
+
         recorder.feedback = feedback.map(|feedback| (def.id, feedback));
         cx.refresh_windows();
     }
@@ -222,9 +234,11 @@ impl ShortcutRecorder {
         let Some(Feedback::Conflict { other, accel, mode }) = Self::feedback(id, cx) else {
             return;
         };
+
         let Some(def) = find(id) else {
             return;
         };
+
         let os = ShortcutOs::current();
         debug!(id, from = other.id, keys = %accel, "Moving a keyboard shortcut");
         AppState::update(cx, Changed::SHORTCUTS, |config| {
@@ -233,10 +247,12 @@ impl ShortcutRecorder {
                 .into_iter()
                 .filter(|k| !k.same_keys(&accel, os))
                 .collect();
+
             store(config, other, &others, os);
             let keys = with_key(current_keys(config, def, os), accel, mode);
             store(config, def, &keys, os);
         });
+
         Self::stop(cx);
     }
 
@@ -249,6 +265,7 @@ impl ShortcutRecorder {
             if index < keys.len() {
                 keys.remove(index);
             }
+
             store(config, def, &keys, os);
         });
     }

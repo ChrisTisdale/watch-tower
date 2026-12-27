@@ -47,6 +47,7 @@ fn clear_in(profile: &Path) -> Result<()> {
             result => result.with_context(|_| DeleteSnafu { path: &path })?,
         }
     }
+
     Ok(())
 }
 

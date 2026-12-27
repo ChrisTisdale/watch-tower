@@ -204,9 +204,11 @@ impl FileSearches {
                 .iter()
                 .zip(&self.files)
                 .all(|(new, old)| new.id == old.file.id && new.label == old.file.label);
+
         if unchanged {
             return;
         }
+
         debug!(files = files.len(), "The files to search changed");
         let mut searched = std::mem::take(&mut self.files);
         for file in &files {
@@ -220,12 +222,15 @@ impl FileSearches {
                 self.files.push(self.new_search(file.clone(), &buffer, cx));
             }
         }
+
         // Dropping the closed files' searches cancels them.
         drop(searched);
         self.arrived
             .retain(|arrival| files.iter().any(|file| file.id == arrival.file));
+
         self.results
             .update(cx, |results, cx| results.set_files(files, cx));
+
         self.pump(cx);
         cx.notify();
     }
@@ -261,6 +266,7 @@ impl FileSearches {
             search.out_of_date = false;
             search.failed = None;
         }
+
         self.query = query;
         self.options = options;
         self.shown = false;
@@ -271,12 +277,14 @@ impl FileSearches {
             self.pump(cx);
             return;
         }
+
         match build_matcher(&self.options, &self.query) {
             Ok(matcher) => self.matcher = Some(Arc::new(matcher)),
             Err(SearchError::InvalidPattern { message, column }) => {
                 self.problem = Some(PatternProblem { message, column });
                 self.results
                     .update(cx, |results, cx| results.set_stale(true, cx));
+
                 return;
             }
             Err(err) => {
@@ -284,6 +292,7 @@ impl FileSearches {
                 return;
             }
         }
+
         match delay {
             Some(delay) => {
                 self.waiting = Some(cx.spawn(async move |this, cx| {
@@ -304,6 +313,7 @@ impl FileSearches {
         for search in &mut self.files {
             search.progress = Progress::Queued(None);
         }
+
         self.pump(cx);
     }
 
@@ -312,6 +322,7 @@ impl FileSearches {
         if self.live == live {
             return;
         }
+
         debug!(%live, "Toggled live search across files");
         self.live = live;
         if live.is_on() {
@@ -319,10 +330,12 @@ impl FileSearches {
             for search in &mut self.files {
                 search.out_of_date = false;
             }
+
             for id in ids {
                 self.on_file_changed(id, cx);
             }
         }
+
         cx.notify();
     }
 
@@ -334,10 +347,12 @@ impl FileSearches {
         if !self.can_search() || self.waiting.is_some() {
             return;
         }
+
         let live = self.live;
         let Some(search) = self.file_mut(id) else {
             return;
         };
+
         let now = contents(&search.file, cx);
         let busy = !matches!(search.progress, Progress::Idle);
         let action = if let Some(failed) = search.failed {
@@ -364,6 +379,7 @@ impl FileSearches {
                 now.len,
             )
         };
+
         match action {
             FileChangeAction::Nothing => return,
             FileChangeAction::MarkOutOfDate => {
@@ -383,6 +399,7 @@ impl FileSearches {
                     },
                     match_count: cursor.match_count,
                 });
+
                 search.progress = Progress::Queued(resume);
                 self.pump(cx);
             }
@@ -392,6 +409,7 @@ impl FileSearches {
                 self.pump(cx);
             }
         }
+
         cx.notify();
     }
 
@@ -403,17 +421,21 @@ impl FileSearches {
             .iter()
             .filter(|search| matches!(search.progress, Progress::Running { .. }))
             .count();
+
         for _ in running..self.parallel {
             let next = self.files.iter_mut().find_map(|search| {
                 let Progress::Queued(resume) = &mut search.progress else {
                     return None;
                 };
+
                 let resume = resume.take();
                 Some((search, resume))
             });
+
             let Some((search, resume)) = next else {
                 break;
             };
+
             search.progress = Progress::Running {
                 _search: start_search(
                     &search.file,
@@ -424,6 +446,7 @@ impl FileSearches {
                 ),
             };
         }
+
         if self.is_searching() {
             if !self.arrived.is_empty() && self.publishing.is_none() {
                 self.publishing = Some(cx.spawn(async move |this, cx| {
@@ -448,6 +471,7 @@ impl FileSearches {
         let Some(search) = self.file_mut(id) else {
             return;
         };
+
         search.progress = Progress::Idle;
         let whole_file = previous_count.is_none();
         let mut arrival = None;
@@ -457,6 +481,7 @@ impl FileSearches {
                     matches = progress.matches.len(),
                     whole_file, "Searched a file"
                 );
+
                 search.failed = None;
                 search.cursor = Some(SearchCursor {
                     content_generation: searched.generation,
@@ -466,6 +491,7 @@ impl FileSearches {
                     limit_reached: progress.limit_reached,
                     file_len: searched.len,
                 });
+
                 arrival = (whole_file || !progress.matches.is_empty()).then_some(progress.matches);
             }
             Err(SearchError::Failed { message, kind }) => {
@@ -474,6 +500,7 @@ impl FileSearches {
                 } else {
                     warn!(?kind, error = %message, "Couldn't search a file");
                 }
+
                 search.failed = Some(searched);
                 search.cursor = None;
                 // What was found before stays, as it does in the file's tab.
@@ -482,15 +509,18 @@ impl FileSearches {
                 debug!(error = %err, "A file's search stopped");
             }
         }
+
         let refresh = std::mem::take(&mut search.refresh_pending) || live.is_off();
         if let Some(matches) = arrival {
             self.arrive(id, whole_file, matches);
         }
+
         if refresh {
             // With live search off this only checks whether the file changed
             // while it was searched.
             self.on_file_changed(id, cx);
         }
+
         self.pump(cx);
         cx.notify();
     }
@@ -512,6 +542,7 @@ impl FileSearches {
                 matches,
             }),
         }
+
         // Don't hold matches that can't be listed anyway.
         let counts = self.arrived.iter().map(|arrival| arrival.matches.len());
         if let Some(limit) = matches_per_file(counts, MAX_SEARCH_RESULTS) {
@@ -522,6 +553,7 @@ impl FileSearches {
                     cut.push(arrival.file);
                 }
             }
+
             self.note_cut(&cut);
         }
     }
@@ -545,6 +577,7 @@ impl FileSearches {
                 let found = arrived
                     .into_iter()
                     .map(|arrival| (arrival.file, arrival.matches));
+
                 results.set_matches(found, matcher, cx);
             } else {
                 for arrival in arrived {
@@ -556,13 +589,16 @@ impl FileSearches {
                     }
                 }
             }
+
             results.share_limit(MAX_SEARCH_RESULTS, cx)
         });
+
         self.note_cut(&cut);
         self.problem = None;
         if added > 0 {
             cx.emit(MatchesAdded(added));
         }
+
         cx.notify();
     }
 }
@@ -606,12 +642,15 @@ fn start_search(
             .background_executor()
             .spawn(async move { search_file_from(&source, &query, &options, &start, limit, &task_cancel) })
             .await;
+
         let updated = this.update(cx, |this, cx| {
             this.finished(id, outcome, searched, previous_count, cx);
         });
+
         if updated.is_err() {
             trace!("The search across files closed before a file was searched");
         }
     });
+
     RunningSearch::new(cancel, task)
 }

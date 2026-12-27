@@ -74,6 +74,7 @@ impl PendingDrop {
             if !is_near {
                 debug!(?moved, "The pointer is too far from the release");
             }
+
             is_near
         })
     }
@@ -90,6 +91,7 @@ impl PendingDrop {
             debug!("Released near the window's edge; the tab stays");
             return;
         }
+
         cx.defer(move |cx| self.source.move_to_new_window(self.released, cx));
     }
 }
@@ -108,6 +110,7 @@ pub fn wait(source: MoveSource, released: Released, far: bool, proposal: Option<
         left_source: false,
         proposal,
     });
+
     debug!("A tab was released outside its window; waiting for the pointer");
     expire_after(AT_MOST, id, cx);
 }
@@ -120,6 +123,7 @@ fn expire_after(wait: Duration, id: u64, cx: &App) {
             let Some(drop) = drops.pending.take_if(|drop| drop.id == id) else {
                 return;
             };
+
             drops.expired = Some(drop.released_at);
             debug!(since_release = ?drop.released_at.elapsed(), "No main window got the pointer");
             drop.over_no_window(cx);
@@ -140,6 +144,7 @@ pub fn pointer_arrived(window: AnyWindowHandle, cx: &mut App) -> Option<PendingD
     if let Some(released_at) = drops.expired.take() {
         debug!(?window, since_release = ?released_at.elapsed(), "A window got the pointer after the wait");
     }
+
     let drop = drops.pending.take()?;
     debug!(?window, since_release = ?drop.released_at.elapsed(), "A window got the pointer");
     Some(drop)
@@ -151,6 +156,7 @@ pub fn pointer_left(window: AnyWindowHandle, cx: &mut App) {
         .pending
         .as_mut()
         .filter(|drop| drop.source.window() == window && !drop.left_source);
+
     if let Some(drop) = drop {
         drop.left_source = true;
         debug!(since_release = ?drop.released_at.elapsed(), "The pointer left the source window");

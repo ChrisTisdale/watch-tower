@@ -48,6 +48,7 @@ fn source_custom_themes_dir() -> Option<PathBuf> {
                 error = error_field(&err),
                 "No configuration folder to find custom themes in"
             );
+
             None
         }
     }
@@ -64,6 +65,7 @@ pub fn init_gpui_kit(cx: &mut App) {
         gpui_kit::init(cx);
         return;
     }
+
     let mut theme = Theme::default();
     theme.mono_font_family = MONO_FONT_FAMILY.into();
     cx.set_global(theme);
@@ -92,6 +94,7 @@ pub fn init_and_watch(cx: &mut App) {
                 themes = ThemeRegistry::global(cx).themes().len(),
                 "Reloaded the themes after the custom themes folder changed"
             );
+
             apply_configured_theme(cx);
         }) {
             load_bundled_themes(cx);
@@ -132,10 +135,12 @@ pub fn apply_for_appearance(is_dark: bool, cx: &mut App) {
         install(Rc::new(theme), cx);
         return;
     }
+
     let name = AppState::config(cx)
         .appearance
         .effective_theme(is_dark)
         .to_string();
+
     apply_theme_by_name(&name, cx);
 }
 
@@ -145,6 +150,7 @@ pub fn apply_theme_by_name(name: &str, cx: &mut App) {
             theme = name,
             "The configured theme isn't installed; keeping the current one"
         );
+
         return;
     };
 
@@ -152,6 +158,7 @@ pub fn apply_theme_by_name(name: &str, cx: &mut App) {
     let level_colors = source_custom_themes_dir()
         .and_then(|dir| LevelColors::load(&dir, name))
         .unwrap_or_else(|| LevelColors::bundled(name));
+
     AppState::set_level_colors(level_colors, cx);
     desktop::reset_shared_settings(cx);
     install(theme_cfg, cx);
@@ -164,6 +171,7 @@ fn install(theme: Rc<ThemeConfig>, cx: &mut App) {
         ThemeMode::Light => global_theme.light_theme = theme,
         ThemeMode::Dark => global_theme.dark_theme = theme,
     }
+
     trace!("Theme global state updated; notifying theme change");
     Theme::change(mode, None, cx);
 }
@@ -185,8 +193,10 @@ pub fn available_themes(cx: &App) -> Vec<ThemeOption> {
             } else {
                 translate!("theme-light")
             };
+
             let label: SharedString =
                 translate!("theme-option", { "name" => cfg.name.clone(), "mode" => mode_tag }).into();
+
             ThemeOption {
                 name: cfg.name.clone(),
                 label,
@@ -259,6 +269,7 @@ mod tests {
                 .into_iter()
                 .cloned()
                 .collect();
+
             assert!(themes.len() > 20, "the bundled themes loaded");
             let mut unreadable = Vec::new();
             for theme in themes {
@@ -271,6 +282,7 @@ mod tests {
                         unreadable.push(format!("{name}: {role} is {ratio:.2}"));
                     }
                 }
+
                 for (role, text, background) in adjusted_text(theme) {
                     let shown = ensure_contrast(text, background, MIN_TEXT_CONTRAST);
                     let ratio = contrast_ratio(shown, background.opacity(1.0));
@@ -279,6 +291,7 @@ mod tests {
                     }
                 }
             }
+
             assert!(
                 unreadable.is_empty(),
                 "text below {MIN_TEXT_CONTRAST}:1: {unreadable:#?}"

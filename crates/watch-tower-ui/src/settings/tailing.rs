@@ -71,6 +71,7 @@ impl SettingsView {
                     follow_tail = checked,
                     "Updating default follow tail setting"
                 );
+
                 AppState::update(cx, Changed::empty(), |config| {
                     config.log_view.follow_tail = checked;
                 });
@@ -116,6 +117,7 @@ impl SettingsView {
                     all_files = checked,
                     "Updating whether all files are searched by default"
                 );
+
                 AppState::update(cx, Changed::empty(), |config| {
                     config.search.all_files = checked.into();
                 });
@@ -148,6 +150,7 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(tmp.path()));
         });
+
         let (_, cx) = cx.add_window_view(|_, _| Rows);
         cx.simulate_accessibility_activation();
         let mut expected = cx.update(|_, cx| AppState::search(cx).clone());
@@ -160,8 +163,10 @@ mod tests {
                 window.render_frame(cx);
                 window.find("switch-all-files-search").checked()
             });
+
             assert_eq!(checked, Some(on));
         }
+
         cx.update(crate::test_support::assert_controls_are_named);
     }
 }

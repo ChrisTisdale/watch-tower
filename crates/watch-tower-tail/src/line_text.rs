@@ -30,6 +30,7 @@ pub fn trim_line_ending(raw: &[u8]) -> &[u8] {
         .iter()
         .rposition(|&byte| byte != b'\n' && byte != b'\r')
         .map_or(0, |ix| ix + 1);
+
     &raw[..end]
 }
 

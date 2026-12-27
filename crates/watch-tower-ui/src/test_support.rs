@@ -52,6 +52,7 @@ pub fn right_click(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
         window.render_frame(cx);
         window.right_click(id, cx);
     });
+
     cx.run_until_parked();
 }
 
@@ -76,6 +77,7 @@ pub fn choose_item(cx: &mut VisualTestContext, name: &str) {
             .find(|item| item.label().is_some_and(|label| label.starts_with(name)))
             .expect("the menu has the item")
     });
+
     cx.simulate_click(item.bounds().center(), Modifiers::default());
     settle(cx);
 }
@@ -107,15 +109,18 @@ pub fn assert_controls_are_named(window: &mut Window, cx: &mut App) -> usize {
         .into_iter()
         .filter(|element| element.role().is_some_and(|role| OPERABLE.contains(&role)))
         .collect();
+
     let unnamed: Vec<_> = controls
         .iter()
         .filter(|element| element.label().is_none_or(|label| label.trim().is_empty()))
         .map(|element| format!("{:?} {:?}", element.role(), element.path().last()))
         .collect();
+
     assert!(
         unnamed.is_empty(),
         "controls without an accessible name: {unnamed:#?}"
     );
+
     controls.len()
 }
 
@@ -129,6 +134,7 @@ pub fn assert_names_are_unique(window: &mut Window, cx: &mut App) {
         .filter_map(|element| element.label().map(str::to_owned))
         .filter(|label| !seen.insert(label.clone()))
         .collect();
+
     assert!(
         repeated.is_empty(),
         "names several controls share: {repeated:#?}"
@@ -140,6 +146,7 @@ pub fn list_sizes(window: &mut Window, cx: &mut App) -> Vec<(String, u64)> {
         if let (Some(label), Some(size)) = (node["label"].as_str(), node["size_of_set"].as_u64()) {
             sizes.push((label.to_owned(), size));
         }
+
         match node {
             serde_json::Value::Object(fields) => fields.values().for_each(|field| collect(field, sizes)),
             serde_json::Value::Array(items) => items.iter().for_each(|item| collect(item, sizes)),
@@ -151,6 +158,7 @@ pub fn list_sizes(window: &mut Window, cx: &mut App) -> Vec<(String, u64)> {
     let tree = window
         .debug_a11y_tree_json()
         .expect("accessibility is active");
+
     let tree = serde_json::from_str(&tree).expect("the tree is JSON");
     let mut sizes = Vec::new();
     collect(&tree, &mut sizes);

@@ -151,9 +151,11 @@ impl SessionState {
                     error = error_field(&err),
                     "Can't read the saved session state; starting without it"
                 );
+
                 return Self::default();
             }
         };
+
         Self::parse(&text).unwrap_or_else(|err| {
             warn!(path = %path.display(), error = %err, "Ignoring unreadable session state");
             Self::default()
@@ -174,6 +176,7 @@ impl SessionState {
             version: STATE_VERSION,
             state: self,
         };
+
         let result = toml::to_string(&versioned)
             .map_err(std::io::Error::other)
             .and_then(|text| {
@@ -182,6 +185,7 @@ impl SessionState {
                 std::fs::write(&tmp, text)?;
                 std::fs::rename(&tmp, &path)
             });
+
         match result {
             Ok(()) => trace!(path = %path.display(), "Saved session state"),
             Err(err) => warn!(
@@ -249,6 +253,7 @@ impl SessionStore {
             })
             .ok()
             .map(|dirs| dirs.state_dir.clone());
+
         Self::set_global(dir, cx);
     }
 
@@ -261,12 +266,14 @@ impl SessionStore {
         let state = dir
             .as_deref()
             .map_or_else(SessionState::default, SessionState::load_from);
+
         let store = cx.new(|_| Self {
             state,
             dir,
             last_key: 0,
             saves_windows: true,
         });
+
         cx.set_global(GlobalSessionStore(store));
     }
 
@@ -284,6 +291,7 @@ impl SessionStore {
         let Some(dir) = &self.dir else {
             return;
         };
+
         if self.saves_windows {
             self.state.save_to(dir);
         } else {
@@ -291,6 +299,7 @@ impl SessionStore {
                 windows: SessionState::load_from(dir).windows,
                 ..self.state.clone()
             };
+
             state.save_to(dir);
         }
     }
@@ -361,6 +370,7 @@ impl SessionStore {
         if limit == 0 && self.state.recent_files.is_empty() {
             return;
         }
+
         self.state.add_recent(path, limit);
         self.save();
         cx.notify();
@@ -385,23 +395,27 @@ impl SessionStore {
         if paths.is_empty() {
             return;
         }
+
         let checking = cx.background_executor().spawn(async move {
             paths
                 .into_iter()
                 .filter(|path| !path.is_file())
                 .collect::<Vec<_>>()
         });
+
         cx.spawn(async move |cx| {
             let missing = checking.await;
             if missing.is_empty() {
                 return;
             }
+
             store.update(cx, |store, cx| {
                 debug!(count = missing.len(), "Removing missing recent files");
                 store
                     .state
                     .recent_files
                     .retain(|path| !missing.contains(path));
+
                 store.save();
                 cx.notify();
             });
@@ -428,6 +442,7 @@ impl SessionStore {
             window.geometry = Some(geometry.clone());
             window.display = display;
         }
+
         self.state.window = Some(geometry);
         self.save();
     }
@@ -460,6 +475,7 @@ mod tests {
                 DEFAULT_RECENT_FILES_LIMIT,
             );
         }
+
         state.add_recent(Path::new("/logs/5.log"), DEFAULT_RECENT_FILES_LIMIT);
         assert_eq!(state.recent_files.len(), DEFAULT_RECENT_FILES_LIMIT);
         assert_eq!(state.recent_files[0], PathBuf::from("/logs/5.log"));
@@ -512,6 +528,7 @@ mod tests {
                 },
             ]
         );
+
         state.remove_recent(&missing);
         assert_eq!(state.recent_files.len(), 1);
     }
@@ -539,6 +556,7 @@ mod tests {
             zoomed.clone().remembered(None, fallback.clone()),
             geometry(100.0, 900.0, true)
         );
+
         let moved = geometry(30.0, 1000.0, false);
         assert_eq!(moved.clone().remembered(Some(zoomed), fallback), moved);
     }
@@ -556,6 +574,7 @@ mod tests {
             height: 800.0,
             maximized: false,
         });
+
         state.search_pane_height = Some(310.0);
         state.save_to(&dir);
         let text = std::fs::read_to_string(dir.join(STATE_FILE)).unwrap();
@@ -574,6 +593,7 @@ mod tests {
             search_pane_height: None,
             windows: Vec::new(),
         };
+
         assert_eq!(
             SessionState::parse(&format!("version = 1\n{recent}")),
             Ok(expected)

@@ -93,8 +93,10 @@ impl LineCopy {
                 out.push(String::new());
                 continue;
             }
+
             file.seek(SeekFrom::Start(span.page_start))
                 .context(IoSnafu)?;
+
             let mut reader = BufReader::new(&mut file);
             for _ in 0..span.skip {
                 raw.clear();
@@ -105,6 +107,7 @@ impl LineCopy {
                     break;
                 }
             }
+
             let mut text = String::new();
             for line in 0..span.count {
                 raw.clear();
@@ -116,19 +119,24 @@ impl LineCopy {
                 else {
                     break;
                 };
+
                 let separator = usize::from(line > 0);
                 if cut || raw.len() + separator > room {
                     return TooLargeSnafu { limit }.fail();
                 }
+
                 if line > 0 {
                     text.push('\n');
                 }
+
                 let decoded = String::from_utf8_lossy(&raw);
                 text.push_str(&decoded);
                 used += decoded.len() + separator;
             }
+
             out.push(text);
         }
+
         Ok(out)
     }
 }

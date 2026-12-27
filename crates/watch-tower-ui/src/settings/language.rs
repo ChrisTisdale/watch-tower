@@ -74,6 +74,7 @@ impl SettingsView {
                 .into_iter()
                 .map(|locale| (Some(locale.id), locale.label)),
         );
+
         let title = translate!("settings-locale");
         setting_row(
             title.clone(),
@@ -96,11 +97,13 @@ impl SettingsView {
                 translate!("settings-number-format-system", { "region" => system }),
             ),
         ];
+
         options.extend(
             watch_tower_localization::number_format_locales()
                 .into_iter()
                 .map(|locale| (Some(locale.id), locale.label)),
         );
+
         let title = translate!("settings-number-format");
         setting_row(
             title.clone(),

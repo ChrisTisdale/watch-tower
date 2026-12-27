@@ -45,6 +45,7 @@ pub fn run() -> Result<(), CliError> {
             ..
         })
     );
+
     // Before anything is printed, including the parser's errors.
     let connected = !background && launch::connect();
     let command = command?;
@@ -52,6 +53,7 @@ pub fn run() -> Result<(), CliError> {
         Command::Open { role, .. } => role_name(*role),
         Command::Completions { .. } => "completions",
     };
+
     watch_tower_config::set_process_role(role);
     info!(
         role,
@@ -61,6 +63,7 @@ pub fn run() -> Result<(), CliError> {
         arch = std::env::consts::ARCH,
         "Watch Tower started"
     );
+
     debug!(%command, "Running command");
     match command {
         Command::Open {
@@ -84,6 +87,7 @@ pub fn run() -> Result<(), CliError> {
             if !ipc::has_display() {
                 exit_with("Watch Tower needs a display: neither WAYLAND_DISPLAY nor DISPLAY is set");
             }
+
             hand_on(files, role, new_window, connected);
         }
         Command::Completions { shell, output } => cli::completions::write(shell, output.as_deref())?,

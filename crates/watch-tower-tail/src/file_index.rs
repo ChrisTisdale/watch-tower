@@ -79,6 +79,7 @@ pub(super) fn read_line_capped<R: BufRead>(
         if chunk.is_empty() {
             break;
         }
+
         read_any = true;
         let (line_part, done) = memchr::memchr(b'\n', chunk).map_or((chunk, false), |ix| (&chunk[..=ix], true));
         let room = keep.saturating_sub(raw.len());
@@ -90,17 +91,21 @@ pub(super) fn read_line_capped<R: BufRead>(
             break;
         }
     }
+
     if !read_any {
         return Ok(None);
     }
+
     if !dropped {
         let len = trim_line_ending(raw).len();
         raw.truncate(len);
     }
+
     let truncated = dropped || cap.is_some_and(|cap| raw.len() > cap);
     if let Some(cap) = cap {
         raw.truncate(cap);
     }
+
     Ok(Some(truncated))
 }
 
@@ -187,6 +192,7 @@ impl ScanDelta {
         if !self.has_new_data || max_pages == 0 || self.total_lines == 0 {
             return None;
         }
+
         let first_changed = self.page_offsets_len.saturating_sub(1);
         let last = (self.total_lines - 1) / LINES_PER_PAGE;
         let first = first_changed.max((last + 1).saturating_sub(max_pages));
@@ -199,9 +205,11 @@ impl ScanDelta {
                         .get(page_ix - self.page_offsets_len)
                         .copied()
                 };
+
                 offset.map(|offset| (page_ix, offset))
             })
             .collect();
+
         Some(PageRequest {
             source: source.clone(),
             pages,
@@ -222,6 +230,7 @@ const fn open_line_page(total_lines: usize, last_line_terminated: bool) -> usize
     } else {
         total_lines.saturating_sub(1)
     };
+
     open_line / LINES_PER_PAGE
 }
 
@@ -262,6 +271,7 @@ impl PageRequest {
         if result.is_err() {
             *file = None;
         }
+
         result
     }
 
@@ -270,6 +280,7 @@ impl PageRequest {
             Some(file) => file,
             None => file.insert(self.source.open()?),
         };
+
         let mut pages = Vec::with_capacity(self.pages.len());
         for &(page_ix, start_byte) in &self.pages {
             trace!(path = %self.source.path().display(), page_ix, start_byte, "Loading page from disk");
@@ -278,6 +289,7 @@ impl PageRequest {
                 PagedFileIndex::read_page_from_file(file, start_byte)?,
             ));
         }
+
         Ok(PageLoad {
             pages,
             stamp: self.stamp.clone(),
@@ -353,6 +365,7 @@ impl PagedFileIndex {
             elapsed = ?started.elapsed(),
             "Indexed the file"
         );
+
         Ok(index)
     }
 
@@ -462,6 +475,7 @@ impl PagedFileIndex {
             if cursor.indexed_bytes > 0 {
                 debug!(path = %path.display(), old_bytes = cursor.indexed_bytes, new_bytes = file_len, "File truncated or replaced; indexing it again");
             }
+
             let generation = cursor.generation + u64::from(cursor.indexed_bytes > 0);
             fresh = ScanCursor::start_of(cursor.source.clone(), generation, cursor.scans);
             &fresh
@@ -485,6 +499,7 @@ impl PagedFileIndex {
             generation: base.generation,
             scans: base.scans,
         };
+
         if file_len == base.indexed_bytes {
             return Ok(delta);
         }
@@ -495,10 +510,12 @@ impl PagedFileIndex {
             delta.page_offsets_len = delta
                 .page_offsets_len
                 .min(delta.total_lines / LINES_PER_PAGE + 1);
+
             delta.last_line_start_offset
         } else {
             base.indexed_bytes
         };
+
         delta.first_changed_line = delta.total_lines;
 
         file.seek(SeekFrom::Start(scan_start))?;
@@ -511,6 +528,7 @@ impl PagedFileIndex {
             if chunk.is_empty() {
                 break;
             }
+
             for newline in memchr::memchr_iter(b'\n', chunk) {
                 let next_line_start = offset + super::to_offset(newline) + 1;
                 delta.total_lines += 1;
@@ -519,12 +537,15 @@ impl PagedFileIndex {
                 if delta.total_lines.is_multiple_of(LINES_PER_PAGE) {
                     delta.new_offsets.push(next_line_start);
                 }
+
                 line_start = next_line_start;
             }
+
             let len = chunk.len();
             offset += super::to_offset(len);
             reader.consume(len);
         }
+
         if line_start < offset {
             delta.total_lines += 1;
             delta.last_line_start_offset = line_start;
@@ -550,6 +571,7 @@ impl PagedFileIndex {
         if delta.reset {
             self.reset();
         }
+
         self.identity = delta.identity;
         if !delta.has_new_data {
             return delta.reset;
@@ -559,6 +581,7 @@ impl PagedFileIndex {
         for page_ix in delta.first_changed_line / LINES_PER_PAGE..=delta.total_lines / LINES_PER_PAGE {
             self.invalidate_page(page_ix);
         }
+
         self.page_offsets.truncate(delta.page_offsets_len);
         self.page_offsets.extend(delta.new_offsets);
         self.total_lines = delta.total_lines;
@@ -574,6 +597,7 @@ impl PagedFileIndex {
             indexed_bytes = self.indexed_bytes,
             "Indexed newly appended bytes"
         );
+
         true
     }
 
@@ -591,19 +615,24 @@ impl PagedFileIndex {
                     .cache
                     .get(&page_ix)
                     .and_then(|page| page.get(line_ix % LINES_PER_PAGE).cloned());
+
                 if line.is_none() && missing_pages.last() != Some(&page_ix) {
                     missing_pages.push(page_ix);
                 }
+
                 line
             })
             .collect();
+
         let mut touched: Vec<usize> = (start / LINES_PER_PAGE..end.div_ceil(LINES_PER_PAGE))
             .filter(|page_ix| self.cache.contains_key(page_ix))
             .collect();
+
         touched.dedup();
         for page_ix in touched {
             self.touch_lru(page_ix);
         }
+
         CachedRange {
             lines,
             missing_pages,
@@ -666,15 +695,18 @@ impl PagedFileIndex {
             trace!(path = %self.source.path().display(), "File replaced since the pages were read; dropping them");
             return 0;
         }
+
         let mut inserted = 0;
         for (page_ix, lines) in load.pages {
             if page_ix >= stamp.stable_pages && stamp.scans != self.scans {
                 trace!(path = %self.source.path().display(), page_ix, "Page changed since it was read; dropping it");
                 continue;
             }
+
             self.insert_page(page_ix, lines);
             inserted += 1;
         }
+
         inserted
     }
 
@@ -683,12 +715,14 @@ impl PagedFileIndex {
             self.touch_lru(page_ix);
             return;
         }
+
         if self.cache.len() > MAX_CACHED_PAGES
             && let Some(evict) = self.lru_order.pop_front()
         {
             trace!(path = %self.source.path().display(), evicted_page = evict, "Evicting page from LRU cache");
             self.cache.remove(&evict);
         }
+
         self.lru_order.push_back(page_ix);
     }
 
@@ -731,6 +765,7 @@ impl PagedFileIndex {
                 }
             })
             .collect();
+
         LineCopy {
             source: self.source.clone(),
             spans,
@@ -787,6 +822,7 @@ impl PagedFileIndex {
             // Only discarding indexed content invalidates what callers have seen.
             self.generation += 1;
         }
+
         self.page_offsets = vec![0];
         self.total_lines = 0;
         self.indexed_bytes = 0;
@@ -846,12 +882,14 @@ mod tests {
             let batch = index.read_range(line_ix..line_ix + 1);
             assert_eq!(batch[0], format!("line-{line_ix:04} payload"));
         }
+
         assert!(index.cache.len() <= MAX_CACHED_PAGES);
 
         let picked = index
             .line_copy([0..1, 64..66, 2499..2600])
             .read(MAX_COPY_BYTES)
             .expect("read copy");
+
         assert_eq!(
             picked,
             vec![
@@ -874,8 +912,10 @@ mod tests {
             for i in 0..100 {
                 writeln!(f, "row {i}").expect("write line");
             }
+
             write!(f, "partial").expect("write partial line");
         }
+
         let mut index = PagedFileIndex::open(temp.path.clone()).expect("open index");
         assert_eq!(index.page_count(), 2);
 
@@ -888,6 +928,7 @@ mod tests {
             .page_request([0, 1, 9])
             .read(&mut file)
             .expect("read pages");
+
         assert!(file.is_some(), "the handle is kept for the next read");
         assert_eq!(index.insert_pages(load), 2);
         let cached = index.cached_range(98..101);
@@ -897,6 +938,7 @@ mod tests {
             .into_iter()
             .map(|line| line.map(|line| line.text))
             .collect();
+
         assert_eq!(
             texts,
             vec![Some("row 98".into()), Some("row 99".into()), Some("partial".into())]
@@ -908,11 +950,13 @@ mod tests {
             .page_request([0, 1])
             .read(&mut file)
             .expect("read pages");
+
         OpenOptions::new()
             .append(true)
             .open(&temp.path)
             .and_then(|mut f| f.write_all(b" line\n"))
             .expect("append");
+
         assert!(index.scan_new_bytes().expect("scan"));
         assert_eq!(index.insert_pages(load), 1);
 
@@ -936,6 +980,7 @@ mod tests {
                 .append(true)
                 .open(&temp.path)
                 .expect("open append");
+
             write!(f, " completed\nthird line\n").expect("append");
         }
 
@@ -1043,6 +1088,7 @@ mod tests {
             raw.clear();
             read_line_capped(&mut reader, raw, Some(8)).unwrap()
         };
+
         assert_eq!(next(&mut raw), Some(false));
         assert_eq!(raw, b"short");
         assert_eq!(next(&mut raw), Some(true));
@@ -1068,6 +1114,7 @@ mod tests {
             index.scan_new_bytes().unwrap();
             expected.push(format!("line-{i:03} end"));
         }
+
         assert_eq!(index.len(), 300);
         let mut fresh = PagedFileIndex::open(temp.path).unwrap();
         assert_eq!(index.page_offsets, fresh.page_offsets);
@@ -1082,6 +1129,7 @@ mod tests {
         for i in 0..LINES_PER_PAGE {
             writeln!(full, "line {i}").unwrap();
         }
+
         fs::write(&temp.path, format!("{full}tail")).unwrap();
         let mut index = PagedFileIndex::open(temp.path.clone()).unwrap();
         assert_eq!(index.len(), LINES_PER_PAGE + 1);
@@ -1122,6 +1170,7 @@ mod tests {
             state ^= state << 17;
             usize::try_from(state % bound).unwrap()
         };
+
         for round in 0..20 {
             let temp = temp_file(&format!("random-{round}"));
             fs::write(&temp.path, "").unwrap();
@@ -1135,9 +1184,11 @@ mod tests {
                         _ => 'x',
                     })
                     .collect();
+
                 file.write_all(chunk.as_bytes()).unwrap();
                 index.scan_new_bytes().unwrap();
             }
+
             let mut fresh = PagedFileIndex::open(temp.path).unwrap();
             assert_eq!(index.len(), fresh.len(), "round {round}");
             assert_eq!(index.page_offsets, fresh.page_offsets, "round {round}");

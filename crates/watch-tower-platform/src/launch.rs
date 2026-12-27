@@ -72,10 +72,12 @@ pub(crate) fn detach(command: &mut Command) {
     {
         command.current_dir(root);
     }
+
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+
     separate(command);
 }
 
@@ -122,6 +124,7 @@ mod windows {
                 unsafe { SetStdHandle(id, handle) };
             }
         }
+
         attached
     }
 

@@ -46,18 +46,22 @@ pub fn start_watcher(
     {
         targets.push(resolved);
     }
+
     let mut watch_dirs: Vec<PathBuf> = targets
         .iter()
         .filter_map(|target| watch_dir(target))
         .collect();
+
     watch_dirs.dedup();
     if watch_dirs.is_empty() {
         return None;
     }
+
     let target_names: Vec<std::ffi::OsString> = targets
         .iter()
         .filter_map(|target| target.file_name().map(std::ffi::OsStr::to_os_string))
         .collect();
+
     let dirty_flag = Arc::clone(dirty);
     let failed_flag = Arc::clone(failed);
 
@@ -70,25 +74,30 @@ pub fn start_watcher(
                     error = error_field(&err),
                     "Filesystem watcher error; rescanning the file and restarting the watcher"
                 );
+
                 failed_flag.store(true, Ordering::Release);
                 dirty_flag.store(true, Ordering::Release);
                 return;
             }
         };
+
         let relevant_kind = event.need_rescan()
             || matches!(
                 event.kind,
                 EventKind::Any | EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
             );
+
         if !relevant_kind {
             return;
         }
+
         let matches_file = target_names.is_empty()
             || event.paths.is_empty()
             || event.paths.iter().any(|p| {
                 p.file_name()
                     .is_some_and(|name| target_names.iter().any(|target| target == name))
             });
+
         if matches_file {
             dirty_flag.store(true, Ordering::Release);
         }
@@ -102,6 +111,7 @@ pub fn start_watcher(
             } else {
                 warn!(path = %path.display(), error = error_field(&err), "Couldn't start the filesystem watcher; will retry");
             }
+
             return None;
         }
     };
@@ -117,6 +127,7 @@ pub fn start_watcher(
             } else {
                 warn!(path = %dir.display(), error = error_field(&err), "Couldn't watch the folder; will retry");
             }
+
             return None;
         }
     }

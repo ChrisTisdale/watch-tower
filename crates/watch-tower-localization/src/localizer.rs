@@ -87,13 +87,16 @@ fn available_locales_in(catalogs: Catalogs<'_>) -> Vec<LocaleChoice> {
         id: ENGLISH_ID.to_owned(),
         label: english_text(LANGUAGE_NAME),
     }];
+
     for &(id, source) in catalogs {
         let Ok(parsed) = id.parse::<LanguageIdentifier>() else {
             continue;
         };
+
         if id == ENGLISH_ID || parsed != id {
             continue;
         }
+
         if let Some(bundle) = Localization::try_bundle(id, source.to_owned()) {
             choices.push(LocaleChoice {
                 id: id.to_owned(),
@@ -101,6 +104,7 @@ fn available_locales_in(catalogs: Catalogs<'_>) -> Vec<LocaleChoice> {
             });
         }
     }
+
     choices.sort_by(|a, b| a.id.cmp(&b.id));
     choices.dedup_by(|a, b| a.id == b.id);
     choices
@@ -150,14 +154,17 @@ impl Localization {
                                 locale = candidate,
                                 "Invalid locale catalog; falling back to English"
                             );
+
                             None
                         })
                     })
             });
+
         let language = selected
             .as_ref()
             .and_then(|bundle| bundle.locales.first())
             .map_or_else(|| ENGLISH_ID.to_owned(), ToString::to_string);
+
         Self {
             english: Self::bundle(ENGLISH_ID, ENGLISH),
             selected,
@@ -190,17 +197,21 @@ impl Localization {
                 let text = bundle
                     .format_pattern(pattern, args, &mut errors)
                     .into_owned();
+
                 if !errors.is_empty() {
                     warn_once(id, || {
                         warn!(id, ?errors, "Translation formatted with errors");
                     });
                 }
+
                 return text;
             }
         }
+
         warn_once(id, || {
             warn!(id, "Missing translation; showing its key");
         });
+
         id.to_owned()
     }
 }
@@ -265,6 +276,7 @@ fn format_in(locale: &icu::locale::Locale, value: i64) -> String {
         if !matches!(cache, Some((cached, _)) if cached == locale) {
             *cache = decimal_formatter(locale).map(|formatter| (locale.clone(), formatter));
         }
+
         cache.as_ref().map_or_else(
             || value.to_string(),
             |(_, formatter)| formatter.format_to_string(&Decimal::from(value)),
@@ -297,6 +309,7 @@ fn format_fluent_value<M>(value: &FluentValue<'_>, _memoizer: &M) -> Option<Stri
     let FluentValue::Number(number) = value else {
         return None;
     };
+
     let options = &number.options;
     if number.value.fract() != 0.0
         || number.value.abs() > 9_007_199_254_740_992.0
@@ -309,6 +322,7 @@ fn format_fluent_value<M>(value: &FluentValue<'_>, _memoizer: &M) -> Option<Stri
     {
         return None;
     }
+
     // A whole number within ±2^53 prints as exact digits, without a fraction.
     number.value.to_string().parse().ok().map(format_integer)
 }
@@ -326,6 +340,7 @@ fn format_integer(value: i64) -> String {
         .unwrap_or_else(PoisonError::into_inner)
         .locale
         .clone();
+
     format_in(&locale, value)
 }
 
@@ -362,6 +377,7 @@ pub fn configure(language: Option<&str>, number_format: &NumberFormat<'_>, group
         number_locale(number_format, language, system.as_deref()),
         group_line_numbers,
     );
+
     *NUMBERS.write().unwrap_or_else(PoisonError::into_inner) = numbers;
 }
 
@@ -373,6 +389,7 @@ pub fn current_language_name() -> String {
         .selected
         .as_ref()
         .unwrap_or(&localization.english);
+
     language_name(bundle, &localization.language)
 }
 
@@ -456,6 +473,7 @@ mod tests {
             ("en", "menu-file = wrong"),
             ("abc123", "menu-file = wrong"),
         ];
+
         let choices = available_locales_in(catalogs);
         assert_eq!(
             choices
@@ -533,6 +551,7 @@ mod tests {
             "en-GB",
             "matches = { $count ->\n    [one] { $count } match\n   *[other] { $count } matches\n}",
         ));
+
         let mut args = FluentArgs::new();
         args.set("count", count);
         assert_eq!(localization.translate("matches", Some(&args)), expected);

@@ -99,8 +99,10 @@ pub fn status_items(session: Option<&FileSessionPanel>, cx: &App) -> StatusItems
         items
             .left
             .push(translate!("status-version", { "version" => env!("CARGO_PKG_VERSION") }));
+
         return items;
     };
+
     let facts = panel.file_facts(cx);
     if panel.is_indexing(cx) {
         items.left.push(facts.size.map_or_else(
@@ -112,17 +114,21 @@ pub fn status_items(session: Option<&FileSessionPanel>, cx: &App) -> StatusItems
             .left
             .push(translate!("status-lines", { "count" => panel.line_count(cx) }));
     }
+
     if let Some(size) = facts.size {
         items.left.push(size_label(size));
     }
+
     if let Some(options) = panel.search_mode(cx) {
         items
             .right
             .push(translate!("status-search", { "mode" => mode_text(options) }));
     }
+
     if let Some(updated) = updated_label(facts.modified) {
         items.right.push(updated);
     }
+
     items
 }
 
@@ -132,8 +138,10 @@ fn separated(side: &'static str, texts: Vec<String>, cx: &App) -> Vec<AnyElement
         if !elements.is_empty() {
             elements.push(separator(cx));
         }
+
         elements.push(item((side, ix).into(), text));
     }
+
     elements
 }
 
@@ -225,9 +233,11 @@ mod tests {
                 gpui_kit::init(cx);
                 cx.set_global(crate::test_support::app_state(dir));
             });
+
             let path = path.to_path_buf();
             let (panel, cx) =
                 cx.add_window_view(|window, cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
+
             cx.simulate_accessibility_activation();
             cx.executor().advance_clock(Duration::from_secs(1));
             cx.run_until_parked();
@@ -289,6 +299,7 @@ mod tests {
                 window.render_frame(cx);
                 window.find_all_by_role(Role::TextInput)[0].bounds()
             });
+
             cx.simulate_click(field.center(), Modifiers::default());
             cx.update(|window, cx| window.input("tw", cx));
             cx.executor().advance_clock(Duration::from_secs(1));
@@ -308,6 +319,7 @@ mod tests {
                 is_regex: Toggle::On,
                 case_sensitive: Toggle::Off,
             });
+
             assert_eq!(
                 items(&panel, cx).right[0],
                 translate!("status-search", { "mode" => regex })

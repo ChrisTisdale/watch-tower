@@ -91,12 +91,14 @@ pub fn register_panel(cx: &mut App) {
             ),
             _ => ("", None),
         };
+
         let path = PathBuf::from(path);
         let height = search_pane_height(SessionStore::global(cx).read(cx).state().search_pane_height);
         let panel = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
         if let Some(saved) = saved.filter(|_| AppState::config(cx).startup.restore_search) {
             panel.update(cx, |panel, cx| panel.restore(saved, window, cx));
         }
+
         panel_handle(panel)
     });
 }
@@ -124,6 +126,7 @@ fn has_unseen_lines(seen: &mut Option<usize>, lines: usize, displayed: bool) -> 
         *seen = Some(lines);
         return false;
     }
+
     lines > last_seen
 }
 
@@ -152,16 +155,19 @@ impl FileSessionPanel {
                 old.saved(cx),
             )
         };
+
         let mut this = Self::with_log(path, buffer, log_view, search_pane_height, window, cx);
         this.seen_lines = seen_lines;
         this.search_visible = saved.search_visible;
         this.search_set_aside = saved.search_set_aside;
         this.search_pane
             .update(cx, |pane, cx| pane.restore(saved.search, window, cx));
+
         this.set_all_files_matcher(None, cx);
         this.set_all_files_toggle(Toggle::Off, cx);
         this.log_view
             .update(cx, |view, cx| view.moved_to_window(cx));
+
         this
     }
 
@@ -181,11 +187,13 @@ impl FileSessionPanel {
             }
         })
         .detach();
+
         let search_pane = cx.new(|cx| SearchPane::new(&buffer, log_view.downgrade(), window, cx));
         cx.subscribe(&search_pane, |_, _, event: &AllFilesToggled, cx| {
             cx.emit(*event);
         })
         .detach();
+
         cx.observe(&log_view, |_, _, cx| cx.notify()).detach();
         cx.observe(&buffer, |_, _, cx| cx.notify()).detach();
         // Showing a tab focuses the panel, but the keys that move through the
@@ -195,6 +203,7 @@ impl FileSessionPanel {
             this.log_view.focus_handle(cx).focus(window, cx);
         })
         .detach();
+
         Self {
             path,
             title,
@@ -252,6 +261,7 @@ impl FileSessionPanel {
         if self.is_indexing(cx) {
             return false;
         }
+
         let lines = self.line_count(cx);
         has_unseen_lines(&mut self.seen_lines, lines, displayed)
     }
@@ -312,8 +322,10 @@ impl FileSessionPanel {
         self.search_set_aside = saved.search_set_aside;
         self.log_view
             .update(cx, |view, cx| view.set_follow_tail(saved.follow_tail, cx));
+
         self.search_pane
             .update(cx, |pane, cx| pane.restore(saved.search, window, cx));
+
         cx.notify();
     }
 
@@ -340,6 +352,7 @@ impl FileSessionPanel {
     pub fn set_all_files_toggle(&mut self, on: Toggle, cx: &mut Context<Self>) {
         self.search_pane
             .update(cx, |pane, cx| pane.set_all_files_toggle(on, cx));
+
         if on.is_off() && self.search_set_aside {
             self.search_set_aside = false;
             self.search_visible = true;
@@ -360,6 +373,7 @@ impl FileSessionPanel {
             if !query.is_empty() && !pane.has_query(cx) {
                 pane.search_for(query, options, window, cx);
             }
+
             pane.focus_input(window, cx);
         });
     }
@@ -371,6 +385,7 @@ impl FileSessionPanel {
             self.search_set_aside = false;
             cx.notify();
         }
+
         self.search_pane.update(cx, f);
     }
 
@@ -418,6 +433,7 @@ impl FileSessionPanel {
                 translate!("monitoring-pause-tooltip"),
             )
         };
+
         let muted = ensure_contrast(theme.muted_foreground, theme.tab_bar, MIN_TEXT_CONTRAST);
         let narrow = window.viewport_size().width < NARROW_WINDOW_WIDTH;
         let full_path = display_path(&self.path);
@@ -590,6 +606,7 @@ impl Render for FileSessionPanel {
         } else {
             self.log_view.clone().into_any_element()
         };
+
         div()
             .id("file-session-panel")
             .track_focus(&self.focus_handle)
@@ -665,6 +682,7 @@ mod tests {
                 path.parent().expect("the log is in a folder"),
             ));
         });
+
         let path = path.to_path_buf();
         let (panel, cx) = cx.add_window_view(|window, cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
         cx.simulate_accessibility_activation();
@@ -694,6 +712,7 @@ mod tests {
             .append(true)
             .open(path)
             .expect("open the log");
+
         file.write_all(text.as_bytes()).expect("append to the log");
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
@@ -712,6 +731,7 @@ mod tests {
                 window.find("session-pause").label().map(str::to_owned)
             })
         };
+
         assert_eq!(label(cx), Some(translate!("monitoring-pause")));
 
         click(cx, "session-pause");
@@ -743,6 +763,7 @@ mod tests {
         if following(cx) {
             click(cx, "session-follow-tail");
         }
+
         assert!(!following(cx));
         click(cx, "session-jump-bottom");
         assert!(following(cx), "jumping to the bottom follows the tail");
@@ -760,14 +781,17 @@ mod tests {
             for _ in 0..2 {
                 cx.update(TestWindowExt::render_frame);
             }
+
             panel.read_with(cx, |panel, cx| panel.log_view.read(cx).position().0)
         };
+
         old.update(tall, |panel, cx| panel.jump_to_bottom(cx));
         let before = scrolled(&old, tall);
         tall.update(|window, _| window.remove_window());
 
         let (new, small) =
             cx.add_window_view(|window, cx| FileSessionPanel::moved_from(&old, SEARCH_PANE_HEIGHT, window, cx));
+
         let shown = scrolled(&new, small);
         assert!(shown > before, "{shown:?} {before:?}");
         new.update(small, |panel, cx| panel.jump_to_bottom(cx));
@@ -786,6 +810,7 @@ mod tests {
                 window.try_find("toggle-regex").is_some()
             })
         };
+
         assert!(search_shown(cx));
         assert_eq!(pressed(cx, "session-toggle-search"), Some(true));
         click(cx, "session-toggle-search");
@@ -817,6 +842,7 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(tmp.path()));
         });
+
         let (panel, cx) = cx.add_window_view(|window, cx| FileSessionPanel::new(path, SEARCH_PANE_HEIGHT, window, cx));
         cx.simulate_accessibility_activation();
         let (tab, log, search) = panel.read_with(cx, |panel, cx| {
@@ -884,6 +910,7 @@ mod tests {
             crate::commands::shortcuts::apply(cx);
             window.activate_window();
         });
+
         cx.run_until_parked();
         (panel, cx)
     }
@@ -977,6 +1004,7 @@ mod tests {
             ["zero", "one", "two", "three"],
             "the platform key adds a row"
         );
+
         click_row(cx, "log-row", 2, platform_key());
         assert_eq!(copied(cx), ["zero", "one", "three"], "and takes one away");
     }
@@ -1022,6 +1050,7 @@ mod tests {
                     }));
                 });
             });
+
             assert_eq!(focused.get(), Some(true), "{list}");
             assert_ne!(menu_items(cx).len(), 0);
             press(cx, "escape");
@@ -1039,6 +1068,7 @@ mod tests {
             .into_iter()
             .map(|(_, enabled)| enabled)
             .collect();
+
         assert_eq!(enabled, [false, true, true], "nothing is selected to copy");
         choose_item(cx, "Open in Text Editor");
         assert_eq!(
@@ -1102,8 +1132,10 @@ mod tests {
                     .shortcuts
                     .set("rows.show_menu", vec!["Mod+K".to_owned()], false);
             });
+
             crate::commands::shortcuts::apply(cx);
         });
+
         for list in ["log-row", "search-row"] {
             click_row(cx, list, 1, Modifiers::none());
             press(cx, "shift-f10");
@@ -1144,6 +1176,7 @@ mod tests {
         search_for(&panel, cx, "o");
         let log_selection =
             |cx: &VisualTestContext| panel.read_with(cx, |panel, cx| panel.log_view.read(cx).position().1);
+
         right_click(cx, ("search-row", 2_usize));
         assert_eq!(log_selection(cx).first(), None);
         choose_item(cx, "Show Result in Log");
@@ -1192,6 +1225,7 @@ mod tests {
         } else {
             ("ctrl-home", "ctrl-end")
         };
+
         assert!(!row_shown(cx, "log-row", 0), "a log opens at its end");
         press(cx, top);
         assert!(row_shown(cx, "log-row", 0));
@@ -1210,6 +1244,7 @@ mod tests {
         if !following(&panel, cx) {
             click(cx, "session-jump-bottom");
         }
+
         assert!(following(&panel, cx));
         let resume_shown = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
@@ -1217,6 +1252,7 @@ mod tests {
                 window.try_find("resume-follow").is_some()
             })
         };
+
         assert!(!resume_shown(cx), "nothing to resume while following");
 
         cx.update(|window, cx| {
@@ -1226,6 +1262,7 @@ mod tests {
                 cx,
             );
         });
+
         cx.run_until_parked();
         assert!(!following(&panel, cx), "scrolled away from the end");
         assert!(!row_shown(cx, "log-row", 299));
@@ -1307,12 +1344,14 @@ mod tests {
                 panel.search_pane.clone(),
             )
         });
+
         focus_log(&panel, cx);
         press(cx, "secondary-f");
         assert!(
             cx.update(|window, cx| tab.contains_focused(window, cx) && !log.is_focused(window)),
             "the search field has the focus"
         );
+
         cx.update(|window, cx| window.input("error", cx));
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
@@ -1326,6 +1365,7 @@ mod tests {
             cx.update(|window, _| log.is_focused(window)),
             "back to the log"
         );
+
         search.read_with(cx, |search, cx| {
             assert!(!search.has_query(cx));
             assert!(search.results_view().read(cx).is_empty());
@@ -1343,6 +1383,7 @@ mod tests {
                 window.try_find("retry-file-read").is_some()
             })
         };
+
         assert!(retry_shown(cx));
         cx.update(crate::test_support::assert_controls_are_named);
 
@@ -1375,6 +1416,7 @@ mod tests {
                 panel.search_pane.read(cx).results_view().focus_handle(cx),
             )
         });
+
         let list = cx.update(|window, _| {
             if log.is_focused(window) {
                 Some(translate!("log-view-label"))
@@ -1384,6 +1426,7 @@ mod tests {
                 None
             }
         });
+
         list.or_else(|| focused_control(cx))
     }
 
@@ -1410,6 +1453,7 @@ mod tests {
                 .chain([translate!("log-view-label"), translate!("search-results-label")])
                 .collect()
         });
+
         assert!(enabled.len() >= 11, "the tab's stops: {enabled:?}");
 
         focus_log(&panel, cx);
@@ -1421,9 +1465,11 @@ mod tests {
             if order.first() == Some(&control) {
                 break;
             }
+
             assert!(!order.contains(&control), "{control} twice in {order:?}");
             order.push(control);
         }
+
         let reached: std::collections::BTreeSet<String> = order.iter().cloned().collect();
         assert_eq!(reached, enabled, "in the order {order:?}");
         // Tab follows the screen from top to bottom: the toolbar, then the
@@ -1469,6 +1515,7 @@ mod tests {
                 .map(|row| (row.label().unwrap_or_default().to_owned(), row.selected()))
                 .collect()
         });
+
         assert_eq!(rows.len(), 3, "{rows:?}");
         assert!(rows[0].0.contains("first") && rows[0].0.ends_with("line 1"));
         assert_eq!(
@@ -1497,6 +1544,7 @@ mod tests {
                 (AppState::log_view(cx).clamped_font_size(), row)
             })
         };
+
         let (start, start_row) = state(cx);
         press(cx, "secondary-=");
         let (bigger, bigger_row) = state(cx);
@@ -1527,6 +1575,7 @@ mod tests {
                 })
             }
         });
+
         let handle = ("resizable-handle", 0_usize);
         // The search pane reaches the bottom, so its height is how far its
         // bar is from there.
@@ -1536,11 +1585,13 @@ mod tests {
                 window.viewport_size().height - window.find("toggle-regex").bounds().top()
             })
         };
+
         let before = search_height(cx);
         let from = cx.update(|window, cx| {
             window.render_frame(cx);
             window.find(handle).bounds().center()
         });
+
         cx.update(|window, cx| window.drag(from, point(from.x, from.y - px(80.0)), cx));
         cx.run_until_parked();
         let after = search_height(cx);
@@ -1548,10 +1599,12 @@ mod tests {
             after > before + px(60.0),
             "dragging up grows the search pane: {before:?} to {after:?}"
         );
+
         let saved = *reported
             .borrow()
             .last()
             .expect("the new height is reported");
+
         assert_eq!(
             saved,
             SEARCH_PANE_HEIGHT + px(80.0),

@@ -83,6 +83,7 @@ pub fn scope_facts() -> ScopeFacts {
     if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &raw mut session) } == 0 {
         session = 0;
     }
+
     ScopeFacts {
         windows_sid: user.as_ref().map_or_else(Vec::new, |user| user.sid.clone()),
         windows_session: session,
@@ -117,6 +118,7 @@ fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
+
     // SAFETY: the handle is valid and nothing else owns it.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
@@ -151,6 +153,7 @@ fn token_information(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io:
             &raw mut len,
         )
     };
+
     // `u64` keeps the structures that the buffer holds aligned.
     let mut buffer = vec![0_u64; usize::try_from(len).unwrap_or_default().div_ceil(8)];
     // SAFETY: the buffer holds at least `len` bytes.
@@ -163,9 +166,11 @@ fn token_information(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io:
             &raw mut len,
         )
     };
+
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
+
     Ok(buffer)
 }
 
@@ -182,6 +187,7 @@ fn this_user() -> io::Result<User> {
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
+
     let token = owned(token)?;
     let buffer = token_information(&token, TokenUser)?;
     // SAFETY: the system wrote a `TOKEN_USER` at the start of the aligned buffer.
@@ -191,6 +197,7 @@ fn this_user() -> io::Result<User> {
     if unsafe { ConvertSidToStringSidW(sid, &raw mut string) } == 0 {
         return Err(io::Error::last_os_error());
     }
+
     let string = Local(string.cast());
     // SAFETY: the system returned a string that ends with a zero.
     let sid_string = unsafe {
@@ -199,11 +206,14 @@ fn this_user() -> io::Result<User> {
         while *start.add(len) != 0 {
             len += 1;
         }
+
         String::from_utf16_lossy(std::slice::from_raw_parts(start, len))
     };
+
     let elevated = token_information(&token, TokenElevation)
         // SAFETY: the system wrote a `TOKEN_ELEVATION` at the start of the buffer.
         .is_ok_and(|buffer| unsafe { (*buffer.as_ptr().cast::<TOKEN_ELEVATION>()).TokenIsElevated } != 0);
+
     Ok(User {
         sid: sid_bytes(sid),
         sid_string,
@@ -221,6 +231,7 @@ fn security_descriptor(user: &User) -> String {
     } else {
         ""
     };
+
     format!("O:{sid}G:{sid}D:P(A;;GA;;;{sid}){label}")
 }
 
@@ -257,6 +268,7 @@ impl Pipe {
             hEvent: self.event.as_raw_handle(),
             ..OVERLAPPED::default()
         };
+
         if start(&raw mut overlapped) == 0 {
             match last_error() {
                 ERROR_IO_PENDING => {}
@@ -264,12 +276,14 @@ impl Pipe {
                 code => return Completion::Failed(code),
             }
         }
+
         // At least 1 ms, as 0 would only poll.
         let timeout = deadline.map_or(INFINITE, |deadline| {
             time_left(deadline).map_or(1, |left| {
                 u32::try_from(left.as_millis().max(1)).unwrap_or(INFINITE - 1)
             })
         });
+
         let mut transferred = 0;
         // SAFETY: the handle and the `OVERLAPPED` of the operation are valid.
         let ok = unsafe {
@@ -281,9 +295,11 @@ impl Pipe {
                 0,
             )
         };
+
         if ok != 0 {
             return Completion::Done(transferred);
         }
+
         match last_error() {
             ERROR_MORE_DATA => Completion::MoreData(transferred),
             WAIT_TIMEOUT | ERROR_SEM_TIMEOUT => {
@@ -293,6 +309,7 @@ impl Pipe {
                     CancelIoEx(self.raw(), &raw const overlapped);
                     GetOverlappedResult(self.raw(), &raw const overlapped, &raw mut transferred, 1);
                 }
+
                 Completion::TimedOut
             }
             code => Completion::Failed(code),
@@ -338,20 +355,24 @@ fn create_instance(name: &[u16], security: &str, first: bool) -> io::Result<Pipe
             ptr::null_mut(),
         )
     };
+
     if converted == 0 {
         return Err(io::Error::last_os_error());
     }
+
     let descriptor = Local(descriptor);
     let attributes = SECURITY_ATTRIBUTES {
         nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or_default(),
         lpSecurityDescriptor: descriptor.0,
         bInheritHandle: 0,
     };
+
     let first_flag = if first {
         FILE_FLAG_FIRST_PIPE_INSTANCE
     } else {
         0
     };
+
     let buffer = u32::try_from(BUFFER).unwrap_or_default();
     // SAFETY: the name ends with a zero, and the attributes live for the call.
     let handle = unsafe {
@@ -366,6 +387,7 @@ fn create_instance(name: &[u16], security: &str, first: bool) -> io::Result<Pipe
             &raw const attributes,
         )
     };
+
     Pipe::new(owned(handle)?)
 }
 
@@ -407,10 +429,12 @@ impl Listener {
                 Some(pipe) => pipe,
                 None => create_instance(&self.name, &self.security, false)?,
             };
+
             // SAFETY: the pipe is valid for as long as the operation runs.
             let connected = pipe.complete(None, |overlapped| unsafe {
                 ConnectNamedPipe(pipe.raw(), overlapped)
             });
+
             let failed = match connected {
                 Completion::Done(_) | Completion::Failed(ERROR_PIPE_CONNECTED) => None,
                 // The client has already gone; wait for the next one.
@@ -418,6 +442,7 @@ impl Listener {
                 Completion::Failed(code) => Some(Accepted::Failed(os_error(code))),
                 Completion::MoreData(_) | Completion::TimedOut => Some(Accepted::Failed(timed_out())),
             };
+
             if let Some(failed) = failed {
                 // SAFETY: the pipe is a valid server end of the pipe.
                 unsafe { DisconnectNamedPipe(pipe.raw()) };
@@ -427,10 +452,12 @@ impl Listener {
                     Accepted::Failed(err) => return Err(err),
                 }
             }
+
             match create_instance(&self.name, &self.security, false) {
                 Ok(spare) => self.spare = Some(spare),
                 Err(err) => tracing::warn!(error = %err, "Couldn't make the next instance of the pipe yet"),
             }
+
             return Ok(Connection {
                 pipe,
                 client: false,
@@ -461,9 +488,11 @@ pub fn connect(name: &EndpointName, deadline: Instant) -> Result<Connection, Con
                 ptr::null_mut(),
             )
         };
+
         if handle != INVALID_HANDLE_VALUE {
             break owned(handle).map_err(ConnectError::Io)?;
         }
+
         match last_error() {
             ERROR_FILE_NOT_FOUND => return Err(ConnectError::NoServer),
             ERROR_PIPE_BUSY => {
@@ -477,6 +506,7 @@ pub fn connect(name: &EndpointName, deadline: Instant) -> Result<Connection, Con
             code => return Err(ConnectError::Io(os_error(code))),
         }
     };
+
     let mode = PIPE_READMODE_MESSAGE;
     // SAFETY: the handle is valid, and the mode is a local value.
     if unsafe {
@@ -490,6 +520,7 @@ pub fn connect(name: &EndpointName, deadline: Instant) -> Result<Connection, Con
     {
         return Err(ConnectError::Io(io::Error::last_os_error()));
     }
+
     Ok(Connection {
         pipe: Pipe::new(handle).map_err(ConnectError::Io)?,
         client: true,
@@ -524,15 +555,18 @@ impl Connection {
             Completion::Failed(code) => return Err(ReceiveError::Io(os_error(code))),
             Completion::TimedOut => return Err(ReceiveError::TimedOut),
         };
+
         // The header is a check here: the message must be as long as it says.
         let header = buffer
             .first_chunk::<HEADER_LEN>()
             .copied()
             .ok_or(ReceiveError::BadLength)?;
+
         let len = stated_len(header, limit)?;
         if total != len + HEADER_LEN {
             return Err(ReceiveError::BadLength);
         }
+
         buffer.truncate(total);
         buffer.drain(..HEADER_LEN);
         Ok(buffer)
@@ -552,10 +586,12 @@ impl Connection {
             .first_chunk::<HEADER_LEN>()
             .copied()
             .ok_or(ReceiveError::BadLength)?;
+
         let full = stated_len(header, limit)? + HEADER_LEN;
         if full <= filled {
             return Err(ReceiveError::BadLength);
         }
+
         buffer.resize(full, 0);
         let rest = buffer.get_mut(filled..).ok_or(ReceiveError::BadLength)?;
         match self.pipe.read(rest, deadline) {
@@ -576,6 +612,7 @@ impl Connection {
         if !self.client {
             return Ok(true);
         }
+
         let mut owner: PSID = ptr::null_mut();
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: the handle is valid; the owner points into the descriptor,
@@ -592,9 +629,11 @@ impl Connection {
                 &raw mut descriptor,
             )
         };
+
         if result != 0 {
             return Err(os_error(result));
         }
+
         let descriptor = Local(descriptor);
         let same = !owner.is_null() && sid_bytes(owner) == this_user()?.sid;
         drop(descriptor);
@@ -606,12 +645,14 @@ impl Connection {
         if !self.client {
             return;
         }
+
         let mut process = 0;
         // SAFETY: the handle is valid, and the pointer is to a local value.
         if unsafe { GetNamedPipeServerProcessId(self.pipe.raw(), &raw mut process) } == 0 {
             tracing::debug!(error = %io::Error::last_os_error(), "Couldn't find the server's process");
             return;
         }
+
         // SAFETY: takes no pointers.
         if unsafe { AllowSetForegroundWindow(process) } == 0 {
             tracing::debug!(error = %io::Error::last_os_error(), "Couldn't let the server take the foreground");

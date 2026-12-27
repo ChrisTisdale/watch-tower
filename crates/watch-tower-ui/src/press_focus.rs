@@ -46,6 +46,7 @@ pub fn button_focus(button: &mut Button, window: &mut Window, cx: &mut App) -> F
         .element_id
         .clone()
         .unwrap_or_else(|| "button".into());
+
     window
         .use_keyed_state(
             ElementId::NamedChild(id.into(), "press-focus".into()),
@@ -105,6 +106,7 @@ mod tests {
             section: cx.focus_handle(),
             picker: cx.new(|cx| ColorPickerState::new(window, cx)),
         });
+
         cx.simulate_accessibility_activation();
         let section = cx.update(|_, cx| view.read(cx).section.clone());
         cx.simulate_click(point(px(10.0), px(10.0)), Modifiers::default());
@@ -122,6 +124,7 @@ mod tests {
             section: cx.focus_handle(),
             picker: cx.new(|cx| ColorPickerState::new(window, cx)),
         });
+
         cx.simulate_accessibility_activation();
         let picker = cx.update(|_, cx| view.read(cx).picker.clone());
         cx.simulate_click(point(px(10.0), px(10.0)), Modifiers::default());
@@ -131,6 +134,7 @@ mod tests {
             cx.update(|_, cx| picker.read(cx).is_open()),
             "the press opens the picker"
         );
+
         cx.simulate_keystrokes("escape");
 
         assert!(cx.update(|_, cx| !picker.read(cx).is_open()));

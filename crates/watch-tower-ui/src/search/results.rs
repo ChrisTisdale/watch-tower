@@ -124,6 +124,7 @@ impl SearchResultsView {
             first_row: 0,
             matches: Vec::new(),
         };
+
         Self {
             files: vec![results],
             names_files: false,
@@ -188,6 +189,7 @@ impl SearchResultsView {
         let ix = self
             .files
             .partition_point(|results| results.rows().end <= row_ix);
+
         let results = self.files.get(ix)?;
         let found = results.matches.get(row_ix - results.first_row)?;
         Some((results, found))
@@ -201,12 +203,14 @@ impl SearchResultsView {
             .iter()
             .map(|results| (results.file.id, results.rows()))
             .collect();
+
         change(&mut self.files);
         let mut first_row = 0;
         for results in &mut self.files {
             results.first_row = first_row;
             first_row += results.matches.len();
         }
+
         let moves: Vec<RowMove> = self
             .files
             .iter()
@@ -219,6 +223,7 @@ impl SearchResultsView {
                 })
             })
             .collect();
+
         self.keep_in_view(&moves);
         self.selection.rearrange(&moves);
     }
@@ -232,11 +237,13 @@ impl SearchResultsView {
         {
             scroll.item_index = row;
         }
+
         let offset = state.base_handle.offset();
         let at_top = offset.y >= px(0.0);
         if self.row_height <= px(0.0) || (at_top && self.selection.cursor.is_none()) {
             return;
         }
+
         let top = whole_rows(-offset.y, self.row_height);
         let Some(rows) = moves
             .iter()
@@ -245,6 +252,7 @@ impl SearchResultsView {
         else {
             return;
         };
+
         let (from, to) = (rows.from.start, rows.to);
         let shift = self.row_height * to - self.row_height * from;
         if shift != px(0.0) {
@@ -278,6 +286,7 @@ impl SearchResultsView {
         for results in &mut self.files {
             results.matches.clear();
         }
+
         // Nothing carries over, so nothing is to be kept in place.
         self.selection.clear();
         self.rearrange(|files| {
@@ -287,11 +296,13 @@ impl SearchResultsView {
                 }
             }
         });
+
         self.matcher = query_matcher;
         self.stale = false;
         if self.follow != Follow::Off {
             self.follow = Follow::On;
         }
+
         self.h_scroll.reset();
         if self.names_files {
             // The end of the list is only the newest line of the last file.
@@ -299,6 +310,7 @@ impl SearchResultsView {
         } else {
             self.scroll_to_newest();
         }
+
         cx.notify();
     }
 
@@ -314,6 +326,7 @@ impl SearchResultsView {
                         .iter_mut()
                         .find(|results| results.file.id == file.id)
                         .map_or_default(|results| std::mem::take(&mut results.matches));
+
                     FileResults {
                         file,
                         first_row: 0,
@@ -322,6 +335,7 @@ impl SearchResultsView {
                 })
                 .collect();
         });
+
         cx.notify();
     }
 
@@ -331,6 +345,7 @@ impl SearchResultsView {
                 results.matches = matches;
             }
         });
+
         cx.notify();
     }
 
@@ -341,6 +356,7 @@ impl SearchResultsView {
         let Some(limit) = matches_per_file(counts, total) else {
             return Vec::new();
         };
+
         let mut cut = Vec::new();
         self.rearrange(|files| {
             for results in files {
@@ -350,11 +366,13 @@ impl SearchResultsView {
                 }
             }
         });
+
         debug!(
             limit,
             files = cut.len(),
             "Shortened the results of files with many matches"
         );
+
         cx.notify();
         cut
     }
@@ -368,10 +386,12 @@ impl SearchResultsView {
                 results.matches.extend(matches);
             }
         });
+
         let following = self.is_following();
         if following {
             self.scroll_to_newest();
         }
+
         cx.notify();
         following
     }
@@ -390,6 +410,7 @@ impl SearchResultsView {
         } else {
             self.follow = Follow::Off;
         }
+
         cx.notify();
     }
 
@@ -405,6 +426,7 @@ impl SearchResultsView {
             debug!("No search results selected to copy");
             return;
         }
+
         let rows: Vec<usize> = self.selection.rows().iter().collect();
         self.copy_rows(rows, window, cx);
     }
@@ -414,6 +436,7 @@ impl SearchResultsView {
             debug!("No search results to copy");
             return;
         }
+
         self.copy_rows((0..self.len()).collect(), window, cx);
     }
 
@@ -432,15 +455,18 @@ impl SearchResultsView {
                 shown: shown_text(&found.text, found.truncated).into_owned(),
                 cut_line: found.truncated.then_some(found.line_index),
             };
+
             match copies.last_mut() {
                 Some((last, pieces)) if last.id == file.id => pieces.push(piece),
                 _ => copies.push((file, vec![piece])),
             }
         }
+
         let copies: Vec<FileCopy> = copies
             .into_iter()
             .map(|(file, pieces)| FileCopy::new(file, pieces, cx))
             .collect();
+
         let path = match copies.as_slice() {
             [
                 FileCopy {
@@ -450,20 +476,24 @@ impl SearchResultsView {
             ] => Some(plan.path().to_owned()),
             _ => None,
         };
+
         debug!(
             lines,
             files = copies.len(),
             "Building search results text to copy"
         );
+
         self.copy_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { results_text(&copies, MAX_COPY_BYTES) })
                 .await;
+
             let updated = this.update_in(cx, |this, window, cx| {
                 this.copy_task = None;
                 finish_copy(result, lines, path.as_deref(), window, cx);
             });
+
             if let Err(err) = updated {
                 debug!(
                     error = error_field(&*err),
@@ -491,6 +521,7 @@ impl SearchResultsView {
             line_number = result.line_index + 1,
             "Showing search match in the log"
         );
+
         cx.emit(result);
     }
 
@@ -500,11 +531,13 @@ impl SearchResultsView {
         if count == 0 {
             return;
         }
+
         let next = step_target(self.selection.cursor, forward, count);
         self.selection.select_only(next);
         self.stop_for_selection();
         self.scroll_handle
             .scroll_to_item(next, ScrollStrategy::Nearest);
+
         self.open_result(next, cx);
         cx.notify();
     }
@@ -523,6 +556,7 @@ impl SearchResultsView {
             let base = &state.base_handle;
             shows_end(-base.offset().y, base.max_offset().y, row_height / 2.0)
         };
+
         let stopped_by_scroll = matches!(self.follow, Follow::StoppedByScroll);
         match follow_after_user_scroll(self.is_following(), stopped_by_scroll, at_end) {
             FollowChange::Keep => false,
@@ -547,6 +581,7 @@ impl SearchResultsView {
         if !shift && !cmd_or_ctrl {
             self.open_result(row_ix, cx);
         }
+
         cx.notify();
     }
 
@@ -558,6 +593,7 @@ impl SearchResultsView {
             ContentMetrics::current(window, cx).row_height,
             window.mouse_position(),
         );
+
         self.menu.opening_from_keyboard = true;
         let view = cx.entity();
         window.defer(cx, move |window, cx| {
@@ -591,6 +627,7 @@ impl SearchResultsView {
             this.menu.focus = Some(menu_focus);
             this.menu_row.take().or(this.selection.cursor)
         });
+
         let view = list.read(cx);
         let result = row.and_then(|row| view.result(row));
         let path = row
@@ -598,6 +635,7 @@ impl SearchResultsView {
             .map(|(results, _)| results)
             .or_else(|| view.files.first().filter(|_| !view.names_files))
             .map(|results| results.file.source.path().to_path_buf());
+
         menu.item(
             menu_command(
                 translate!("menu-show-result"),
@@ -669,6 +707,7 @@ impl SearchResultsView {
             .bounds()
             .size
             .height;
+
         whole_rows(height, row_height).saturating_sub(1).max(1)
     }
 
@@ -689,6 +728,7 @@ impl SearchResultsView {
             self.stop_for_selection();
             self.scroll_handle
                 .scroll_to_item(row, ScrollStrategy::Nearest);
+
             cx.notify();
         }
     }
@@ -753,6 +793,7 @@ impl SearchResultsView {
                     &h_scroll,
                     focused,
                 );
+
                 row_cx.show_tint = false;
 
                 let mut widest = px(0.0);
@@ -775,6 +816,7 @@ impl SearchResultsView {
                             search,
                             current_search: current.then_some(0),
                         };
+
                         let selected = spec.selected;
                         let access = RowAccess {
                             label: result_label(
@@ -789,11 +831,13 @@ impl SearchResultsView {
                             selected,
                             cursor: view.selection.cursor == Some(ix),
                         };
+
                         let row = render_row(spec, &row_cx);
                         let row = match &file_column {
                             Some(column) => column.render_row(row, results, ix, selected),
                             None => row,
                         };
+
                         let list = cx.entity();
                         let choose = move |window: &mut Window, cx: &mut App| {
                             list.update(cx, |this, cx| {
@@ -801,6 +845,7 @@ impl SearchResultsView {
                                 this.handle_row_click(ix, false, false, cx);
                             });
                         };
+
                         list_option(row, access, choose)
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -826,9 +871,11 @@ impl SearchResultsView {
                             .test_support()
                     })
                     .collect::<Vec<_>>();
+
                 if !is_measure_pass(&measured_range, count) {
                     view.h_scroll.set_content_width(widest);
                 }
+
                 rows
             }),
         )
@@ -892,6 +939,7 @@ impl FileCopy {
                     .map(|line| line..line + 1),
             )
         });
+
         Self {
             pieces,
             whole_lines,
@@ -911,9 +959,11 @@ fn results_text(copies: &[FileCopy], limit: usize) -> Result<String, LineCopyErr
             piece.source.len() + shown
         })
         .sum();
+
     let mut left = limit
         .checked_sub(shown)
         .ok_or(LineCopyError::TooLarge { limit })?;
+
     let mut text = String::new();
     let mut copied_any = false;
     for copy in copies {
@@ -925,6 +975,7 @@ fn results_text(copies: &[FileCopy], limit: usize) -> Result<String, LineCopyErr
             })?,
             _ => Vec::new(),
         };
+
         left = left.saturating_sub(whole.iter().map(String::len).sum());
         let mut whole = whole.into_iter();
         for piece in &copy.pieces {
@@ -932,14 +983,17 @@ fn results_text(copies: &[FileCopy], limit: usize) -> Result<String, LineCopyErr
                 .cut_line
                 .and_then(|_| whole.next())
                 .filter(|line| !line.is_empty());
+
             if copied_any {
                 text.push('\n');
             }
+
             copied_any = true;
             text.push_str(&piece.source);
             text.push_str(read.as_deref().unwrap_or(&piece.shown));
         }
     }
+
     Ok(text)
 }
 
@@ -962,6 +1016,7 @@ impl FileColumn {
         } else {
             FILE_NAME_CHARS
         };
+
         let theme = cx.theme();
         let background = GutterColors::from_theme(theme).background;
         let opaque = theme.background.blend(background);
@@ -1006,6 +1061,7 @@ impl FileColumn {
             .group_hover(ROW_GROUP, move |cell| cell.text_color(first_name))
             .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
             .child(middle_ellipsis(&file.label, self.max_chars));
+
         h_flex()
             .id(("search-file-row", ix))
             .group(ROW_GROUP)
@@ -1049,15 +1105,18 @@ impl Render for SearchResultsView {
             .map(|found| found.line_index + 1)
             .max()
             .unwrap_or(0);
+
         let gutter = gutter_width(largest_line, metrics.digit_advance);
         if self.scrollbar_moved.replace(false) && self.apply_user_scroll(row_height) {
             // The search bar observes this view; tell it after this frame.
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
+
         let focused = self.shows_focus(window, cx);
         let file_column = self
             .names_files
             .then(|| FileColumn::new(&metrics, window, cx));
+
         let text_left = gutter + file_column.as_ref().map_or(px(0.0), |column| column.width);
         let list = self.render_list(count, metrics, gutter, file_column, focused, cx);
         let theme = cx.theme();
@@ -1089,11 +1148,13 @@ impl Render for SearchResultsView {
                     this.open_result(row, cx);
                 }
             }));
+
         Self::on_cursor_actions(root, cx)
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
                 if this.h_scroll.handle_scroll(event, row_height) {
                     cx.notify();
                 }
+
                 let delta = event.delta.pixel_delta(row_height);
                 if delta.y.abs() > delta.x.abs() && this.apply_user_scroll(row_height) {
                     cx.notify();
@@ -1159,6 +1220,7 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(tmp.path()));
         });
+
         let files = [file(1), file(2)];
         let [first, second] = files.each_ref().map(|file| file.id);
         let (view, cx) = cx.add_window_view(|_, cx| SearchResultsView::across_files(cx));
@@ -1169,13 +1231,16 @@ mod tests {
                 (first, (0..200).map(found).collect()),
                 (second, (0..200).map(found).collect()),
             ];
+
             view.set_matches(matches, None, cx);
         });
+
         cx.run_until_parked();
         let top_row = |view: &SearchResultsView| {
             let offset = view.scroll_handle.0.borrow().base_handle.offset();
             whole_rows(-offset.y, view.row_height)
         };
+
         view.update(cx, |view, cx| {
             assert_eq!(top_row(view), 0);
             view.append_matches(first, vec![found(200)], cx);
@@ -1188,6 +1253,7 @@ mod tests {
             view.append_matches(second, vec![found(200)], cx);
             assert_eq!(top_row(view), 252, "added below");
         });
+
         assert_eq!(
             cx.update(crate::test_support::list_sizes),
             [(translate!("search-results-label"), 404)]
@@ -1206,6 +1272,7 @@ mod tests {
                 None,
                 cx,
             );
+
             assert_eq!(view.share_limit(10, cx), [], "all fit");
             assert_eq!(view.share_limit(6, cx), [first]);
             assert_eq!((view.len(), view.matched_files()), (6, 2));
@@ -1233,12 +1300,14 @@ mod tests {
                 None,
                 cx,
             );
+
             let shown = |view: &SearchResultsView| -> Vec<(EntityId, usize)> {
                 (0..view.len())
                     .filter_map(|row| view.row(row))
                     .map(|(results, found)| (results.file.id, found.line_index))
                     .collect()
             };
+
             assert_eq!(shown(view), [(first, 0), (first, 4), (third, 7)]);
 
             view.step(false, cx);
@@ -1303,11 +1372,13 @@ mod tests {
             shown: shown.to_owned(),
             cut_line,
         };
+
         let pieces = vec![
             piece("zero", None),
             piece("one… [truncated]", Some(1)),
             piece("gone… [truncated]", Some(99)),
         ];
+
         let copies = [
             FileCopy {
                 pieces,
@@ -1318,10 +1389,12 @@ mod tests {
                 whole_lines: Some(index.line_copy(std::iter::once(2..3))),
             },
         ];
+
         assert_eq!(
             results_text(&copies, MAX_COPY_BYTES).expect("copy"),
             "zero\none whole line\ngone… [truncated]\ntwo"
         );
+
         // Too small for the text shown, for the first file, and for the second.
         for limit in [3, 8, 20] {
             let result = results_text(&copies, limit);
@@ -1339,10 +1412,12 @@ mod tests {
             shown: shown.to_owned(),
             cut_line: None,
         };
+
         let copies = [FileCopy {
             pieces: vec![piece("a.log:1: ", ""), piece("a.log:7: ", "seven")],
             whole_lines: None,
         }];
+
         assert_eq!(
             results_text(&copies, 25).expect("copy"),
             "a.log:1: \na.log:7: seven"

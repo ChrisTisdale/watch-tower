@@ -64,10 +64,12 @@ impl AnsiStyle {
         let mut codes = params
             .split([';', ':'])
             .map(|code| code.parse::<u16>().unwrap_or(0));
+
         if params.is_empty() {
             *self = Self::default();
             return;
         }
+
         while let Some(code) = codes.next() {
             match code {
                 0 => *self = Self::default(),
@@ -93,6 +95,7 @@ impl AnsiStyle {
                         }
                         _ => None,
                     };
+
                     if code == 38 {
                         self.foreground = color;
                     } else {
@@ -175,6 +178,7 @@ fn take_escape<'a>(rest: &mut std::iter::Peekable<std::str::CharIndices<'a>>, ra
                     return (c == 'm').then_some(params);
                 }
             }
+
             None
         }
         Some(']') => {
@@ -184,13 +188,16 @@ fn take_escape<'a>(rest: &mut std::iter::Peekable<std::str::CharIndices<'a>>, ra
                 if c == '\u{7}' {
                     break;
                 }
+
                 if c == '\x1b' {
                     if rest.peek().map(|&(_, c)| c) == Some('\\') {
                         rest.next();
                     }
+
                     break;
                 }
             }
+
             None
         }
         Some(_) => {
@@ -208,12 +215,14 @@ pub fn strip_ansi(raw: &str) -> Cow<'_, str> {
     if !raw.contains('\x1b') {
         return Cow::Borrowed(raw);
     }
+
     let options = LineOptions {
         ansi: AnsiMode::Strip,
         tab_width: 0,
         show_whitespace: false,
         escape_controls: false,
     };
+
     Cow::Owned(prepare_line(raw, &options).text)
 }
 
@@ -226,6 +235,7 @@ pub fn prepare_line(raw: &str, options: &LineOptions) -> PreparedLine {
         text: String::with_capacity(raw.len()),
         ..PreparedLine::default()
     };
+
     let mut style = AnsiStyle::default();
     let mut style_start = 0;
     let mut chars = raw.char_indices().peekable();
@@ -241,6 +251,7 @@ pub fn prepare_line(raw: &str, options: &LineOptions) -> PreparedLine {
                         if !style.is_plain() && style_start < line.text.len() {
                             line.ansi.push((style_start..line.text.len(), style));
                         }
+
                         style = next;
                         style_start = line.text.len();
                     }
@@ -256,6 +267,7 @@ pub fn prepare_line(raw: &str, options: &LineOptions) -> PreparedLine {
                 } else {
                     line.text.extend(std::iter::repeat_n(' ', spaces));
                 }
+
                 line.columns += spaces;
             }
             c if options.escape_controls && needs_escape(c) => {
@@ -269,9 +281,11 @@ pub fn prepare_line(raw: &str, options: &LineOptions) -> PreparedLine {
             }
         }
     }
+
     if !style.is_plain() && style_start < line.text.len() {
         line.ansi.push((style_start..line.text.len(), style));
     }
+
     line
 }
 
@@ -332,6 +346,7 @@ mod tests {
             ansi: AnsiMode::Strip,
             ..LineOptions::default()
         };
+
         let line = prepare_line("\x1b[31mred\x1b[0m text", &options);
         assert_eq!(line.text, "red text");
         assert_eq!(line.ansi.len(), 0, "{:?}", line.ansi);
@@ -365,10 +380,12 @@ mod tests {
             render("plain\tTAB\tseparated").text,
             "plain   TAB separated"
         );
+
         let eight = LineOptions {
             tab_width: 8,
             ..LineOptions::default()
         };
+
         assert_eq!(prepare_line("ab\tc", &eight).text, "ab      c");
         assert_eq!(render("日本\tx").text, "日本    x");
         assert_eq!(render("日本\tx").columns, 9);
@@ -380,6 +397,7 @@ mod tests {
             show_whitespace: true,
             ..LineOptions::default()
         };
+
         let line = prepare_line("a\tb", &options);
         assert_eq!(line.text, "a→  b");
         assert_eq!(line.whitespace_marks, vec![1..4]);

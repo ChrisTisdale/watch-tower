@@ -186,6 +186,7 @@ mod tests {
     fn system_appearance_selects_configured_themes() {
         let config: AppearanceConfig =
             toml::from_str("[theme]\nlight_theme = 'Default Light'\ndark_theme = 'Default Dark'").unwrap();
+
         assert_eq!(config.effective_theme(false), "Default Light");
         assert_eq!(config.effective_theme(true), "Default Dark");
     }
@@ -218,6 +219,7 @@ mod tests {
 [theme]
 theme = "Catppuccin Mocha"
 "#;
+
         let parsed: AppearanceConfig = toml::from_str(toml_str).expect("valid TOML");
         assert_eq!(parsed.theme.theme, "Catppuccin Mocha");
         assert_eq!(parsed.theme.mode, ThemeSource::Desktop);
@@ -233,6 +235,7 @@ theme = "Catppuccin Mocha"
             light_theme: "Light".into(),
             dark_theme: "Dark".into(),
         };
+
         assert_eq!(theme.to_string(), "system, light Light, dark Dark");
         theme.mode = ThemeSource::Fixed;
         assert_eq!(theme.to_string(), "fixed, Fixed One");

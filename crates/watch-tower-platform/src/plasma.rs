@@ -59,6 +59,7 @@ impl Rgb {
                 })
                 .flatten();
         }
+
         let mut channels = text.split(',').map(|channel| channel.trim().parse().ok());
         Some(Self {
             red: channels.next()??,
@@ -75,6 +76,7 @@ impl Rgb {
             let mixed = (u16::from(from) * (100 - percent) + u16::from(to) * percent) / 100;
             u8::try_from(mixed).unwrap_or(u8::MAX)
         };
+
         Self {
             red: channel(self.red, other.red),
             green: channel(self.green, other.green),
@@ -185,6 +187,7 @@ impl Globals {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
+
             if let Some(header) = line
                 .strip_prefix('[')
                 .and_then(|line| line.strip_suffix(']'))
@@ -273,14 +276,17 @@ impl Directories {
                 .filter(|dir| dir.is_absolute())
                 .unwrap_or_else(|| home.join(default))
         };
+
         let dirs = |var: &str, default: &str| -> Vec<PathBuf> {
             let value = get(var)
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| default.into());
+
             std::env::split_paths(&value)
                 .filter(|dir| dir.is_absolute())
                 .collect()
         };
+
         let user_config = dir("XDG_CONFIG_HOME", ".config");
         // Plasma puts the desktop theme's defaults in `kdedefaults` and adds
         // it to XDG_CONFIG_DIRS, which not every way to start an application
@@ -292,6 +298,7 @@ impl Directories {
                 .into_iter()
                 .filter(|dir| *dir != defaults),
         );
+
         let mut data = vec![dir("XDG_DATA_HOME", ".local/share")];
         data.extend(dirs("XDG_DATA_DIRS", "/usr/local/share:/usr/share"));
         Self { config, data }
@@ -307,6 +314,7 @@ impl Directories {
         if name.contains('/') {
             return None;
         }
+
         let file = Path::new("color-schemes").join(format!("{name}.colors"));
         self.data
             .iter()
@@ -320,10 +328,12 @@ impl Directories {
             .rev()
             .filter_map(|dir| std::fs::read_to_string(dir.join(GLOBALS_FILE)).ok())
             .collect();
+
         let mut globals = Globals::default();
         for file in &files {
             globals.merge(file);
         }
+
         if let Some(scheme) = globals
             .get("General", "ColorScheme")
             .and_then(|name| self.scheme(name))
@@ -335,6 +345,7 @@ impl Directories {
                 globals.merge(file);
             }
         }
+
         globals.look()
     }
 }
@@ -359,6 +370,7 @@ pub fn look() -> Option<PlasmaLook> {
     if !is_plasma() {
         return None;
     }
+
     let directories = Directories::current()?;
     let look = directories.look();
     if look.is_none() {
@@ -367,11 +379,13 @@ pub fn look() -> Option<PlasmaLook> {
             .iter()
             .map(|dir| dir.join(GLOBALS_FILE))
             .collect();
+
         tracing::info!(
             ?files,
             "Found no usable Plasma color scheme; using the bundled theme"
         );
     }
+
     look
 }
 
@@ -382,6 +396,7 @@ pub fn settings_files() -> Vec<PathBuf> {
     if !is_plasma() {
         return Vec::new();
     }
+
     Directories::current().map_or_else(Vec::new, |dirs| {
         // The user's file and the desktop theme's defaults; the rest belong
         // to the system.
@@ -446,6 +461,7 @@ ForegroundNormal=252,252,252
         for invalid in ["", "61,174", "300,0,0", "#3daee", "#3dae\u{e9}", "blue"] {
             assert_eq!(Rgb::parse(invalid), None, "{invalid}");
         }
+
         assert_eq!(rgb(61, 174, 233).to_string(), "#3daee9");
     }
 
@@ -491,6 +507,7 @@ ForegroundNormal=252,252,252
             &root.join("defaults/kdeglobals"),
             "[General]\nColorScheme=Mine\nfont=Cantarell,11,-1,5\nfixed=Iosevka,10",
         );
+
         let dirs = directories(root);
         let look = dirs.look().unwrap();
         assert_eq!(look.window.background, rgb(32, 35, 38));
@@ -500,6 +517,7 @@ ForegroundNormal=252,252,252
             &root.join("user/kdeglobals"),
             "[General]\nfont[$i]=Inter,10\n[Colors:Window]\nBackgroundNormal=9,9,9",
         );
+
         let look = dirs.look().unwrap();
         assert_eq!(look.window.background, rgb(9, 9, 9));
         assert_eq!(look.window.foreground, rgb(252, 252, 252));
@@ -531,6 +549,7 @@ ForegroundNormal=252,252,252
             "XDG_DATA_HOME" => Some("relative".into()),
             _ => None,
         });
+
         assert_eq!(dirs.config, [user, defaults, system]);
         assert_eq!(dirs.data[0], home.join(".local/share"));
     }

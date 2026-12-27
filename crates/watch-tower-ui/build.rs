@@ -29,5 +29,6 @@ fn main() -> std::io::Result<()> {
         "Theme files: file stem and gpui-kit theme JSON.",
         &resource_files(&themes, "json")?,
     )?;
+
     std::fs::write(env_path("OUT_DIR")?.join("resources.rs"), table)
 }

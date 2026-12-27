@@ -76,6 +76,7 @@ impl AnsiPalette {
             }
             .into()
         };
+
         match *color {
             AnsiColor::Indexed(ix @ 0..=15) => self.colors[usize::from(ix)],
             AnsiColor::Indexed(ix @ 16..=231) => {
@@ -133,12 +134,15 @@ fn apply_layer(
                 *background = background.blend(bg);
                 style.background_color = Some(bg);
             }
+
             if let Some(fg) = &ansi.foreground {
                 style.color = Some(ansi_palette.resolve(fg));
             }
+
             if ansi.bold {
                 style.font_weight = Some(FontWeight::BOLD);
             }
+
             if ansi.underline {
                 style.underline = Some(UnderlineStyle {
                     thickness: px(1.0),
@@ -152,10 +156,12 @@ fn apply_layer(
                 if let Some(color) = token.color {
                     style.color = Some(color);
                 }
+
                 if let Some(bg) = token.background {
                     *background = background.blend(bg);
                     style.background_color = Some(bg);
                 }
+
                 if token.bold {
                     style.font_weight = Some(FontWeight::BOLD);
                 }
@@ -167,6 +173,7 @@ fn apply_layer(
             } else {
                 colors.search_match
             };
+
             *background = colors.row_background.blend(bg);
             style.background_color = Some(bg);
             if layer == Layer::Current {
@@ -197,22 +204,27 @@ pub fn build_highlights(
             .enumerate()
             .map(|(ix, (range, _))| (range.clone(), Layer::Ansi(ix))),
     );
+
     if colors.token.is_some() {
         layers.extend(tokens.iter().map(|range| (range.clone(), Layer::Token)));
     }
+
     layers.extend(search.iter().enumerate().map(|(ix, range)| {
         let layer = if Some(ix) == current_search {
             Layer::Current
         } else {
             Layer::Search
         };
+
         (range.clone(), layer)
     }));
+
     layers.extend(
         line.whitespace_marks
             .iter()
             .map(|range| (range.clone(), Layer::Whitespace)),
     );
+
     let text_len = line.text.len();
     layers.retain(|(range, _)| range.start < range.end && range.end <= text_len);
     if layers.is_empty() {
@@ -223,6 +235,7 @@ pub fn build_highlights(
         .iter()
         .flat_map(|(range, _)| [range.start, range.end])
         .collect();
+
     bounds.sort_unstable();
     bounds.dedup();
 
@@ -233,6 +246,7 @@ pub fn build_highlights(
         if !line.text.is_char_boundary(segment.start) || !line.text.is_char_boundary(segment.end) {
             continue;
         }
+
         let mut style = HighlightStyle::default();
         let mut any = false;
         let mut background = colors.row_background;
@@ -241,6 +255,7 @@ pub fn build_highlights(
             if range.start > segment.start || range.end < segment.end {
                 continue;
             }
+
             any = true;
             apply_layer(
                 *layer,
@@ -251,19 +266,24 @@ pub fn build_highlights(
                 &mut background,
             );
         }
+
         if !any {
             continue;
         }
+
         if let Some(color) = style.color {
             style.color = Some(ensure_contrast(color, background, MIN_TEXT_CONTRAST));
         }
+
         match highlights.last_mut() {
             Some((range, last)) if range.end == start && *last == style => range.end = end,
             _ => highlights.push((segment, style)),
         }
     }
+
     highlights
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +298,7 @@ mod tests {
         let palette = AnsiPalette {
             colors: [Hsla::default(); 16],
         };
+
         let red: Rgba = palette.resolve(&AnsiColor::Indexed(196)).into();
         assert!((red.r - 1.0).abs() < 0.01 && red.g < 0.01 && red.b < 0.01);
         let gray: Rgba = palette.resolve(&AnsiColor::Indexed(244)).into();
@@ -293,10 +314,12 @@ mod tests {
                 ..LineOptions::default()
             },
         );
+
         assert_eq!(line.text, "ok→ ERROR found");
         let palette = AnsiPalette {
             colors: [gpui_kit::black(); 16],
         };
+
         let colors = RunColors {
             row_background: gpui_kit::white(),
             token: None,
@@ -304,10 +327,12 @@ mod tests {
             current_match: gpui_kit::yellow(),
             whitespace: gpui_kit::blue(),
         };
+
         let runs = build_highlights(&line, &[], &[], None, &palette, &colors);
         for pair in runs.windows(2) {
             assert!(pair[0].0.end <= pair[1].0.start);
         }
+
         let ranges: Vec<Range<usize>> = runs.iter().map(|(range, _)| range.clone()).collect();
         assert_eq!(ranges, vec![0..2, 2..5, 12..17]);
         assert!(runs[1].1.color.is_some());
@@ -323,10 +348,12 @@ mod tests {
                 ..LineOptions::default()
             },
         );
+
         assert_eq!(line.text, "ok ERROR→   found ERROR");
         let palette = AnsiPalette {
             colors: [gpui_kit::black(); 16],
         };
+
         let colors = RunColors {
             row_background: gpui_kit::white(),
             token: Some(TokenColors {
@@ -338,6 +365,7 @@ mod tests {
             current_match: gpui_kit::yellow(),
             whitespace: gpui_kit::blue(),
         };
+
         let tokens = [3..8, 8..13];
         let runs = build_highlights(&line, &tokens, &[], None, &palette, &colors);
         let ranges: Vec<Range<usize>> = runs.iter().map(|(range, _)| range.clone()).collect();
@@ -352,6 +380,7 @@ mod tests {
             token: None,
             ..colors
         };
+
         assert_eq!(
             build_highlights(&line, &tokens, &[], None, &palette, &plain).len(),
             2
@@ -364,6 +393,7 @@ mod tests {
         let palette = AnsiPalette {
             colors: [gpui_kit::black(); 16],
         };
+
         let colors = RunColors {
             row_background: gpui_kit::white(),
             token: Some(TokenColors {
@@ -375,12 +405,14 @@ mod tests {
             current_match: gpui_kit::yellow().opacity(0.6),
             whitespace: gpui_kit::black(),
         };
+
         let tokens = [3..8, 15..20];
         let search = [Range { start: 4, end: 11 }];
         let runs = build_highlights(&line, &tokens, &search, Some(0), &palette, &colors);
         for pair in runs.windows(2) {
             assert!(pair[0].0.end <= pair[1].0.start);
         }
+
         let starts: Vec<usize> = runs.iter().map(|(range, _)| range.start).collect();
         assert_eq!(starts, [0, 3, 4, 8, 15]);
         assert_eq!(runs[2].1.font_weight, Some(FontWeight::BOLD));
@@ -397,6 +429,7 @@ mod tests {
         let palette = AnsiPalette {
             colors: [gpui_kit::black(); 16],
         };
+
         let colors = RunColors {
             row_background: gpui_kit::white(),
             token: None,
@@ -404,6 +437,7 @@ mod tests {
             current_match: gpui_kit::yellow(),
             whitespace: gpui_kit::blue(),
         };
+
         assert_eq!(
             build_highlights(&line, &[], &[], None, &palette, &colors),
             Vec::new()

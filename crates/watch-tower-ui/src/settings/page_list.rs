@@ -44,11 +44,13 @@ impl RenderOnce for PageList {
             settings,
             focus,
         } = self;
+
         let shown = settings.read(cx).selected_index().page_ix;
         let selected = pages
             .iter()
             .position(|(page, _)| *page == shown)
             .unwrap_or(0);
+
         let order: Vec<usize> = pages.iter().map(|(page, _)| *page).collect();
         let focused = focus.is_focused(window);
         let ring = focused && window.last_input_was_keyboard();
@@ -90,6 +92,7 @@ impl RenderOnce for PageList {
                 .on_click(move |_, _, cx| show_page(&settings, page, cx))
                 .child(title)
         });
+
         v_flex()
             .absolute()
             .top_0()
@@ -118,6 +121,7 @@ impl RenderOnce for PageList {
                             if event.keystroke.modifiers.modified() {
                                 return;
                             }
+
                             let target = match event.keystroke.key.as_str() {
                                 "up" => selected.saturating_sub(1),
                                 "down" => selected + 1,
@@ -125,6 +129,7 @@ impl RenderOnce for PageList {
                                 "end" => order.len().saturating_sub(1),
                                 _ => return,
                             };
+
                             window.prevent_default();
                             cx.stop_propagation();
                             if let Some(&page) = order.get(target) {
@@ -142,5 +147,6 @@ fn show_page(settings: &Entity<SettingsState>, page: usize, cx: &mut App) {
         page_ix: page,
         group_ix: None,
     };
+
     settings.update(cx, |settings, cx| settings.set_selected_index(index, cx));
 }

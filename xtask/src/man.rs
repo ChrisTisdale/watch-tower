@@ -156,6 +156,7 @@ fn write_page(root: &Path, check: bool) -> Result<()> {
         ensure!(written == page, OutOfDateSnafu);
         return Ok(());
     }
+
     fs::write(&path, page).with_context(|_| WriteSnafu { path })
 }
 
@@ -166,6 +167,7 @@ fn render(command: &Command) -> std::io::Result<Vec<u8>> {
         .date(DATE)
         .source("Watch Tower")
         .manual("General Commands Manual");
+
     man.render_title(&mut page)?;
     man.render_name_section(&mut page)?;
     synopsis(command).to_writer(&mut page)?;
@@ -199,10 +201,12 @@ fn inline(text: &str) -> Vec<Inline> {
                 Some(_) => italic(content),
                 None => roman(content),
             };
+
             *open = match *open {
                 Some(_) => None,
                 None => part.chars().last().filter(|end| matches!(end, '`' | '*')),
             };
+
             Some(styled)
         })
         .collect()
@@ -220,8 +224,10 @@ fn paragraphs(title: &str, paragraphs: &[&str]) -> Roff {
         if index > 0 {
             section.control("PP", []);
         }
+
         section.text(inline(paragraph));
     }
+
     section
 }
 
@@ -233,6 +239,7 @@ fn definitions(title: &str, definitions: &[(&str, &str)]) -> Roff {
             .text(inline(term))
             .text(inline(meaning));
     }
+
     section
 }
 
@@ -242,12 +249,14 @@ fn examples() -> Roff {
         if index > 0 {
             section.control("PP", []);
         }
+
         section
             .text([roman(*purpose)])
             .control("RS", ["4"])
             .text([bold(*command)])
             .control("RE", []);
     }
+
     section
 }
 
@@ -260,6 +269,7 @@ fn synopsis(command: &Command) -> Roff {
             subcommand,
         ));
     }
+
     section
 }
 
@@ -272,14 +282,17 @@ fn usage(name: &str, command: &Command) -> Vec<Inline> {
     }) {
         usage.push(roman(" [OPTIONS]"));
     }
+
     for positional in command.get_positionals() {
         let end = if matches!(positional.get_action(), ArgAction::Append) {
             "]..."
         } else {
             "]"
         };
+
         usage.extend([roman(" ["), italic(value_name(positional)), roman(end)]);
     }
+
     usage
 }
 
@@ -290,17 +303,21 @@ fn commands(command: &Command) -> Roff {
         if let Some(long) = subcommand.get_long_flag() {
             names.extend([roman(", "), bold(format!("--{long}"))]);
         }
+
         section.control("TP", []).text(names);
         if let Some(about) = subcommand.get_about() {
             section.text([roman(about.to_string())]);
         }
+
         let own_arguments: Vec<_> = subcommand
             .get_arguments()
             .filter(|argument| !argument.is_hide_set() && !is_shared(command, argument))
             .collect();
+
         if own_arguments.is_empty() {
             continue;
         }
+
         section.control("RS", []);
         for argument in own_arguments {
             section
@@ -308,8 +325,10 @@ fn commands(command: &Command) -> Roff {
                 .text(argument_name(argument))
                 .text([roman(argument_help(argument))]);
         }
+
         section.control("RE", []);
     }
+
     section
 }
 
@@ -323,16 +342,20 @@ fn argument_name(argument: &Arg) -> Vec<Inline> {
     if argument.is_positional() {
         return vec![italic(value_name(argument))];
     }
+
     let mut name = Vec::new();
     if let Some(short) = argument.get_short() {
         name.extend([bold(format!("-{short}")), roman(", ")]);
     }
+
     if let Some(long) = argument.get_long() {
         name.push(bold(format!("--{long}")));
     }
+
     if argument.get_action().takes_values() {
         name.extend([roman(" "), italic(value_name(argument))]);
     }
+
     name
 }
 
@@ -351,6 +374,7 @@ fn argument_help(argument: &Arg) -> String {
         .filter(|value| !value.is_hide_set())
         .map(|value| value.get_name().to_owned())
         .collect();
+
     if values.is_empty() {
         help
     } else {
@@ -393,6 +417,7 @@ mod tests {
             .filter(|command| takes_options(command))
             .map(Command::get_name)
             .collect();
+
         assert_eq!(commands, ["open", "completions"]);
     }
 

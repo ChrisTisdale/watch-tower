@@ -50,6 +50,7 @@ const ABOUT: &str = "A desktop viewer for tailing and searching log files.";
 const AFTER_HELP: &str = "Set WATCH_TOWER_LOG to a level such as debug, or to target=level directives such as \
                           watch_tower_ipc=trace,debug, to log from the start of a run whatever level is configured. \
                           Settings > Diagnostics shows where the log is written.";
+
 const STYLES: Styles = Styles::styled();
 const HELP_TEMPLATE: &str = r"
 {before-help}{name} {version}: {author-with-newline}
@@ -130,9 +131,11 @@ impl std::fmt::Display for Command {
                 if *new_window {
                     f.write_str(" in a new window")?;
                 }
+
                 for file in files {
                     write!(f, "; {}", file.display())?;
                 }
+
                 Ok(())
             }
             Self::Completions { shell, output } => match output {
@@ -164,6 +167,7 @@ where
                 (None, true) => Role::WaitingClient,
                 (None, false) => Role::Client,
             };
+
             if role == Role::Server && (!args.files.is_empty() || args.new_window) {
                 return Err(Cli::command().error(
                     ErrorKind::ArgumentConflict,
@@ -171,6 +175,7 @@ where
                 ))
                 .context(ParseSnafu);
             }
+
             Ok(Command::Open {
                 role,
                 new_window: args.new_window,
@@ -182,6 +187,7 @@ where
                 .shell
                 .or_else(Shell::from_env)
                 .ok_or(CliError::InvalidShell)?;
+
             Ok(Command::Completions {
                 shell,
                 output: args.output,
@@ -226,6 +232,7 @@ fn role_args(role: Role) -> impl Iterator<Item = OsString> {
     let name = role
         .to_possible_value()
         .map_or_default(|value| OsString::from(value.get_name()));
+
     [OsString::from(OPEN_COMMAND), OsString::from(ROLE_OPTION), name].into_iter()
 }
 
@@ -330,6 +337,7 @@ mod tests {
                 flags.extend(arg.get_long().map(|long| format!("--{long}")));
             }
         }
+
         flags
     }
 
@@ -343,6 +351,7 @@ mod tests {
             .filter(|word| word.starts_with('-'))
             .map(str::to_owned)
             .collect();
+
         assert_eq!(flags, visible_flags());
     }
 
@@ -363,6 +372,7 @@ mod tests {
         let Command::Open { files, .. } = parse(["watch-tower", "~/app.log", "a/~/b.log"]).unwrap() else {
             panic!("not open");
         };
+
         assert_eq!(
             files,
             vec![home.join("app.log"), std::path::absolute("a/~/b.log").unwrap()]
@@ -412,6 +422,7 @@ mod tests {
             parse(["watch-tower", "--role", "desktop", "app.log"]).unwrap(),
             open(&["app.log"], Role::Desktop, false)
         );
+
         let args = std::iter::once(OsString::from(APP_NAME)).chain(server_args());
         assert_eq!(parse(args).unwrap(), open(&[], Role::Server, false));
     }
@@ -440,6 +451,7 @@ mod tests {
                 new_window: false,
             }
         );
+
         let args = std::iter::once(OsString::from(APP_NAME)).chain(standalone_args(&files));
         assert!(
             matches!(parse(args), Ok(Command::Open { files, role: Role::Standalone, .. }) if files.len() == 2),

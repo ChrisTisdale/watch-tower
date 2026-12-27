@@ -120,6 +120,7 @@ impl StartupFiles {
                     timeout = ?STARTUP_RESOLVE_TIMEOUT,
                     "Files are slow to resolve; opening them by the paths given"
                 );
+
                 ResolvedFile::unresolved(paths)
             })
     }
@@ -176,6 +177,7 @@ impl MoveSource {
         let is_open = main_windows::open_windows(cx)
             .iter()
             .any(|open| open.handle == self.window);
+
         let app = self.view.upgrade().filter(|_| is_open)?;
         app.read(cx).moved_tab(self.clone(), cx)
     }
@@ -208,6 +210,7 @@ impl MoveSource {
             self.view
                 .update(cx, |app, cx| f(app, self.panel, window, cx))
         });
+
         if !matches!(updated, Ok(Ok(()))) {
             debug!("The window a tab was moved from has closed");
         }
@@ -294,15 +297,18 @@ fn in_one_strip(mut layout: DockAreaState) -> DockAreaState {
     if strips.len() < 2 {
         return layout;
     }
+
     info!(strips = strips.len(), "Joining the tabs of a split window");
     let mut strips = strips.into_iter();
     if let Some(mut strip) = strips.next() {
         strip
             .children
             .extend(strips.flat_map(|strip| strip.children));
+
         layout.center.info = PanelInfo::stack(Vec::new(), Axis::Horizontal);
         layout.center.children = vec![strip];
     }
+
     layout
 }
 
@@ -344,6 +350,7 @@ pub const fn target_tab(target: TabTarget, current: usize, count: usize) -> Opti
     if count == 0 {
         return None;
     }
+
     match target {
         TabTarget::Next => Some((current + 1) % count),
         TabTarget::Previous => Some(if current == 0 { count - 1 } else { current - 1 }),
@@ -373,6 +380,7 @@ fn tab_groups(tree: &PaneTree) -> Vec<TabGroup> {
             });
         }
     });
+
     groups
 }
 
@@ -390,12 +398,14 @@ impl WatchTower {
             DockArea::new("watch-tower-dock", Some(1), window, cx)
                 .with_renderer(Rc::new(WatchTowerSkin::new(dock_skin, owner, strips)))
         });
+
         // The constructor runs before `cx.new` returns, so the skin is set.
         if let Some(dock_skin) = &skin {
             dock_skin.set_panel_style(PanelStyle::Auto, cx);
             dock_skin.set_close_button_visible(true, cx);
             dock_skin.set_toggle_button_visible(false, cx);
         }
+
         (dock_area, skin)
     }
 
@@ -405,6 +415,7 @@ impl WatchTower {
         let appearance_subscription = window.observe_window_appearance(|window, cx| {
             theme::apply_for_appearance(ThemeMode::from(window.appearance()).is_dark(), cx);
         });
+
         let tab_strips = TabStrips::default();
         let (dock_area, skin) = Self::create_dock(&tab_strips, window, cx);
 
@@ -428,6 +439,7 @@ impl WatchTower {
             view.update(cx, |this, cx| this.may_close(window, cx))
                 .unwrap_or(true)
         });
+
         let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 main_windows::mark_active(window.window_handle(), cx);
@@ -435,20 +447,25 @@ impl WatchTower {
                 this.cancel_drag(window, cx);
             }
         });
+
         let session = SessionStore::global(cx);
         let session_subscription = cx.observe(&session, |this, _, cx| {
             if this.open_sessions.is_empty() {
                 this.check_recent_files(cx);
             }
+
             cx.notify();
         });
+
         let geometry = session
             .read(cx)
             .window(key)
             .and_then(|window| window.geometry.clone());
+
         let bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
             this.schedule_bounds_save(window, cx);
         });
+
         let release_subscription = cx.on_release(Self::save_pending_geometry);
         let quit_subscription = cx.on_app_quit(|this, cx| {
             this.save_pending_geometry(cx);
@@ -456,6 +473,7 @@ impl WatchTower {
             this.save_layout(cx);
             std::future::ready(())
         });
+
         let button_layout_subscription = cx.observe_button_layout_changed(window, |_, window, _| window.refresh());
 
         let menu_bar = WINDOW_HAS_MENU_BAR.then(|| MenuBar::new(window.window_handle(), cx));
@@ -494,6 +512,7 @@ impl WatchTower {
             _quit_subscription: quit_subscription,
             _button_layout_subscription: button_layout_subscription,
         };
+
         this.check_recent_files(cx);
         this
     }
@@ -504,11 +523,13 @@ impl WatchTower {
         let before_len = self.open_sessions.len();
         self.open_sessions
             .retain(|session| area.panel(PanelId::from(session.entity_id())).is_some());
+
         self.prune_file_keys(window, cx);
         self.update_all_files(window, cx);
         if before_len > 0 && self.open_sessions.is_empty() {
             self.last_tab_closed(window, cx);
         }
+
         if self.open_sessions.len() != before_len {
             debug!(
                 closed = before_len - self.open_sessions.len(),
@@ -516,6 +537,7 @@ impl WatchTower {
                 "Tabs closed"
             );
         }
+
         self.refresh_active_panel(window, cx);
         self.save_layout(cx);
         cx.notify();
@@ -526,6 +548,7 @@ impl WatchTower {
             if !self.recent_checks.insert(path.clone()) {
                 continue;
             }
+
             let path = path.clone();
             cx.spawn(async move |this, cx| {
                 let probe = path.clone();
@@ -533,12 +556,14 @@ impl WatchTower {
                     .background_executor()
                     .spawn(async move { probe.is_file() })
                     .await;
+
                 let updated = this.update(cx, |this, cx| {
                     this.recent_checks.remove(&path);
                     if this.recent_presence.insert(path, exists) != Some(exists) {
                         cx.notify();
                     }
                 });
+
                 if updated.is_err() {
                     trace!("Window closed before a recent file was checked");
                 }
@@ -555,11 +580,13 @@ impl WatchTower {
                     let age = this
                         .active_session()
                         .and_then(|session| updated_label(session.read(cx).file_facts(cx).modified));
+
                     if age != this.status_age {
                         this.status_age = age;
                         cx.notify();
                     }
                 });
+
                 if alive.is_err() {
                     break;
                 }
@@ -573,10 +600,12 @@ impl WatchTower {
             WindowBounds::Fullscreen(bounds) => bounds,
             _ => window.bounds(),
         };
+
         let geometry = WindowGeometry {
             maximized: window.is_maximized(),
             ..WindowGeometry::from(bounds)
         };
+
         let display = window.display(cx);
         let fallback = default_window_bounds(display.as_ref().map(|display| display.id()), cx);
         self.pending_geometry = Some(PendingGeometry {
@@ -584,6 +613,7 @@ impl WatchTower {
             fallback: WindowGeometry::from(fallback),
             display: display.and_then(|display| main_windows::display_uuid(&*display)),
         });
+
         self.save_bounds_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_BOUNDS_DEBOUNCE).await;
             if this
@@ -604,6 +634,7 @@ impl WatchTower {
         else {
             return;
         };
+
         let geometry = geometry.remembered(self.geometry.take(), fallback);
         self.geometry = Some(geometry.clone());
         let key = self.key;
@@ -638,9 +669,11 @@ impl WatchTower {
                     .windows
                     .confirm_close
                     .on_quit(config.startup.session_restore));
+
         if self.close_confirmed || tabs < 2 || !asks {
             return true;
         }
+
         if !self.confirming_close {
             self.confirming_close = true;
             info!(tabs, "Asking before closing a window with several tabs");
@@ -660,6 +693,7 @@ impl WatchTower {
                         {
                             window.remove_window();
                         }
+
                         true
                     })
                     .on_close(move |_, _, cx| {
@@ -669,6 +703,7 @@ impl WatchTower {
                     })
             });
         }
+
         false
     }
 
@@ -678,6 +713,7 @@ impl WatchTower {
             .all_files
             .as_ref()
             .map(|search| search.read(cx).saved(cx));
+
         let key = self.key;
         self.session.update(cx, |session, _| {
             session.set_layout(key, layout, all_files);
@@ -696,10 +732,12 @@ impl WatchTower {
         let Some(problem) = AppState::take_load_problem(cx) else {
             return;
         };
+
         let message = problem.moved_to.as_ref().map_or_else(
             || translate!("config-load-error"),
             |moved_to| translate!("config-load-error-moved", { "file" => isolate(&display_path(moved_to)) }),
         );
+
         let notice = Notice::warning(message)
             .with_title(translate!("config-load-error-title"))
             .with_details(problem.error)
@@ -710,10 +748,12 @@ impl WatchTower {
                 } else {
                     translate!("config-load-error-reveal-folder")
                 };
+
                 notice.with_action("config-show-in-finder", label, move |_, cx| {
                     cx.reveal_path(&path);
                 })
             });
+
         window.defer(cx, move |window, cx| notice.show(window, cx));
     }
 
@@ -756,16 +796,19 @@ impl WatchTower {
             let loaded = this
                 .dock_area
                 .update(cx, |area, cx| area.load(layout, window, cx));
+
             if let Err(err) = loaded {
                 error!(
                     error = error_field(&*err),
                     "Couldn't restore the window's tabs"
                 );
             }
+
             let area = this.dock_area.read(cx);
             let groups = area
                 .layout(DockPlacement::Center)
                 .map_or_else(Vec::new, tab_groups);
+
             let sessions: Vec<_> = groups
                 .iter()
                 .flat_map(|group| &group.panels)
@@ -776,12 +819,14 @@ impl WatchTower {
                         .ok()
                 })
                 .collect();
+
             info!(tabs = sessions.len(), "Restored the window's tabs");
             for session in sessions {
                 let path = session.read(cx).path().to_path_buf();
                 Self::resolve_key(&session, path.clone(), cx);
                 this.add_session(session, path, window, cx);
             }
+
             if let Some(saved) = all_files {
                 let search = this.open_all_files(window, cx);
                 if AppState::config(cx).startup.restore_search {
@@ -793,9 +838,11 @@ impl WatchTower {
                     }
                 }
             }
+
             if let Some(active) = displayed_panels(&groups).first().copied() {
                 this.focus_tab(active, window, cx);
             }
+
             cx.notify();
         });
     }
@@ -812,6 +859,7 @@ impl WatchTower {
                     }
                 }
             });
+
             if updated.is_err() {
                 trace!("Window closed before its files were resolved");
             }
@@ -834,11 +882,13 @@ impl WatchTower {
             },
         )
         .detach();
+
         cx.subscribe(&session, |this, _, event: &SearchPaneResized, cx| {
             this.session
                 .update(cx, |session, _| session.set_search_pane_height(event.0));
         })
         .detach();
+
         self.file_keys.insert(session.entity_id(), key);
         self.open_sessions.push(session);
     }
@@ -850,6 +900,7 @@ impl WatchTower {
             OpenFilesIn::NewTab => false,
             OpenFilesIn::NewWindow => !self.open_sessions.is_empty(),
         };
+
         if in_new_window {
             info!(count = paths.len(), "Opening dropped files in a new window");
             // This window is still handling the drop, and the new one is placed
@@ -872,6 +923,7 @@ impl WatchTower {
                     this.open_resolved(path, key, window, cx);
                 }
             });
+
             if updated.is_err() {
                 trace!("Window closed before files to open were resolved");
             }
@@ -896,10 +948,12 @@ impl WatchTower {
                     || session.read(cx).path() == path
             })?
             .entity_id();
+
         debug!(path = %path.display(), "The file is already open; showing its tab");
         let panel = PanelId::from(id);
         self.dock_area
             .update(cx, |area, cx| area.select_panel(panel, window, cx));
+
         self.focus_tab(panel, window, cx);
         Some(id)
     }
@@ -915,6 +969,7 @@ impl WatchTower {
             session.add_recent(&path, cx);
             session.state().search_pane_height
         });
+
         let height = search_pane_height(saved_height);
         let session = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
         let id = session.entity_id();
@@ -927,12 +982,15 @@ impl WatchTower {
         self.dock_area.update(cx, |area, cx| {
             area.add_panel_view(view, DockPlacement::Center, None, window, cx);
         });
+
         if search_all && self.all_files.is_none() {
             self.open_all_files(window, cx);
         }
+
         if self.all_files.is_some() {
             session.update(cx, FileSessionPanel::set_search_aside);
         }
+
         self.focus_tab(panel_id, window, cx);
         cx.notify();
         id
@@ -945,6 +1003,7 @@ impl WatchTower {
         self.file_keys.retain(|id, _| open.contains(id));
         self.moving
             .retain(|panel| open.iter().any(|id| PanelId::from(*id) == *panel));
+
         main_windows::tabs_changed(window.window_handle().window_id(), &open, cx);
     }
 
@@ -954,6 +1013,7 @@ impl WatchTower {
         if !window.has_active_dialog(cx) {
             self.focus_handle.focus(window, cx);
         }
+
         self.check_recent_files(cx);
     }
 
@@ -962,6 +1022,7 @@ impl WatchTower {
             window.close_dialog(cx);
             return;
         }
+
         self.refresh_active_panel(window, cx);
         let target = self.active_session().cloned();
 
@@ -969,6 +1030,7 @@ impl WatchTower {
             debug!("No tab to close");
             return;
         };
+
         self.close_session(&session, window, cx);
     }
 
@@ -987,17 +1049,21 @@ impl WatchTower {
         self.dock_area.update(cx, |area, cx| {
             area.remove_panel(session.clone(), window, cx);
         });
+
         self.open_sessions
             .retain(|s| s.entity_id() != session.entity_id());
+
         self.prune_file_keys(window, cx);
         self.update_all_files(window, cx);
         if self.open_sessions.is_empty() {
             self.last_tab_closed(window, cx);
         }
+
         debug!(
             remaining_tabs = self.open_sessions.len(),
             "Tab session closed"
         );
+
         self.refresh_active_panel(window, cx);
         cx.notify();
     }
@@ -1017,10 +1083,12 @@ impl WatchTower {
             view: cx.weak_entity(),
             panel,
         };
+
         let Some(tab) = self.moved_tab(source, cx).filter(|_| self.can_move_tab()) else {
             debug!("The tab was closed, can't be moved, or is being moved already");
             return;
         };
+
         self.moving.insert(panel);
         info!(path = %tab.session.read(cx).path().display(), "Moving a tab to a new window");
         cx.defer(move |cx| main_windows::open_moved(tab, released, cx));
@@ -1031,11 +1099,13 @@ impl WatchTower {
         if self.moving.contains(&source.panel) {
             return None;
         }
+
         let key = self
             .file_keys
             .get(&session.entity_id())
             .cloned()
             .unwrap_or_else(|| session.read(cx).path().to_path_buf());
+
         Some(MovedTab {
             source,
             session,
@@ -1047,6 +1117,7 @@ impl WatchTower {
         if window.has_active_dialog(cx) {
             return;
         }
+
         self.refresh_active_panel(window, cx);
         if let Some(panel) = self.active_panel {
             self.move_tab_to_new_window(panel, window, cx);
@@ -1064,6 +1135,7 @@ impl WatchTower {
             debug!("The released tab was closed, or is being moved already");
             return;
         };
+
         let path = tab.session.read(cx).path().to_path_buf();
         info!(path = %path.display(), "Moving a tab to another window");
         if let Some(id) = self.show_if_open(&path, &tab.key, window, cx) {
@@ -1072,6 +1144,7 @@ impl WatchTower {
             let landing = self.landing(position, cx);
             self.adopt(&tab, landing, window, cx);
         }
+
         source.close_if_empty(cx);
         window.activate_window();
     }
@@ -1100,6 +1173,7 @@ impl WatchTower {
             placement,
             size: None,
         };
+
         self.dock_area.update(cx, |area, cx| {
             area.move_panel(panel, target, window, cx);
         });
@@ -1139,9 +1213,11 @@ impl WatchTower {
         if !is_resolved {
             Self::resolve_key(&session, path, cx);
         }
+
         if self.all_files.is_some() && session.read(cx).search_query(cx).is_none() {
             session.update(cx, FileSessionPanel::set_search_aside);
         }
+
         let id = session.entity_id();
         self.insert_tab(session, landing, window, cx);
         self.focus_tab(PanelId::from(id), window, cx);
@@ -1168,6 +1244,7 @@ impl WatchTower {
                 window,
                 cx,
             );
+
             if let Some(target) = landing {
                 area.move_panel(panel, target, window, cx);
             }
@@ -1180,6 +1257,7 @@ impl WatchTower {
             (window.window_handle().window_id(), id),
             cx,
         );
+
         tab.source.remove(cx);
     }
 
@@ -1188,6 +1266,7 @@ impl WatchTower {
             debug!("The tab was closed while it was moved");
             return;
         };
+
         let had_focus = session.focus_handle(cx).contains_focused(window, cx);
         self.remove_session(&session, window, cx);
         if had_focus && let Some(active) = self.active_panel {
@@ -1205,6 +1284,7 @@ impl WatchTower {
         if window.has_active_dialog(cx) {
             return;
         }
+
         self.refresh_active_panel(window, cx);
         if let Some(panel) = self.active_panel {
             self.open_in_text_editor(panel, window, cx);
@@ -1230,16 +1310,19 @@ impl WatchTower {
                     .contains_focused(window, cx)
             })
             .map(|session| PanelId::from(session.entity_id()));
+
         let active = choose_active_panel(&groups, focused, self.active_panel);
         if active != self.active_panel {
             trace!(?active, "Active tab changed");
             self.active_panel = active;
             cx.notify();
         }
+
         let title = self.active_session().map_or_else(
             || translate!("app-title"),
             |session| translate!("window-title-file", { "file" => isolate(&display_path(session.read(cx).path())) }),
         );
+
         window.set_window_title(&title);
         main_windows::set_title(window.window_handle(), &title, cx);
     }
@@ -1253,15 +1336,19 @@ impl WatchTower {
                     .is_some_and(|active| group.panels.contains(&active))
             })
             .or_else(|| groups.first());
+
         let Some(group) = group else {
             return;
         };
+
         let Some(ix) = target_tab(target, group.active_ix, group.panels.len()) else {
             return;
         };
+
         let panel = group.panels[ix];
         self.dock_area
             .update(cx, |area, cx| area.select_panel(panel, window, cx));
+
         self.focus_tab(panel, window, cx);
         cx.notify();
     }
@@ -1270,25 +1357,31 @@ impl WatchTower {
         let Some(panel) = self.active_panel else {
             return;
         };
+
         let groups = self.tab_groups(cx);
         let Some(group) = groups.iter().find(|group| group.panels.contains(&panel)) else {
             return;
         };
+
         let node = self
             .dock_area
             .read(cx)
             .layout(DockPlacement::Center)
             .and_then(|tree| tree.find_panel_node(panel));
+
         let (Some(node), Some(ix)) = (node, shifted_tab(group.active_ix, group.panels.len(), left)) else {
             return;
         };
+
         let target = InsertTarget::Tabs {
             node,
             ix: Some(ix),
             activate: true,
         };
+
         self.dock_area
             .update(cx, |area, cx| area.move_panel(panel, target, window, cx));
+
         cx.notify();
     }
 
@@ -1300,6 +1393,7 @@ impl WatchTower {
         {
             session.focus_handle(cx).focus(window, cx);
         }
+
         self.refresh_active_panel(window, cx);
     }
 
@@ -1329,20 +1423,25 @@ impl WatchTower {
             debug!("No files are open to search");
             return;
         }
+
         if window.has_active_dialog(cx) {
             return;
         }
+
         let search = match &self.all_files {
             Some(search) => search.clone(),
             None => self.open_all_files(window, cx),
         };
+
         let taken_over = source.and_then(|session| session.read(cx).search_query(cx));
         search.update(cx, |search, cx| {
             if let Some((query, options)) = taken_over {
                 search.search_for(query, options, window, cx);
             }
+
             search.focus_input(window, cx);
         });
+
         if let Some(source) = source {
             for session in &self.open_sessions {
                 if session == source || session.read(cx).search_query(cx).is_none() {
@@ -1350,6 +1449,7 @@ impl WatchTower {
                 }
             }
         }
+
         cx.notify();
     }
 
@@ -1369,14 +1469,17 @@ impl WatchTower {
             |this, _, result: &OpenResult, window, cx| this.show_result(*result, window, cx),
         )
         .detach();
+
         cx.subscribe_in(&search, window, |this, _, _: &Dismissed, window, cx| {
             if let Some(active) = this.active_panel {
                 this.dock_area
                     .update(cx, |area, cx| area.select_panel(active, window, cx));
+
                 this.focus_tab(active, window, cx);
             }
         })
         .detach();
+
         cx.subscribe(
             &search,
             |this, search, event: &HighlightEvent, cx| match event {
@@ -1392,6 +1495,7 @@ impl WatchTower {
             },
         )
         .detach();
+
         cx.subscribe_in(
             &search,
             window,
@@ -1402,6 +1506,7 @@ impl WatchTower {
             },
         )
         .detach();
+
         self.all_files_height = search_pane_height(self.session.read(cx).state().search_pane_height);
         self.all_files_split = Self::create_all_files_split(cx);
         self.all_files = Some(search);
@@ -1416,6 +1521,7 @@ impl WatchTower {
             }
         })
         .detach();
+
         split
     }
 
@@ -1424,9 +1530,11 @@ impl WatchTower {
             self.show_all_files(Some(session), window, cx);
             return;
         };
+
         if window.has_active_dialog(cx) {
             return;
         }
+
         let SavedSearch { query, options, .. } = search.read(cx).saved(cx);
         self.close_all_files(window, cx);
         session.update(cx, |session, cx| {
@@ -1454,20 +1562,24 @@ impl WatchTower {
         let Some(search) = self.all_files.clone() else {
             return;
         };
+
         if self.open_sessions.is_empty() {
             self.close_all_files(window, cx);
             return;
         }
+
         let sessions: Vec<&Entity<FileSessionPanel>> = self
             .tab_groups(cx)
             .iter()
             .flat_map(|group| &group.panels)
             .filter_map(|panel| self.session_of(*panel))
             .collect();
+
         let paths: Vec<PathBuf> = sessions
             .iter()
             .map(|session| session.read(cx).path().to_path_buf())
             .collect();
+
         let files = sessions
             .iter()
             .zip(tab_labels(&paths))
@@ -1481,6 +1593,7 @@ impl WatchTower {
                 buffer: session.read(cx).buffer().downgrade(),
             })
             .collect();
+
         search.update(cx, |search, cx| search.set_files(files, cx));
         self.set_all_files_toggle(Toggle::On, cx);
         // A file opened since highlights the search too.
@@ -1496,6 +1609,7 @@ impl WatchTower {
         if let Some(active) = self.active_panel {
             self.focus_tab(active, window, cx);
         }
+
         self.save_layout(cx);
         cx.notify();
     }
@@ -1515,12 +1629,15 @@ impl WatchTower {
             debug!("The result's file was closed");
             return;
         };
+
         self.dock_area
             .update(cx, |area, cx| area.select_panel(panel, window, cx));
+
         self.active_panel = Some(panel);
         session.update(cx, |session, cx| {
             session.jump_to_line(result.line_index, cx);
         });
+
         cx.notify();
     }
 
@@ -1553,25 +1670,30 @@ impl WatchTower {
             offset: drag.drag_offset(),
             window: event.bounds,
         };
+
         if self.session_of(tab.panel).is_none() {
             self.end_drag(cx);
             return;
         }
+
         self.drag_out.note(tab);
         if event.event.pressed_button.is_none() {
             debug!("The button was released unnoticed");
             self.cancel_drag(window, cx);
             return;
         }
+
         let position = event.event.position;
         let target = if tab.window.contains(&position) {
             None
         } else {
             drop_target::open_to_drop_at(position, window, cx)
         };
+
         if let Some(left) = self.drag_out.move_over(target.map(|target| target.window)) {
             drop_target::hide_drop(left, cx);
         }
+
         if let Some(target) = target {
             drop_target::show_drop(target, cx);
         }
@@ -1595,30 +1717,36 @@ impl WatchTower {
         let Some(tab) = tab else {
             return;
         };
+
         if !cx.has_active_drag() || window.has_active_dialog(cx) {
             return;
         }
+
         let released = Released {
             pointer: window.bounds().origin + event.position,
             offset: tab.offset,
         };
+
         let far = tab.is_far_outside(event.position);
         let source = MoveSource {
             window: window.window_handle(),
             view: cx.weak_entity(),
             panel: tab.panel,
         };
+
         let targeting = drop_target::targeting(cx).filter(|_| drop_target::can_join(cx));
         if targeting == Some(Targeting::AfterRelease) {
             pending_drop::wait(source, released, far, None, cx);
             return;
         }
+
         let target = drop_target::at_release(event.position, highlighted, window, cx);
         if targeting == Some(Targeting::Confirmed) {
             let proposal = Proposal {
                 pointer: drop_target::on_screen(event.position, window),
                 target,
             };
+
             pending_drop::wait(source, released, far, Some(proposal), cx);
         } else if let Some(target) = target {
             cx.defer(move |cx| main_windows::drop_on(target, &source, cx));
@@ -1639,18 +1767,22 @@ impl WatchTower {
                     {
                         return;
                     }
+
                     let position = event.position;
                     let updated = view.update(cx, |this, cx| {
                         this.on_pointer_arrived(position, bounds, window, cx);
                     });
+
                     if updated.is_err() {
                         trace!("The window closed before it got the pointer");
                     }
                 });
+
                 window.on_mouse_event(|event: &MouseExitEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
                     }
+
                     if pending_drop::is_awaited(cx) {
                         pending_drop::pointer_left(window.window_handle(), cx);
                     } else {
@@ -1659,6 +1791,7 @@ impl WatchTower {
                         pointer_exit::hide_tooltips(event, window, cx);
                     }
                 });
+
                 window.on_mouse_event(|_: &MouseDownEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture && pending_drop::is_awaited(cx) {
                         pending_drop::discard(cx);
@@ -1681,14 +1814,17 @@ impl WatchTower {
         let Some(drop) = pending_drop::pointer_arrived(here, cx) else {
             return;
         };
+
         let is_confirmed = drop.is_confirmed_at(drop_target::on_screen(position, window));
         if drop.source().window() == here || !visible.contains(&position) || !is_confirmed {
             drop.over_no_window(cx);
             return;
         }
+
         let position = drop
             .proposed_in(here)
             .map_or(position, |target| target.position);
+
         self.accept_tab(drop.source(), position, window, cx);
     }
 
@@ -1714,6 +1850,7 @@ impl WatchTower {
         if cancelled {
             debug!("Cancelled dragging a tab");
         }
+
         cancelled
     }
 
@@ -1724,6 +1861,7 @@ impl WatchTower {
             if event.keystroke.key != "escape" || window.window_handle() != handle {
                 return;
             }
+
             let cancelled = view.update(cx, |this, cx| this.cancel_drag(window, cx));
             if matches!(cancelled, Ok(true)) {
                 cx.stop_propagation();
@@ -1744,6 +1882,7 @@ impl WatchTower {
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.end_drag(cx);
             }));
+
         // On macOS, a release with Control held counts as the right button's.
         [MouseButton::Right, MouseButton::Middle]
             .into_iter()
@@ -1806,6 +1945,7 @@ impl WatchTower {
             let Some(search) = &self.all_files else {
                 return self.dock_area.clone().into_any_element();
             };
+
             return v_resizable("all-files-split")
                 .with_state(&self.all_files_split)
                 .child(
@@ -1821,6 +1961,7 @@ impl WatchTower {
                 )
                 .into_any_element();
         }
+
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -1887,24 +2028,29 @@ impl Render for WatchTower {
             .on_action(cx.listener(|this, _: &ClearRecentFiles, _, cx| {
                 this.session.update(cx, SessionStore::clear_recent_files);
             }));
+
         let root = root.on_action(cx.listener(|this, _: &SearchAllFiles, window, cx| {
             // From the search itself, the command only goes to the query field.
             let source = match this.focused_all_files(window, cx) {
                 Some(_) => None,
                 None => this.active_session().cloned(),
             };
+
             this.show_all_files(source.as_ref(), window, cx);
         }));
+
         let root = root.when(self.can_move_tab(), |root| {
             root.on_action(cx.listener(|this, _: &MoveTabToNewWindow, window, cx| {
                 this.move_active_tab_to_new_window(window, cx);
             }))
         });
+
         let root = root.when(!self.open_sessions.is_empty(), |root| {
             root.on_action(cx.listener(|this, _: &OpenInTextEditor, window, cx| {
                 this.open_active_in_text_editor(window, cx);
             }))
         });
+
         let root = Self::on_tab_drags(root, cx);
         Self::on_tab_actions(Self::on_log_actions(root, cx), cx)
             .child(Self::watch_pointer(cx))
@@ -1957,6 +2103,7 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
             debug!("The file dialog was cancelled or returned no paths");
             return;
         };
+
         paths.sort_by(|a, b| crate::natural_sort::natural_path_cmp(a, b));
         debug!(count = paths.len(), "Files chosen in the file dialog");
         if let Err(err) = cx.update_window(window_handle, |_, window, cx| {
@@ -2006,6 +2153,7 @@ mod tests {
             cx.set_global(crate::test_support::app_state(tmp.path()));
             SessionStore::init_in(tmp.path().join("state"), cx);
         });
+
         let mut app = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let key = SessionStore::global(cx).update(cx, |session, _| session.add_window(SavedWindow::default()));
@@ -2013,6 +2161,7 @@ mod tests {
             app = Some(view.clone());
             Root::new(view, window, cx)
         });
+
         cx.simulate_accessibility_activation();
         let app = app.expect("the window was built");
         cx.update(|window, _| window.activate_window());
@@ -2029,8 +2178,10 @@ mod tests {
                     cx,
                 );
             });
+
             app.focus_tab(panel, window, cx);
         });
+
         cx.run_until_parked();
         let root = app.read_with(cx, |app, _| app.focus_handle.clone());
         assert!(cx.update(|window, cx| root.contains_focused(window, cx) && !root.is_focused(window)));
@@ -2057,6 +2208,7 @@ mod tests {
             cx.set_global(crate::test_support::app_state(dir));
             SessionStore::init_in(dir.join("state"), cx);
         });
+
         let mut app = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let key = SessionStore::global(cx).update(cx, |session, _| session.add_window(SavedWindow::default()));
@@ -2064,6 +2216,7 @@ mod tests {
             app = Some(view.clone());
             Root::new(view, window, cx)
         });
+
         cx.simulate_accessibility_activation();
         let app = app.expect("the window was built");
         cx.update(|window, _| window.activate_window());
@@ -2083,9 +2236,11 @@ mod tests {
                         cx,
                     );
                 });
+
                 app.focus_tab(panel, window, cx);
             });
         }
+
         cx.run_until_parked();
         (app, cx)
     }
@@ -2163,6 +2318,7 @@ mod tests {
                 .map(|row| (row.label().map(str::to_owned), row.selected()))
                 .collect::<Vec<_>>()
         });
+
         assert_eq!(
             rows,
             [
@@ -2178,6 +2334,7 @@ mod tests {
             window.render_frame(cx);
             window.try_find(("tab-finder-row", 0_usize)).is_some()
         });
+
         assert!(!still_open, "choosing closes the list");
     }
 
@@ -2197,6 +2354,7 @@ mod tests {
                 .filter(|row| in_tab_finder(row))
                 .count()
         });
+
         assert_eq!(rows, 1);
         cx.update(|window, cx| window.press("enter", cx));
         cx.run_until_parked();
@@ -2217,10 +2375,12 @@ mod tests {
             2,
             "{sizes:?}"
         );
+
         for key in ["up", "up", "up", "down", "enter"] {
             cx.update(|window, cx| window.press(key, cx));
             cx.run_until_parked();
         }
+
         assert_eq!(selected_tab(cx), Some(1));
     }
 
@@ -2281,14 +2441,17 @@ mod tests {
                 path
             })
             .collect();
+
         let position = cx.update(|window, _| {
             let size = window.viewport_size();
             gpui_kit::point(size.width / 2.0, size.height / 2.0)
         });
+
         cx.simulate_event(gpui_kit::FileDropEvent::Entered {
             position,
             paths: gpui_kit::ExternalPaths(dropped.into()),
         });
+
         cx.simulate_event(gpui_kit::FileDropEvent::Submit { position });
         cx.run_until_parked();
         assert_eq!(open_names(&app, cx), ["a.log", "c9.log", "c10.log"]);
@@ -2309,12 +2472,14 @@ mod tests {
                 path
             })
             .collect();
+
         press(cx, "secondary-o");
         assert!(cx.did_prompt_for_paths(), "the Open dialog is shown");
         cx.simulate_path_prompt_response(move |options| {
             assert!(options.files && options.multiple && !options.directories);
             Some(chosen)
         });
+
         cx.run_until_parked();
         assert_eq!(open_names(&app, cx), ["a.log", "b.log", "c.log"]);
         assert_eq!(selected_tab(cx), Some(2));
@@ -2365,9 +2530,11 @@ mod tests {
                 let offset = if right_half { quarter } else { -quarter };
                 window.drag(from, to.center() + point(offset, px(0.0)), cx);
             });
+
             cx.run_until_parked();
             tab_order(cx)
         };
+
         assert_eq!(drag(2, 0, true), ["a.log", "c.log", "b.log"]);
         assert_eq!(drag(1, 0, false), ["c.log", "a.log", "b.log"]);
         assert_eq!(
@@ -2405,6 +2572,7 @@ mod tests {
             file_key(Path::new("/missing/a.log")),
             file_key(Path::new("/missing/b.log"))
         );
+
         #[cfg(unix)]
         {
             let link = root.join("latest.log");
@@ -2412,6 +2580,7 @@ mod tests {
             assert_eq!(file_key(&file), file_key(&link));
         }
     }
+
     use gpui_kit::component::dock::PanelId;
 
     fn ids(raw: &[u64]) -> Vec<PanelId> {
@@ -2459,6 +2628,7 @@ mod tests {
             choose_active_panel(&groups, None, None),
             Some(PanelId::from_u64(3))
         );
+
         let groups = vec![group(ids(&[1, 2, 3]), 1)];
         assert_eq!(
             choose_active_panel(&groups, None, Some(PanelId::from_u64(3))),
@@ -2494,6 +2664,7 @@ mod tests {
             choose_active_panel(&[], None, Some(PanelId::from_u64(1))),
             None
         );
+
         let groups = vec![group(ids(&[1, 3]), 1)];
         assert_eq!(
             choose_active_panel(&groups, None, Some(PanelId::from_u64(2))),
@@ -2523,6 +2694,7 @@ mod tests {
         let active = app
             .read_with(cx, |app, _| app.active_session().cloned())
             .expect("a file is active");
+
         cx.update(|window, cx| active.focus_handle(cx).focus(window, cx));
         cx.run_until_parked();
     }
@@ -2581,10 +2753,12 @@ mod tests {
             let session = app.active_session().expect("a file is active");
             session.read(cx).search_pane().clone()
         });
+
         pane.update_in(cx, |pane, window, cx| {
             pane.toggle_regex(window, cx);
             pane.focus_input(window, cx);
         });
+
         cx.update(|window, cx| window.input("o.e", cx));
         settle(cx);
         click(cx, "search-all-files");
@@ -2593,10 +2767,12 @@ mod tests {
         let search = app
             .read_with(cx, |app, _| app.all_files.clone())
             .expect("the search is open");
+
         assert!(focused(&search, cx));
         let found = |cx: &mut gpui_kit::VisualTestContext| {
             search.read_with(cx, |search, cx| search.results_view().read(cx).len())
         };
+
         assert_eq!(found(cx), 2, "both files match the regular expression");
         assert_eq!(pane.read_with(cx, SearchPane::query), "o.e");
         let shows_search = |cx: &gpui_kit::VisualTestContext| {
@@ -2607,6 +2783,7 @@ mod tests {
                     .collect::<Vec<_>>()
             })
         };
+
         assert_eq!(
             shows_search(cx),
             [false, false],
@@ -2651,6 +2828,7 @@ mod tests {
                     .collect()
             })
         };
+
         let queries = |cx: &gpui_kit::VisualTestContext| -> Vec<Option<String>> {
             app.read_with(cx, |app, cx| {
                 app.open_sessions
@@ -2662,6 +2840,7 @@ mod tests {
                     .collect()
             })
         };
+
         let is_on = |cx: &gpui_kit::VisualTestContext| app.read_with(cx, |app, _| app.all_files.is_some());
 
         // A pane that was hidden before stays hidden after.
@@ -2688,6 +2867,7 @@ mod tests {
             [Some("one".to_owned()), None, None],
             "the query comes back with it"
         );
+
         // The focus is in the file's own query field.
         cx.update(|window, cx| window.input("x", cx));
         settle(cx);
@@ -2714,6 +2894,7 @@ mod tests {
                 window.find(id).bounds()
             })
         };
+
         let off = place("search-all-files", cx);
         click(cx, "search-all-files");
         settle(cx);
@@ -2746,6 +2927,7 @@ mod tests {
                 .map(|session| session.read(cx).shows_search())
                 .collect()
         });
+
         assert_eq!(shown, [false, true, false]);
     }
 
@@ -2769,10 +2951,12 @@ mod tests {
                     .collect::<Vec<_>>()
             })
         };
+
         let pane = app.read_with(cx, |app, cx| {
             let session = app.active_session().expect("a file is active");
             session.read(cx).search_pane().clone()
         });
+
         pane.update_in(cx, |pane, window, cx| pane.focus_input(window, cx));
         cx.update(|window, cx| window.input("two", cx));
         settle(cx);
@@ -2787,6 +2971,7 @@ mod tests {
                 cx,
             );
         });
+
         settle(cx);
         assert_eq!(highlighted(cx), ["one", "one"]);
 
@@ -2797,6 +2982,7 @@ mod tests {
             ["one", "two"],
             "only the file whose search was used"
         );
+
         search.update_in(cx, |search, window, cx| search.focus_input(window, cx));
         press(cx, "enter");
         assert_eq!(highlighted(cx), ["one", "one"]);
@@ -2820,6 +3006,7 @@ mod tests {
             assert_eq!(active_name(&app, cx).as_deref(), Some(name));
             assert!(focused(&search, cx));
         }
+
         cx.dispatch_action(crate::commands::actions::PreviousMatch);
         settle(cx);
         assert_eq!(active_name(&app, cx).as_deref(), Some("c.log"));
@@ -2849,6 +3036,7 @@ mod tests {
         settle(cx);
         assert!(app.read_with(cx, |app, _| app.all_files.is_none()
             && app.open_sessions.is_empty()));
+
         let root = app.read_with(cx, |app, _| app.focus_handle.clone());
         assert!(cx.update(|window, _| root.is_focused(window)));
         cx.dispatch_action(SearchAllFiles);
@@ -2899,19 +3087,23 @@ mod tests {
             stand_in::install(None, cx);
             crate::commands::shortcuts::apply(cx);
         });
+
         open_tab_menu(cx, 0);
         assert_eq!(
             menu_items(cx),
             ["Move Tab to New Window", "Open in Text Editor", "Close Tab"].map(|name| (name.to_owned(), true))
         );
+
         let keys = if cfg!(target_os = "macos") {
             ["kbd:cmd-shift-n", "kbd:cmd-shift-e", "kbd:cmd-w"]
         } else {
             ["kbd:ctrl-shift-n", "kbd:ctrl-e", "kbd:ctrl-w"]
         };
+
         for key in keys {
             assert!(cx.debug_bounds(key).is_some(), "the menu shows {key}");
         }
+
         assert_eq!(selected_tab(cx), Some(2), "a right click selects nothing");
         cx.update(crate::test_support::assert_controls_are_named);
         choose_item(cx, "Open in Text Editor");
@@ -2931,6 +3123,7 @@ mod tests {
             ("Move Tab to New Window".to_owned(), false),
             "the only tab stays"
         );
+
         choose_item(cx, "Close Tab");
         assert!(open_names(&app, cx).is_empty(), "the last tab closes too");
     }
@@ -2945,8 +3138,10 @@ mod tests {
                 let panel = app.tab_groups(cx)[0].panels[ix];
                 app.close_tab(panel, window, cx);
             });
+
             cx.run_until_parked();
         };
+
         open_tab_menu(cx, 1);
         close(0, cx);
         assert_eq!(tab_order(cx), ["b.log", "c.log"]);
@@ -2970,11 +3165,13 @@ mod tests {
                 config.editor.program = "Zed".to_owned();
             });
         });
+
         let key = if cfg!(target_os = "macos") {
             "cmd-shift-e"
         } else {
             "ctrl-e"
         };
+
         click(cx, ("session-tab", 0_usize));
         press(cx, key);
         assert_eq!(
@@ -2986,6 +3183,7 @@ mod tests {
         let available = |cx: &mut gpui_kit::VisualTestContext| {
             cx.update(|window, cx| window.is_action_available(&OpenInTextEditor, cx))
         };
+
         assert!(available(cx));
         cx.dispatch_action(CloseActiveTab);
         cx.dispatch_action(CloseActiveTab);

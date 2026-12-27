@@ -95,11 +95,13 @@ impl FileId {
             .strip_prefix(prefix)?
             .strip_prefix('.')?
             .strip_suffix(SUFFIX)?;
+
         let (date, number) = id.split_once('.').unwrap_or((id, "0"));
         let id = Self {
             date: date.parse().ok()?,
             number: number.parse().ok()?,
         };
+
         (id.file_name(prefix) == name).then_some(id)
     }
 }
@@ -158,6 +160,7 @@ impl RollingLogFile {
             self.id = id;
             self.file = file;
         }
+
         self.file.write_all(buf)
     }
 }
@@ -191,19 +194,23 @@ fn open_newest(
         Some(newest) => newest,
         None => first,
     };
+
     let mut file = append_to(&dir.join(id.file_name(prefix)))?;
     if rotation.is_full(&file) {
         id = id.next(today);
         file = append_to(&dir.join(id.file_name(prefix)))?;
     }
+
     if ids.last() != Some(&id) {
         ids.push(id);
     }
+
     let excess = ids.len().saturating_sub(max_files.max(1));
     for old in &ids[..excess] {
         // Another process may have deleted it already.
         let _ = fs::remove_file(dir.join(old.file_name(prefix)));
     }
+
     Ok((id, file))
 }
 
@@ -222,6 +229,7 @@ fn existing_files(dir: &Path, prefix: &str) -> io::Result<Vec<FileId>> {
             ids.push(id);
         }
     }
+
     ids.sort_unstable();
     Ok(ids)
 }
@@ -245,6 +253,7 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
+
         names.sort();
         names
     }
@@ -269,6 +278,7 @@ mod tests {
         if rotation != Rotation::Size(10) {
             log.write_on(TUESDAY, FULL).unwrap();
         }
+
         assert_eq!(names(tmp.path()), expected);
     }
 
@@ -279,6 +289,7 @@ mod tests {
         for message in ["first\n", "second\n", "third\n"] {
             log.write_on(MONDAY, message.as_bytes()).unwrap();
         }
+
         assert_eq!(read(tmp.path(), "app.2026-12-21.log"), "first\nsecond\n");
         assert_eq!(read(tmp.path(), "app.2026-12-21.1.log"), "third\n");
     }
@@ -289,6 +300,7 @@ mod tests {
         open(tmp.path(), Rotation::Size(10), 5)
             .write_on(MONDAY, b"one\n")
             .unwrap();
+
         let mut log = RollingLogFile::open_on(TUESDAY, tmp.path(), "app", Rotation::Size(10), 5).unwrap();
         log.write_on(TUESDAY, b"two\n").unwrap();
         assert_eq!(names(tmp.path()), ["app.2026-12-21.log"]);
@@ -303,6 +315,7 @@ mod tests {
         open(tmp.path(), Rotation::SizeAndDaily(10), 5)
             .write_on(MONDAY, b"new\n")
             .unwrap();
+
         assert_eq!(read(tmp.path(), "app.2026-12-21.10.log"), "old\nnew\n");
     }
 
@@ -328,14 +341,17 @@ mod tests {
             "app.log",
             "apple.2026-12-20.log",
         ];
+
         for name in unrelated {
             fs::write(tmp.path().join(name), "keep").unwrap();
         }
+
         fs::write(tmp.path().join("app.2026-12-20.log"), "old").unwrap();
         let mut log = open(tmp.path(), Rotation::SizeAndDaily(10), 2);
         for _ in 0..4 {
             log.write_on(MONDAY, FULL).unwrap();
         }
+
         let mut expected = [&unrelated[..], &["app.2026-12-21.2.log", "app.2026-12-21.3.log"]].concat();
         expected.sort_unstable();
         assert_eq!(names(tmp.path()), expected);
@@ -347,6 +363,7 @@ mod tests {
         for day in 17..=21 {
             fs::write(tmp.path().join(format!("app.2026-12-{day}.log")), "x").unwrap();
         }
+
         let _log = open(tmp.path(), Rotation::Daily, 0);
         assert_eq!(names(tmp.path()), ["app.2026-12-21.log"]);
     }

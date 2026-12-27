@@ -45,6 +45,7 @@ pub fn hide_tooltips(event: &MouseExitEvent, window: &Window, cx: &mut App) {
     if event.pressed_button.is_some() || cx.has_active_drag() {
         return;
     }
+
     let modifiers = event.modifiers;
     window.defer(cx, move |window, cx| {
         let event = MouseMoveEvent {
@@ -52,6 +53,7 @@ pub fn hide_tooltips(event: &MouseExitEvent, window: &Window, cx: &mut App) {
             pressed_button: None,
             modifiers,
         };
+
         window.dispatch_event(PlatformInput::MouseMove(event), cx);
     });
 }
@@ -131,6 +133,7 @@ mod tests {
             pressed_button: Some(MouseButton::Left),
             ..MouseExitEvent::default()
         });
+
         let position = cx.update(|window, _| window.mouse_position());
         assert_eq!(position, point(px(10.0), px(10.0)));
     }

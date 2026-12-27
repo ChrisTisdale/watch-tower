@@ -83,10 +83,12 @@ pub fn run(app_config: AppConfig, mode: Mode) {
         &locale.number_format(),
         locale.group_line_numbers,
     );
+
     let application = gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         // `main_windows` quits when the last window closes.
         .with_quit_mode(QuitMode::Explicit);
+
     // Clicking the Dock icon of an application kept running without windows.
     application.on_reopen(main_windows::reopen);
     application.run(|cx: &mut App| on_run(app_config, mode, cx));

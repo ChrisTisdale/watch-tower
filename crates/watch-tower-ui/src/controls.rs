@@ -103,6 +103,7 @@ pub fn middle_ellipsis(text: &str, max_chars: usize) -> String {
     if count <= max_chars || max_chars < 3 {
         return text.to_string();
     }
+
     let keep = max_chars - 1;
     let head = keep.div_ceil(2);
     let tail = keep - head;
@@ -135,9 +136,11 @@ pub fn short_path(path: &std::path::Path) -> String {
         .filter(|c| matches!(c, std::path::Component::Normal(_)))
         .map(|c| escape_controls(&c.as_os_str().to_string_lossy()).into_owned())
         .collect();
+
     if parts.len() <= 3 {
         return display_path(path);
     }
+
     format!("…/{}", parts[parts.len() - 3..].join("/"))
 }
 

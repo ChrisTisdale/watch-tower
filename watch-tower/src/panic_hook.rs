@@ -28,6 +28,7 @@ pub fn install() {
             .copied()
             .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
             .unwrap_or("a value that isn't text");
+
         error!(
             thread = std::thread::current().name().unwrap_or("unnamed"),
             location = info.location().map(tracing::field::display),
@@ -35,6 +36,7 @@ pub fn install() {
             backtrace = %std::backtrace::Backtrace::force_capture(),
             "Panicked"
         );
+
         finish_logging();
         previous(info);
     }));

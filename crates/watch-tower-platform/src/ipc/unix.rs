@@ -61,6 +61,7 @@ impl Connection {
                 Err(err) => return Err(err),
             }
         }
+
         Ok(())
     }
 
@@ -84,10 +85,12 @@ impl Connection {
                 Some(deadline) => Some(time_left(deadline).ok_or(ReceiveError::TimedOut)?),
                 None => None,
             };
+
             set_timeout(UnixStream::set_read_timeout, &self.stream, timeout).map_err(ReceiveError::Io)?;
             let Some(missing) = buf.get_mut(filled..) else {
                 break;
             };
+
             match (&self.stream).read(missing) {
                 Ok(0) if filled == 0 && starts_message => return Err(ReceiveError::Closed),
                 Ok(0) => return Err(ReceiveError::Truncated),
@@ -101,6 +104,7 @@ impl Connection {
                 Err(err) => return Err(ReceiveError::Io(err)),
             }
         }
+
         Ok(())
     }
 }
@@ -154,8 +158,10 @@ mod tests {
                 peer.write_all(&[byte]).expect("write");
                 std::thread::sleep(Duration::from_millis(5));
             }
+
             peer
         });
+
         assert_eq!(connection.receive(16, soon()).expect("message"), b"abc");
         in_time(move || writer.join())
             .expect("ends in time")
@@ -167,6 +173,7 @@ mod tests {
         let (connection, mut peer) = pair();
         peer.write_all(&[1, 0, 0, 0, b'a', 2, 0, 0, 0, b'b', b'c'])
             .expect("write");
+
         assert_eq!(connection.receive(16, soon()).expect("first"), b"a");
         assert_eq!(connection.receive(16, soon()).expect("second"), b"bc");
     }
@@ -201,14 +208,17 @@ mod tests {
                 if peer.write_all(&[byte]).is_err() {
                     break;
                 }
+
                 std::thread::sleep(Duration::from_millis(60));
             }
         });
+
         let deadline = Some(Instant::now() + Duration::from_millis(200));
         assert!(matches!(
             connection.receive(16, deadline),
             Err(ReceiveError::TimedOut)
         ));
+
         drop(connection);
         in_time(move || writer.join())
             .expect("ends in time")

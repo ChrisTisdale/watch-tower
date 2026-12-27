@@ -71,6 +71,7 @@ where
             .with_ansi(false)
             .with_writer(Mutex::new(file.reopen().unwrap())),
     );
+
     subscriber::with_default(Registry::default().with(layer), log);
     fs::read_to_string(file.path()).unwrap()
 }
@@ -137,6 +138,7 @@ fn json_writes_typed_values() {
         format!(r#""span":{{"name":"inner"}},"spans":[{outer},{{"name":"inner"}}],"#),
         format!(r#""threadName":"{name}","threadId":"{id:?}"}}"#),
     ];
+
     assert_eq!(output, format!("{}\n", expected.concat()));
 }
 
@@ -153,11 +155,13 @@ fn a_long_thread_name_does_not_indent_other_compact_lines() {
                     done.send(()).unwrap();
                 })
                 .unwrap();
+
             logged
                 .recv_timeout(std::time::Duration::from_secs(10))
                 .unwrap();
         }
     });
+
     assert!(
         output.contains("  WARN a thread with a long name ThreadId("),
         "{output}"

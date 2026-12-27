@@ -30,6 +30,7 @@ pub fn open_window(mode: Mode) {
         Mode::Server(..) => "server",
         Mode::Standalone(_) => "standalone",
     };
+
     watch_tower_config::set_process_role(role);
     let config = AppConfig::load_config_or_default();
     if logging::startup_logging() != Some(&config.config().logging)
@@ -40,6 +41,7 @@ pub fn open_window(mode: Mode) {
             "Couldn't apply the logging settings"
         );
     }
+
     info!(role, "Opening the application");
     watch_tower_ui::run(config, mode);
 }
@@ -54,6 +56,7 @@ pub fn open_standalone(files: Vec<PathBuf>, detach: bool, reason: &str) {
         detach,
         "Opening the files in a window of its own"
     );
+
     if detach {
         match launch::spawn_detached(cli::standalone_args(&files)) {
             Ok(()) => return,
@@ -62,9 +65,11 @@ pub fn open_standalone(files: Vec<PathBuf>, detach: bool, reason: &str) {
                     error = error_field(&err),
                     "Couldn't detach from the terminal; opening the window here"
                 );
+
                 eprintln!("Warning: couldn't detach from the terminal: {err}");
             }
         }
     }
+
     open_window(Mode::Standalone(files));
 }

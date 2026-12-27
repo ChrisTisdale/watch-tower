@@ -61,11 +61,13 @@ pub fn mode_text(options: &MatchOptions) -> String {
     } else {
         translate!("search-scope-literal")
     };
+
     let case = if options.case_sensitive.is_on() {
         translate!("search-scope-case")
     } else {
         translate!("search-scope-ignore-case")
     };
+
     format!("{kind} · {case}")
 }
 
@@ -229,9 +231,11 @@ impl StatusLine {
         if let Some(error) = error {
             return Self::Error(error);
         }
+
         let Some(query) = searched_query else {
             return Self::Scope;
         };
+
         match freshness {
             Freshness::OutOfDate => Self::OutOfDate,
             Freshness::Paused => Self::LiveOff,
@@ -285,6 +289,7 @@ impl SearchPane {
             label: file_name.clone(),
             buffer: buffer.downgrade(),
         };
+
         let results_view = cx.new(|cx| SearchResultsView::new(file, cx));
 
         debug!(path = %source.path().display(), %defaults, "Creating the search pane");
@@ -305,8 +310,10 @@ impl SearchPane {
             },
         )
         .detach();
+
         cx.observe(buffer, |this, _, cx| this.on_file_changed(cx))
             .detach();
+
         cx.observe(&results_view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&results_view, |this, _, result: &OpenResult, cx| {
             let line_index = result.line_index;
@@ -362,6 +369,7 @@ impl SearchPane {
         } else {
             SavedResults::Paused
         };
+
         SavedSearch {
             query: self.query_input.read(cx).value().to_string(),
             options: self.options.clone(),
@@ -378,24 +386,29 @@ impl SearchPane {
             options = %saved.options,
             "Restoring the tab's search"
         );
+
         let SavedSearch {
             query,
             options,
             results,
         } = saved;
+
         let use_regex = options.is_regex;
         self.options = options;
         self.freshness = match results {
             SavedResults::Paused => Freshness::Paused,
             SavedResults::Live | SavedResults::Tailing => Freshness::Live,
         };
+
         self.query_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder_for(use_regex), window, cx);
             input.set_value(query, window, cx);
         });
+
         let tailing = Toggle::from(results == SavedResults::Tailing);
         self.results_view
             .update(cx, |view, cx| view.set_following(tailing, cx));
+
         self.start_search(None, cx);
         cx.notify();
     }
@@ -406,6 +419,7 @@ impl SearchPane {
             options,
             ..self.saved(cx)
         };
+
         self.restore(search, window, cx);
     }
 
@@ -430,6 +444,7 @@ impl SearchPane {
         if self.is_live() == live.is_on() {
             return;
         }
+
         debug!(path = %self.source.path().display(), %live, "Toggled live search");
         if live.is_on() {
             self.freshness = Freshness::Live;
@@ -437,12 +452,14 @@ impl SearchPane {
         } else {
             self.freshness = Freshness::Paused;
         }
+
         cx.notify();
     }
 
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query_input
             .update(cx, |input, cx| input.set_value("", window, cx));
+
         self.start_search(None, cx);
         self.focus_input(window, cx);
     }
@@ -479,8 +496,10 @@ impl SearchPane {
         if self.has_query(cx) {
             self.query_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
+
             self.start_search(None, cx);
         }
+
         if let Some(view) = self.log_view.upgrade() {
             view.focus_handle(cx).focus(window, cx);
         }
@@ -492,6 +511,7 @@ impl SearchPane {
         self.query_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder_for(use_regex), window, cx);
         });
+
         self.start_search(None, cx);
     }
 
@@ -520,10 +540,12 @@ impl SearchPane {
         debug!(path = %self.source.path().display(), %tail, "Toggled tailing search results");
         self.results_view
             .update(cx, |view, cx| view.set_following(tail, cx));
+
         if tail.is_on() {
             self.new_matches.clear();
             self.set_live(Toggle::On, cx);
         }
+
         cx.notify();
     }
 
@@ -575,6 +597,7 @@ impl SearchPane {
             self.content_generation(cx),
             self.file_len(cx),
         );
+
         match action {
             FileChangeAction::Nothing => {}
             FileChangeAction::MarkOutOfDate => {
@@ -592,6 +615,7 @@ impl SearchPane {
                     },
                     match_count: c.match_count,
                 });
+
                 self.launch(resume, None, cx);
             }
             FileChangeAction::Rerun => self.start_search(None, cx),
@@ -605,6 +629,7 @@ impl SearchPane {
         if self.freshness == Freshness::OutOfDate {
             self.freshness = Freshness::Paused;
         }
+
         self.launch(None, delay, cx);
     }
 
@@ -637,6 +662,7 @@ impl SearchPane {
             self.searched_query = None;
             self.results_view
                 .update(cx, |view, cx| view.set_matches([], None, cx));
+
             self.share_matcher(None, cx);
             cx.notify();
             return;
@@ -659,6 +685,7 @@ impl SearchPane {
             start: SearchStart::BEGINNING,
             match_count: 0,
         });
+
         let limit = MAX_SEARCH_RESULTS.saturating_sub(match_count);
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = Arc::clone(&cancel);
@@ -673,6 +700,7 @@ impl SearchPane {
             if let Some(delay) = delay {
                 cx.background_executor().timer(delay).await;
             }
+
             let search_query = query.clone();
             let outcome = cx
                 .background_executor()
@@ -693,6 +721,7 @@ impl SearchPane {
                     trace!(generation, "Ignoring an outdated search outcome");
                     return;
                 }
+
                 pane.running = None;
                 pane.apply_outcome(
                     outcome,
@@ -702,17 +731,21 @@ impl SearchPane {
                     match_count,
                     cx,
                 );
+
                 // With live search off this only checks whether the file
                 // changed while searching; it never starts another search.
                 if std::mem::take(&mut pane.refresh_pending) || !pane.is_live() {
                     pane.on_file_changed(cx);
                 }
+
                 cx.notify();
             });
+
             if updated.is_err() {
                 trace!("Search pane closed before its search finished");
             }
         });
+
         self.running = Some(RunningSearch::new(cancel, task));
         cx.notify();
     }
@@ -746,6 +779,7 @@ impl SearchPane {
                         "Search finished"
                     );
                 }
+
                 self.error = None;
                 self.searched_query = Some(query.to_owned());
                 self.cursor = Some(SearchCursor {
@@ -756,6 +790,7 @@ impl SearchPane {
                     limit_reached: progress.limit_reached,
                     file_len,
                 });
+
                 let file = self.buffer.entity_id();
                 if appending {
                     if !progress.matches.is_empty() {
@@ -763,6 +798,7 @@ impl SearchPane {
                         let followed = self.results_view.update(cx, |view, cx| {
                             view.append_matches(file, progress.matches, cx)
                         });
+
                         if followed {
                             self.new_matches.clear();
                         } else {
@@ -774,9 +810,11 @@ impl SearchPane {
                     let matcher = watch_tower_search::build_matcher(&self.options, query)
                         .ok()
                         .map(Arc::new);
+
                     self.results_view.update(cx, |view, cx| {
                         view.set_matches([(file, progress.matches)], matcher.clone(), cx);
                     });
+
                     self.share_matcher(matcher.as_ref(), cx);
                 }
             }
@@ -791,6 +829,7 @@ impl SearchPane {
                 } else {
                     warn!(path = %self.source.path().display(), ?kind, error = %message, "Search failed");
                 }
+
                 self.set_error(QueryError::Failed, cx);
             }
         }
@@ -885,6 +924,7 @@ impl SearchPane {
             results.len(),
             self.cursor.as_ref().is_some_and(|c| c.limit_reached),
         );
+
         let (text, color) = match status {
             StatusLine::Error(error) => (
                 error,
@@ -899,8 +939,10 @@ impl SearchPane {
             StatusLine::Limit(count) => (translate!("search-limit-note", { "count" => count }), muted),
             StatusLine::Scope => (self.scope_text(), muted),
         };
+
         let copy_all = bar::copy_all_button(SearchScope::File, has_matches)
             .on_click(cx.listener(|this, _, window, cx| this.copy_all_results(window, cx)));
+
         bar::status_row(SearchScope::File, text, color, copy_all, cx)
     }
 
@@ -968,19 +1010,23 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(tmp.path()));
         });
+
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let (pane, cx) =
             cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+
         cx.simulate_accessibility_activation();
         let append_match = |cx: &mut VisualTestContext| {
             let mut file = std::fs::OpenOptions::new()
                 .append(true)
                 .open(&path)
                 .expect("open file");
+
             file.write_all(b"match\n").expect("append to file");
             cx.executor().advance_clock(Duration::from_secs(1));
             cx.run_until_parked();
         };
+
         let results = |pane: &SearchPane, cx: &App| {
             (
                 pane.results_view.read(cx).len(),
@@ -991,9 +1037,11 @@ mod tests {
         pane.update_in(cx, |pane, window, cx| {
             pane.query_input
                 .update(cx, |input, cx| input.set_value("match", window, cx));
+
             pane.start_search(None, cx);
             pane.set_live(Toggle::On, cx);
         });
+
         cx.run_until_parked();
         pane.update(cx, |pane, cx| pane.step(true, cx));
         append_match(cx);
@@ -1009,6 +1057,7 @@ mod tests {
             assert_eq!(pane.new_matches.count(), 0);
             assert!(pane.is_live() && pane.is_tailing_results(cx));
         });
+
         cx.run_until_parked();
         for count in [502, 503] {
             append_match(cx);
@@ -1026,13 +1075,16 @@ mod tests {
                 delta: ScrollDelta::Lines(point(0.0, lines)),
                 ..Default::default()
             });
+
             cx.run_until_parked();
         };
+
         scroll(cx, 20.0);
         assert!(
             !pane.read_with(cx, SearchPane::is_tailing_results),
             "scrolled up"
         );
+
         append_match(cx);
         assert_eq!(pane.read_with(cx, |pane, _| pane.new_matches.count()), 1);
         scroll(cx, -100.0);
@@ -1056,9 +1108,11 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(tmp.path()));
         });
+
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let (pane, cx) =
             cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+
         cx.simulate_accessibility_activation();
         let state = |cx: &mut VisualTestContext| {
             pane.read_with(cx, |pane, cx| {
@@ -1070,6 +1124,7 @@ mod tests {
                 )
             })
         };
+
         assert_eq!(state(cx), (0, None, false), "off by default");
 
         pane.update_in(cx, |pane, window, cx| {
@@ -1080,6 +1135,7 @@ mod tests {
             pane.toggle_tail_results(cx);
             pane.focus_input(window, cx);
         });
+
         cx.simulate_input("match");
         cx.executor().advance_clock(SEARCH_DEBOUNCE * 2);
         cx.run_until_parked();
@@ -1106,9 +1162,11 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(tmp.path()));
         });
+
         let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
         let (pane, cx) =
             cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+
         cx.simulate_accessibility_activation();
         let press = |cx: &mut VisualTestContext, keys: &str| {
             cx.simulate_keystrokes(keys);
@@ -1118,12 +1176,15 @@ mod tests {
                 (results.len(), results.current())
             })
         };
+
         pane.update_in(cx, |pane, window, cx| {
             pane.focus_input(window, cx);
             pane.query_input
                 .update(cx, |input, cx| input.set_value("match", window, cx));
+
             pane.start_search(None, cx);
         });
+
         cx.run_until_parked();
         assert_eq!(press(cx, "enter"), (2, Some(0)), "up to date");
         cx.executor().advance_clock(SEARCH_DEBOUNCE * 2);
@@ -1162,9 +1223,11 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(crate::test_support::app_state(tmp.path()));
         });
+
         let buffer = cx.new(|cx| FileBufferModel::open(path, cx));
         let (pane, cx) =
             cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+
         cx.simulate_accessibility_activation();
         pane.update_in(cx, |pane, window, cx| pane.focus_input(window, cx));
         cx.run_until_parked();
@@ -1302,6 +1365,7 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(result_count(&pane, cx), 0, "no search while typing");
         }
+
         cx.executor().advance_clock(SEARCH_DEBOUNCE);
         cx.run_until_parked();
         assert_eq!(result_count(&pane, cx), 2);
@@ -1318,6 +1382,7 @@ mod tests {
             assert!(pane.running.is_none(), "clearing cancels the search");
             assert!(pane.results_view.read(cx).is_empty());
         });
+
         assert!(is_disabled(cx, "search-clear"));
     }
 
@@ -1337,8 +1402,10 @@ mod tests {
         pane.update_in(cx, |pane, window, cx| {
             pane.query_input
                 .update(cx, |input, cx| input.set_value("ma.ch", window, cx));
+
             pane.start_search(None, cx);
         });
+
         cx.executor().advance_clock(SEARCH_DEBOUNCE * 2);
         cx.run_until_parked();
         assert_eq!(result_count(&pane, cx), 0, "the dot is literal");
@@ -1360,6 +1427,7 @@ mod tests {
                 control(cx, "tail-results").checked(),
             )
         };
+
         assert_eq!(toggles(cx), (Some(false), Some(false)));
         click(cx, "toggle-live-search");
         assert_eq!(
@@ -1367,6 +1435,7 @@ mod tests {
             (Some(true), Some(false)),
             "turning live search on doesn't tail"
         );
+
         click(cx, "toggle-live-search");
 
         click(cx, "tail-results");
@@ -1375,12 +1444,14 @@ mod tests {
             (Some(true), Some(true)),
             "tailing turns live search on"
         );
+
         click(cx, "tail-results");
         assert_eq!(
             toggles(cx),
             (Some(true), Some(false)),
             "and stopping leaves it on"
         );
+
         click(cx, "toggle-live-search");
         assert!(!pane.read_with(cx, |pane, _| pane.is_live()));
         assert_eq!(toggles(cx), (Some(false), Some(false)));
@@ -1477,10 +1548,12 @@ mod tests {
             file_change_action(Toggle::Off, true, true, Some(&c), 1, Some(150)),
             FileChangeAction::Nothing
         );
+
         let read_ahead = SearchCursor {
             file_len: Some(80),
             ..c
         };
+
         assert_eq!(
             file_change_action(Toggle::Off, true, false, Some(&read_ahead), 1, Some(100)),
             FileChangeAction::Nothing
@@ -1498,6 +1571,7 @@ mod tests {
                 } else {
                     FileChangeAction::MarkOutOfDate
                 };
+
                 assert_eq!(
                     file_change_action(live, true, false, Some(&c), 1, Some(150)),
                     expected,
@@ -1561,6 +1635,7 @@ mod tests {
             CountLabel::new(false, true, 0, None, false),
             CountLabel::Searching
         );
+
         let done = CountLabel::new(false, false, 109, None, false);
         assert_eq!(done.text().as_deref(), Some("109 matches"));
     }

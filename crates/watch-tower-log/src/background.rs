@@ -39,17 +39,20 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (mut writer, guard) =
             in_background(RollingLogFile::open(tmp.path(), "app", Rotation::Size(1000), 100).unwrap());
+
         let mut expected = String::new();
         for number in 0..500 {
             let line = format!("queued {number}\n");
             writer.write_all(line.as_bytes()).unwrap();
             expected.push_str(&line);
         }
+
         drop(guard);
         let mut files: Vec<_> = fs::read_dir(tmp.path())
             .unwrap()
             .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
             .collect();
+
         assert!(files.len() > 1);
         files.sort_by_key(|text| expected.find(text.as_str()));
         assert_eq!(files.concat(), expected);

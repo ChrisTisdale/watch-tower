@@ -106,11 +106,13 @@ impl Endpoint {
             #[cfg(target_os = "macos")]
             closer: self.listener.closer(),
         });
+
         let accepting = Arc::clone(&shared);
         let Self { mut listener } = self;
         thread::Builder::new()
             .name("ipc-accept".to_owned())
             .spawn(move || accept(&accepting, &mut listener))?;
+
         Ok((Server { shared }, receiver))
     }
 }
@@ -219,6 +221,7 @@ impl Server {
             shared: Arc::clone(&self.shared),
             ticket: None,
         };
+
         if self.shared.requests.try_send(request).is_err() {
             warn!("The UI no longer takes requests");
         }
@@ -270,10 +273,13 @@ impl Server {
                     connections = state.connections,
                     "Connections still open as the application quits"
                 );
+
                 break;
             }
+
             state = self.shared.wait(state, Some(left));
         }
+
         drop(state);
         #[cfg(target_os = "macos")]
         self.shared.closer.close();
@@ -336,6 +342,7 @@ impl PendingRequest {
             let Some(entry) = state.tickets.get_mut(&id) else {
                 return Start::Cancelled;
             };
+
             match entry.phase {
                 Phase::Pending if shutting_down => {
                     entry.phase = Phase::Answered(Status::ShuttingDown, SHUTTING_DOWN.to_owned());
@@ -356,6 +363,7 @@ impl PendingRequest {
         } else if shutting_down {
             return Start::ShuttingDown;
         }
+
         drop(state);
         shared.changed.notify_all();
         Start::Started(ActiveRequest {
@@ -375,6 +383,7 @@ impl Drop for PendingRequest {
         let Some(id) = self.ticket else {
             return;
         };
+
         self.shared.change(|state| {
             state.busy.remove(&id);
             match state.tickets.get_mut(&id) {
@@ -427,6 +436,7 @@ impl ActiveRequest {
             self.answer(Status::ShuttingDown, SHUTTING_DOWN);
             return WaitGuard { shared: None };
         }
+
         self.answer(Status::Opened, "");
         WaitGuard {
             shared: self
@@ -451,6 +461,7 @@ impl ActiveRequest {
         let Some(id) = self.ticket else {
             return;
         };
+
         self.shared.change(|state| {
             state.busy.remove(&id);
             if let Some(ticket) = state.tickets.get_mut(&id) {
@@ -541,6 +552,7 @@ fn accept(shared: &Arc<Shared>, listener: &mut Listener) {
         while state.serving >= MAX_CONNECTIONS {
             state = shared.wait(state, None);
         }
+
         drop(state);
         match listener.accept() {
             Ok(connection) => {
@@ -551,10 +563,12 @@ fn accept(shared: &Arc<Shared>, listener: &mut Listener) {
                     state.serving += 1;
                     state.connections += 1;
                 });
+
                 let guard = ConnectionGuard {
                     shared: Arc::clone(shared),
                     serving: true,
                 };
+
                 let spawned = thread::Builder::new()
                     .name("ipc-connection".to_owned())
                     .spawn(move || {
@@ -563,6 +577,7 @@ fn accept(shared: &Arc<Shared>, listener: &mut Listener) {
                         let shared = Arc::clone(&guard.shared);
                         serve(&shared, connection, &mut guard);
                     });
+
                 if let Err(err) = spawned {
                     warn!(
                         error = error_field(&err),
@@ -582,6 +597,7 @@ fn send(connection: &Connection, message: server_message::Message) -> io::Result
     let message = ServerMessage {
         message: Some(message),
     };
+
     connection.send(&message.encode_to_vec(), Instant::now() + limits::SEND)
 }
 
@@ -610,6 +626,7 @@ fn finish_connection(connection: Connection) {
         ),
         Err(err) => debug!(error = %err, "The client didn't close the connection"),
     }
+
     drop(connection);
 }
 
@@ -625,6 +642,7 @@ fn serve(shared: &Arc<Shared>, connection: Connection, guard: &mut ConnectionGua
             return;
         }
     }
+
     trace!("The client is this user");
     let request = match receive(&connection) {
         Ok(Some(client_message::Message::OpenRequest(request))) => request,
@@ -633,6 +651,7 @@ fn serve(shared: &Arc<Shared>, connection: Connection, guard: &mut ConnectionGua
                 &connection,
                 response(Status::NotOpened, "a message this version doesn't know"),
             );
+
             finish_connection(connection);
             return;
         }
@@ -642,6 +661,7 @@ fn serve(shared: &Arc<Shared>, connection: Connection, guard: &mut ConnectionGua
             return;
         }
     };
+
     let started = Instant::now();
     let files = request.paths.len();
     let new_window = request.new_window;
@@ -653,21 +673,26 @@ fn serve(shared: &Arc<Shared>, connection: Connection, guard: &mut ConnectionGua
                 wait = valid.wait_until_closed,
                 "Received a request"
             );
+
             carry_out(shared, valid)
         }
         Err(detail) => (Some(Status::NotOpened), detail, None),
     };
+
     let Some(status) = status else {
         warn!(elapsed = ?started.elapsed(), "Gave up waiting for the UI to answer a request");
         return;
     };
+
     info!(%status, %detail, files, new_window, elapsed = ?started.elapsed(), "Answered a request");
     if send(&connection, response(status, &detail)).is_err() {
         if let Some(id) = waiting {
             shared.change(|state| drop(state.tickets.remove(&id)));
         }
+
         return;
     }
+
     if let Some(id) = waiting {
         guard.leave_serving();
         wait_until_closed(shared, id);
@@ -681,6 +706,7 @@ fn serve(shared: &Arc<Shared>, connection: Connection, guard: &mut ConnectionGua
             return;
         }
     }
+
     finish_connection(connection);
 }
 
@@ -702,10 +728,12 @@ fn activation_token(token: &str) -> Option<String> {
     if token.is_empty() {
         return None;
     }
+
     if token.len() > MAX_ACTIVATION_TOKEN || token.contains('\0') {
         debug!("Ignored an activation token that Wayland can't carry");
         return None;
     }
+
     Some(token.to_owned())
 }
 
@@ -714,16 +742,20 @@ fn validate(request: &OpenRequest) -> Result<Valid, String> {
     if request.paths.len() > MAX_PATHS {
         return Err(format!("more than {MAX_PATHS} paths"));
     }
+
     let mut paths = Vec::with_capacity(request.paths.len());
     for path in &request.paths {
         let Some(path) = from_wire(path) else {
             return Err("a path that isn't whole code units".to_owned());
         };
+
         if !path.is_absolute() {
             return Err("a relative path".to_owned());
         }
+
         paths.push(path);
     }
+
     Ok(Valid {
         paths,
         new_window: request.new_window,
@@ -741,6 +773,7 @@ fn carry_out(shared: &Arc<Shared>, valid: Valid) -> (Option<Status>, String, Opt
     if let Some((status, detail)) = state.refusal() {
         return (Some(status), detail.to_owned(), None);
     }
+
     let loading = !state.ready;
     state.next_ticket += 1;
     let id = state.next_ticket;
@@ -752,6 +785,7 @@ fn carry_out(shared: &Arc<Shared>, valid: Valid) -> (Option<Status>, String, Opt
             files_closed: false,
         },
     );
+
     drop(state);
     let wait = valid.wait_until_closed;
     let request = PendingRequest {
@@ -762,6 +796,7 @@ fn carry_out(shared: &Arc<Shared>, valid: Valid) -> (Option<Status>, String, Opt
         shared: Arc::clone(shared),
         ticket: Some(id),
     };
+
     if shared.requests.try_send(request).is_err() {
         shared.change(|state| drop(state.tickets.remove(&id)));
         return (
@@ -777,12 +812,14 @@ fn carry_out(shared: &Arc<Shared>, valid: Valid) -> (Option<Status>, String, Opt
         } else {
             limits::START
         };
+
     let give_up = started
         + if loading {
             limits::RESPONSE_WHILE_LOADING
         } else {
             limits::RESPONSE
         };
+
     wait_for_answer(shared, id, wait, start_by, give_up)
 }
 
@@ -810,6 +847,7 @@ fn wait_for_answer(
                 if let Some(ticket) = state.tickets.get_mut(&id) {
                     ticket.phase = Phase::Cancelled;
                 }
+
                 state.busy.insert(id);
                 warn!("The UI didn't start a request in time; cancelled it");
                 return (
@@ -824,12 +862,15 @@ fn wait_for_answer(
                 if now >= answer && state.busy.insert(id) {
                     warn!("The UI hasn't answered a started request in time");
                 }
+
                 if now >= give_up {
                     if let Some(ticket) = state.tickets.get_mut(&id) {
                         ticket.abandoned = true;
                     }
+
                     return (None, String::new(), None);
                 }
+
                 if now >= answer { give_up } else { answer }
             }
             Some(Phase::Answered(status, detail)) => {
@@ -837,6 +878,7 @@ fn wait_for_answer(
                 if !waiting {
                     state.tickets.remove(&id);
                 }
+
                 return (Some(status), detail, waiting.then_some(id));
             }
             Some(Phase::Cancelled) | None => {
@@ -847,6 +889,7 @@ fn wait_for_answer(
                 );
             }
         };
+
         state = shared.wait(state, Some(next.saturating_duration_since(now)));
     }
 }
@@ -862,6 +905,7 @@ fn wait_until_closed(shared: &Shared, id: u64) {
     {
         state = shared.wait(state, None);
     }
+
     state.tickets.remove(&id);
 }
 
@@ -887,9 +931,11 @@ mod tests {
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ),
         };
+
         let ipc::Bind::Bound(listener) = ipc::bind(&name).expect("bind") else {
             panic!("already running");
         };
+
         #[cfg(target_os = "macos")]
         let closer = listener.closer();
         drop(listener);
@@ -901,6 +947,7 @@ mod tests {
             #[cfg(target_os = "macos")]
             closer,
         });
+
         (shared, receiver)
     }
 
@@ -916,6 +963,7 @@ mod tests {
                 files_closed: false,
             },
         );
+
         drop(state);
         PendingRequest {
             paths: Vec::new(),
@@ -969,6 +1017,7 @@ mod tests {
         let Start::Started(active) = pending(&shared, false).start() else {
             panic!("not started");
         };
+
         let id = active.ticket.expect("ticket");
         let now = Instant::now();
         let (status, _, waiting) = wait_for_answer(&shared, id, false, now, now);
@@ -997,6 +1046,7 @@ mod tests {
         let Start::Started(active) = request.start() else {
             panic!("not started");
         };
+
         let id = active.ticket.expect("ticket");
         shared.change(|state| state.shutting_down = true);
         drop(active.opened());
@@ -1016,11 +1066,13 @@ mod tests {
             let shared = Arc::clone(&shared);
             thread::spawn(move || carry_out(&shared, valid(false)))
         };
+
         let _pending = in_time(move || requests.recv_blocking().expect("a request")).expect("arrives in time");
         let started = Instant::now();
         shared.change(|state| state.shutting_down = true);
         let (status, _, waiting) =
             in_time(move || connection.join().expect("connection thread")).expect("ends in time");
+
         assert_eq!(status, Some(Status::ShuttingDown));
         assert_eq!(waiting, None);
         assert!(
@@ -1051,8 +1103,10 @@ mod tests {
             if let Some(ticket) = state.tickets.get_mut(&id) {
                 ticket.phase = Phase::Cancelled;
             }
+
             state.busy.insert(id);
         });
+
         drop(request);
         let state = shared.lock();
         let tickets = state.tickets.len();
@@ -1067,6 +1121,7 @@ mod tests {
         let Start::Started(active) = pending(&shared, true).start() else {
             panic!("not started");
         };
+
         let id = active.ticket.expect("ticket");
         let guard = active.opened();
         assert!(guard.is_waited_on());
@@ -1074,6 +1129,7 @@ mod tests {
             phase(&shared, id),
             Some(Phase::Answered(Status::Opened, _))
         ));
+
         let waiting = Arc::clone(&shared);
         let waiter = thread::spawn(move || wait_until_closed(&waiting, id));
         drop(guard);
@@ -1087,6 +1143,7 @@ mod tests {
         let Start::Started(active) = pending(&shared, true).start() else {
             panic!("not started");
         };
+
         let id = active.ticket.expect("ticket");
         drop(active.opened());
         let now = Instant::now();
@@ -1103,6 +1160,7 @@ mod tests {
         let Start::Started(active) = pending(&shared, false).start() else {
             panic!("not started");
         };
+
         let id = active.ticket.expect("ticket");
         drop(active);
         assert!(matches!(
@@ -1126,10 +1184,12 @@ mod tests {
             wait_until_closed: true,
             ..request(vec![absolute.clone()])
         };
+
         assert!(
             validate(&waiting).is_ok(),
             "a client may wait for tabs in the current window"
         );
+
         let relative = crate::to_wire(std::path::Path::new("a.log"));
         assert!(validate(&request(vec![relative])).is_err());
         assert!(validate(&request(vec![absolute; MAX_PATHS + 1])).is_err());

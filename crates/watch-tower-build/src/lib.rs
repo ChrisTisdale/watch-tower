@@ -56,6 +56,7 @@ pub fn resource_files(source: &Path, extension: &str) -> io::Result<Vec<PathBuf>
             files.push(path);
         }
     }
+
     files.sort();
     Ok(files)
 }
@@ -73,11 +74,14 @@ pub fn resource_table(name: &str, doc: &str, files: &[PathBuf]) -> io::Result<St
             .file_stem()
             .and_then(|stem| stem.to_str())
             .ok_or_else(|| io::Error::other(format!("{} has no UTF-8 name", path.display())))?;
+
         let path = path
             .to_str()
             .ok_or_else(|| io::Error::other(format!("{} is not UTF-8", path.display())))?;
+
         writeln!(table, "    ({stem:?}, include_str!({path:?})),").map_err(io::Error::other)?;
     }
+
     table.push_str("];\n");
     Ok(table)
 }
@@ -92,6 +96,7 @@ mod tests {
         for name in ["b.ftl", "a.ftl", "c.json"] {
             std::fs::write(tmp.path().join(name), "x").unwrap();
         }
+
         std::fs::create_dir(tmp.path().join("d.ftl")).unwrap();
         let files = resource_files(tmp.path(), "ftl").unwrap();
         assert_eq!(files, [tmp.path().join("a.ftl"), tmp.path().join("b.ftl")]);

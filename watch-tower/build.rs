@@ -31,6 +31,7 @@ fn link_reproducibly() {
     if !std::env::var("PROFILE").is_ok_and(|profile| profile == "release") {
         return;
     }
+
     if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "macos") {
         // The debug map holds the build folder's path, which would change the
         // executable's UUID.
@@ -47,10 +48,12 @@ fn embed_windows_icon(manifest: &Path) -> std::io::Result<()> {
         "cargo:rerun-if-changed={}",
         icons.join("watch-tower.ico").display()
     );
+
     if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
         embed_resource::compile(icons.join("watch-tower.rc"), embed_resource::NONE)
             .manifest_optional()
             .map_err(|err| std::io::Error::other(format!("Windows icon resource: {err}")))?;
     }
+
     Ok(())
 }

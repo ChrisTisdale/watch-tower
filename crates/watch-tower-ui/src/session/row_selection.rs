@@ -74,11 +74,13 @@ impl RowSet {
         if rows.is_empty() {
             return;
         }
+
         let first = self.ranges.partition_point(|range| range.end < rows.start);
         let last = self.ranges.partition_point(|range| range.start <= rows.end);
         let merged = self.ranges[first..last].iter().fold(rows, |acc, range| {
             acc.start.min(range.start)..acc.end.max(range.end)
         });
+
         self.ranges.splice(first..last, std::iter::once(merged));
     }
 
@@ -92,11 +94,13 @@ impl RowSet {
         else {
             return false;
         };
+
         let pieces = [range.start..row, row + 1..range.end];
         self.ranges.splice(
             ix..=ix,
             pieces.into_iter().filter(|piece| !piece.is_empty()),
         );
+
         true
     }
 }
@@ -197,6 +201,7 @@ impl RowSelection {
                 }
             }
         }
+
         self.anchor = self.anchor.and_then(|row| moved_row(moves, row));
         self.cursor = self.cursor.and_then(|row| moved_row(moves, row));
     }
@@ -208,13 +213,16 @@ impl RowSelection {
             if !toggle {
                 self.selected.clear();
             }
+
             self.selected
                 .insert_range(anchor.min(row)..anchor.max(row) + 1);
+
             self.cursor = Some(row);
         } else if toggle {
             if !self.selected.remove(row) {
                 self.selected.insert(row);
             }
+
             self.anchor = Some(row);
             self.cursor = Some(row);
         } else {
@@ -242,16 +250,19 @@ impl RowSelection {
             Movement::First => 0,
             Movement::Last => last,
         };
+
         self.selected_all = false;
         if extend {
             let anchor = *self.anchor.get_or_insert(from);
             self.selected.clear();
             self.selected
                 .insert_range(anchor.min(to)..anchor.max(to) + 1);
+
             self.cursor = Some(to);
         } else {
             self.select_only(to);
         }
+
         Some(to)
     }
 }
