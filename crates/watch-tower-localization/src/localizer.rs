@@ -451,6 +451,7 @@ fn error_field<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a (dyn std
 mod tests {
     use super::*;
     use rstest::rstest;
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn messages_name_the_product_through_one_term() {
@@ -472,6 +473,49 @@ mod tests {
         assert_eq!(choices[0].label, "English");
         assert_eq!(english_text("app-title"), "Watch Tower");
         assert_eq!(Localization::english_only().language, "en");
+    }
+
+    fn message_variables(source: &str) -> BTreeMap<&str, BTreeSet<&str>> {
+        let mut messages: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut current = None;
+        for line in source.lines().filter(|line| !line.starts_with('#')) {
+            if line.starts_with(|first: char| first.is_ascii_alphabetic() || first == '-') {
+                current = line.split_once(" =").map(|(id, _)| id);
+            }
+
+            if let Some(id) = current {
+                messages
+                    .entry(id)
+                    .or_default()
+                    .extend(line.split('$').skip(1).filter_map(|rest| {
+                        rest.split(|next: char| !next.is_ascii_alphanumeric() && next != '-' && next != '_')
+                            .next()
+                    }));
+            }
+        }
+
+        messages
+    }
+
+    #[test]
+    fn catalogs_have_the_messages_and_variables_of_english() {
+        let english = message_variables(ENGLISH);
+        assert!(english["quit-title"].iter().eq(&["tabs", "windows"]));
+        for (id, source) in crate::resources::CATALOGS {
+            let catalog = message_variables(source);
+            let differing: Vec<_> = english
+                .keys()
+                .chain(catalog.keys())
+                .filter(|message| english.get(*message) != catalog.get(*message))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+
+            assert!(
+                differing.is_empty(),
+                "{id} differs from English in {differing:?}"
+            );
+        }
     }
 
     #[test]
