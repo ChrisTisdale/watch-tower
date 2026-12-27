@@ -266,7 +266,7 @@ pub struct LogOutputView {
 
 impl LogOutputView {
     pub fn new(buffer: Entity<FileBufferModel>, cx: &mut Context<Self>) -> Self {
-        let follow_tail = AppState::log_view(cx).follow_tail;
+        let follow_tail = AppState::log_view(cx).follow_tail.is_on();
         trace!(follow_tail, "Created a log view");
         let scroll_handle = UniformListScrollHandle::new();
         let count = buffer.read(cx).len();

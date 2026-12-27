@@ -88,7 +88,7 @@ struct RulePreview {
 impl RulePreview {
     fn of(rule: &HighlightRuleConfig) -> Self {
         let compiled = CompiledHighlightRule::compile(HighlightRuleConfig {
-            enabled: true,
+            enabled: Toggle::On,
             ..rule.clone()
         });
 
@@ -267,10 +267,10 @@ impl HighlightRulesEditor {
                 is_regex: Toggle::Off,
                 case_sensitive: Toggle::Off,
             },
-            enabled: true,
+            enabled: Toggle::On,
             foreground: Some("theme:info".to_string()),
             background: Some("theme:info/8".to_string()),
-            bold: false,
+            bold: Toggle::Off,
             scope: HighlightScope::Row,
         });
 
@@ -580,11 +580,11 @@ impl HighlightRulesEditor {
     fn render_enabled(rule: &HighlightRuleConfig) -> Switch {
         let id = rule.id.clone();
         Switch::new(rule_element("rule-enabled", rule))
-            .checked(rule.enabled)
+            .checked(rule.enabled.is_on())
             .accessibility_label(rule.display_name())
             .on_click(move |checked, _, cx| {
                 let checked = *checked;
-                update_rule(&id, cx, |rule| rule.enabled = checked);
+                update_rule(&id, cx, |rule| rule.enabled = checked.into());
             })
     }
 
@@ -692,7 +692,7 @@ impl HighlightRulesEditor {
                 div()
                     .id(rule_element("rule-preview", rule))
                     .pl(DETAIL_INDENT)
-                    .when(!rule.enabled, |preview| preview.opacity(0.5))
+                    .when(rule.enabled.is_off(), |preview| preview.opacity(0.5))
                     .child(render_preview(&[&preview], preview_rules, window, cx)),
             )
             .when(is_expanded, |row| {
@@ -738,12 +738,16 @@ impl HighlightRulesEditor {
             )
             .child(div().w(px(8.0)))
             .child(
-                toggle_button(Button::new(rule_element("rule-bold", rule)), rule.bold, cx)
-                    .label(translate!("toggle-bold-label"))
-                    .font_weight(gpui_kit::FontWeight::BOLD)
-                    .accessibility_label(rule_label(&translate!("settings-toggle-bold"), rule))
-                    .tooltip(translate!("settings-toggle-bold"))
-                    .on_click(move |_, _, cx| update_rule(&id, cx, |rule| rule.bold = !rule.bold)),
+                toggle_button(
+                    Button::new(rule_element("rule-bold", rule)),
+                    rule.bold.is_on(),
+                    cx,
+                )
+                .label(translate!("toggle-bold-label"))
+                .font_weight(gpui_kit::FontWeight::BOLD)
+                .accessibility_label(rule_label(&translate!("settings-toggle-bold"), rule))
+                .tooltip(translate!("settings-toggle-bold"))
+                .on_click(move |_, _, cx| update_rule(&id, cx, |rule| rule.bold = !rule.bold)),
             )
             .into_any_element();
 
@@ -1052,10 +1056,10 @@ mod tests {
                 is_regex: is_regex.into(),
                 case_sensitive: Toggle::Off,
             },
-            enabled: false,
+            enabled: Toggle::Off,
             foreground: None,
             background: None,
-            bold: false,
+            bold: Toggle::Off,
             scope: HighlightScope::Row,
         }
     }

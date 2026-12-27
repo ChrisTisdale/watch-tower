@@ -26,7 +26,7 @@
     },
     "group_line_numbers": {
       "description": "Whether line numbers use digit grouping, such as `1,234`.",
-      "type": "boolean"
+      "$ref": "#/$defs/Toggle"
     },
     "highlight_rules": {
       "description": "The rules that style matching log rows, in order: the first rule that matches a row styles it.",
@@ -236,7 +236,7 @@
         },
         "bold": {
           "description": "Whether the styled text is bold.",
-          "type": "boolean",
+          "$ref": "#/$defs/Toggle",
           "default": false
         },
         "case_sensitive": {
@@ -246,7 +246,7 @@
         },
         "enabled": {
           "description": "Whether the rule is applied.",
-          "type": "boolean",
+          "$ref": "#/$defs/Toggle",
           "default": true
         },
         "foreground": {
@@ -366,7 +366,7 @@
         },
         "follow_tail": {
           "description": "Whether a new tab scrolls to new lines as the file grows.",
-          "type": "boolean",
+          "$ref": "#/$defs/Toggle",
           "default": true
         },
         "font_family": {
@@ -388,7 +388,7 @@
         },
         "show_whitespace": {
           "description": "Mark tabs in file content with an arrow.",
-          "type": "boolean",
+          "$ref": "#/$defs/Toggle",
           "default": false
         },
         "tab_width": {
@@ -559,7 +559,7 @@
         },
         "remember": {
           "description": "Whether opened files are remembered at all.",
-          "type": "boolean",
+          "$ref": "#/$defs/Toggle",
           "default": true
         }
       },
@@ -685,7 +685,7 @@
       "properties": {
         "restore_search": {
           "description": "Whether restored tabs get back their search: the query, its options, and whether the search pane was shown and the tail followed.",
-          "type": "boolean",
+          "$ref": "#/$defs/Toggle",
           "default": true
         },
         "session_restore": {
@@ -767,7 +767,7 @@
         },
         "keep_running": {
           "description": "Whether the application keeps running once its last window closes. Only macOS does this; elsewhere the application quits.",
-          "type": "boolean",
+          "$ref": "#/$defs/Toggle",
           "default": false
         },
         "open_files_in": {

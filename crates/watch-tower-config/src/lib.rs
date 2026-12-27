@@ -644,33 +644,33 @@ mod tests {
         cfg.logging.rotation = RotationType::Size;
         cfg.logging.max_log_size = LogSizeLimit::TwentyFiveMegabytes;
         cfg.logging.max_log_files = 7;
-        cfg.log_view.follow_tail = false;
+        cfg.log_view.follow_tail = Toggle::Off;
         cfg.log_view.font_size = 16;
         cfg.log_view.font_family = Some("Menlo".to_string());
         cfg.log_view.row_density = RowDensity::Relaxed;
         cfg.log_view.tab_width = 8;
         cfg.log_view.ansi = AnsiMode::Strip;
-        cfg.log_view.show_whitespace = true;
+        cfg.log_view.show_whitespace = Toggle::On;
         cfg.search.live = Toggle::On;
         cfg.search.regex = Toggle::On;
         cfg.search.all_files = Toggle::On;
-        cfg.locale.group_line_numbers = true;
+        cfg.locale.group_line_numbers = Toggle::On;
         cfg.shortcuts.display = ShortcutDisplay::Text;
         cfg.shortcuts
             .set("view.zoom_in", vec!["Mod+K".to_string()], false);
 
         cfg.shortcuts.set("go.top", Vec::new(), false);
-        cfg.highlight_rules[0].enabled = false;
+        cfg.highlight_rules[0].enabled = Toggle::Off;
         cfg.highlight_rules.push(HighlightRuleConfig {
             id: "rule-3".to_string(),
             name: "Timeouts".to_string(),
             name_key: None,
             pattern: "timeout".to_string(),
             match_options: MatchOptions::default(),
-            enabled: true,
+            enabled: Toggle::On,
             foreground: None,
             background: Some("#ff000020".to_string()),
-            bold: true,
+            bold: Toggle::On,
             scope: HighlightScope::Match,
         });
 

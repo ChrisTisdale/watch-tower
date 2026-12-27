@@ -20,8 +20,8 @@ use crate::Toggle;
 use serde::{Deserialize, Serialize};
 use watch_tower_localization::{english_text, translate};
 
-const fn default_true() -> bool {
-    true
+const fn default_enabled() -> Toggle {
+    Toggle::On
 }
 
 /// How a pattern matches text.
@@ -88,8 +88,8 @@ pub struct HighlightRuleConfig {
     #[serde(flatten, default)]
     pub match_options: MatchOptions,
     /// Whether the rule is applied.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
+    #[serde(default = "default_enabled")]
+    pub enabled: Toggle,
     /// The text color, as a color or a theme color; absent to keep the current color.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground: Option<String>,
@@ -98,7 +98,7 @@ pub struct HighlightRuleConfig {
     pub background: Option<String>,
     /// Whether the styled text is bold.
     #[serde(default)]
-    pub bold: bool,
+    pub bold: Toggle,
     /// Whether the rule styles the whole row or only the matched text.
     #[serde(default)]
     pub scope: HighlightScope,
@@ -151,10 +151,10 @@ pub fn default_highlight_rules() -> Vec<HighlightRuleConfig> {
                 is_regex: Toggle::On,
                 case_sensitive: Toggle::Off,
             },
-            enabled: false,
+            enabled: Toggle::Off,
             foreground: Some("theme:danger".to_string()),
             background: Some("theme:danger/10".to_string()),
-            bold: false,
+            bold: Toggle::Off,
             scope: HighlightScope::Row,
         },
         HighlightRuleConfig {
@@ -166,10 +166,10 @@ pub fn default_highlight_rules() -> Vec<HighlightRuleConfig> {
                 is_regex: Toggle::On,
                 case_sensitive: Toggle::Off,
             },
-            enabled: false,
+            enabled: Toggle::Off,
             foreground: Some("theme:warning".to_string()),
             background: Some("theme:warning/8".to_string()),
-            bold: false,
+            bold: Toggle::Off,
             scope: HighlightScope::Row,
         },
     ]
@@ -186,10 +186,10 @@ mod tests {
             name_key: None,
             pattern: "x".to_string(),
             match_options: MatchOptions::default(),
-            enabled: true,
+            enabled: Toggle::On,
             foreground: None,
             background: None,
-            bold: false,
+            bold: Toggle::Off,
             scope: HighlightScope::Row,
         }
     }

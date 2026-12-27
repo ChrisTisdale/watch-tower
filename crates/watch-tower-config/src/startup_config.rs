@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::Toggle;
 use crate::config_enum::config_enum;
 use serde::{Deserialize, Serialize};
 
@@ -40,14 +41,14 @@ pub struct StartupConfig {
     pub session_restore: SessionRestore,
     /// Whether restored tabs get back their search: the query, its options,
     /// and whether the search pane was shown and the tail followed.
-    pub restore_search: bool,
+    pub restore_search: Toggle,
 }
 
 impl Default for StartupConfig {
     fn default() -> Self {
         Self {
             session_restore: SessionRestore::default(),
-            restore_search: true,
+            restore_search: Toggle::On,
         }
     }
 }
@@ -62,7 +63,7 @@ mod tests {
         let default = StartupConfig::default();
         assert_eq!(toml::from_str::<StartupConfig>("").unwrap(), default);
         assert_eq!(default.session_restore, SessionRestore::PreviousWindows);
-        assert!(default.restore_search);
+        assert!(default.restore_search.is_on());
     }
 
     #[rstest]
@@ -90,7 +91,7 @@ mod tests {
     fn session_restore_survives_roundtrip() {
         let config = StartupConfig {
             session_restore: SessionRestore::EmptyWindow,
-            restore_search: false,
+            restore_search: Toggle::Off,
         };
 
         let text = toml::to_string(&config).unwrap();

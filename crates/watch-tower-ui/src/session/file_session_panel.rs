@@ -95,7 +95,7 @@ pub fn register_panel(cx: &mut App) {
         let path = PathBuf::from(path);
         let height = search_pane_height(SessionStore::global(cx).read(cx).state().search_pane_height);
         let panel = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
-        if let Some(saved) = saved.filter(|_| AppState::config(cx).startup.restore_search) {
+        if let Some(saved) = saved.filter(|_| AppState::config(cx).startup.restore_search.is_on()) {
             panel.update(cx, |panel, cx| panel.restore(saved, window, cx));
         }
 

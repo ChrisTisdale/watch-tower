@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::Toggle;
 use crate::config_enum::config_enum;
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +43,7 @@ config_enum! {
 #[serde(default)]
 pub struct RecentFilesConfig {
     /// Whether opened files are remembered at all.
-    pub remember: bool,
+    pub remember: Toggle,
     /// How many files are remembered, from 1 to 100.
     #[cfg_attr(feature = "schema", schemars(range(min = 1, max = MAX_RECENT_FILES_LIMIT)))]
     pub limit: usize,
@@ -53,7 +54,7 @@ pub struct RecentFilesConfig {
 impl Default for RecentFilesConfig {
     fn default() -> Self {
         Self {
-            remember: true,
+            remember: Toggle::On,
             limit: DEFAULT_RECENT_FILES_LIMIT,
             missing: MissingRecentFiles::default(),
         }
@@ -65,7 +66,7 @@ impl RecentFilesConfig {
     /// otherwise the limit kept within 1 to 100.
     #[must_use]
     pub fn kept(&self) -> usize {
-        if self.remember {
+        if self.remember.is_on() {
             self.limit.clamp(1, MAX_RECENT_FILES_LIMIT)
         } else {
             0
@@ -82,7 +83,7 @@ mod tests {
     fn ten_files_are_remembered_by_default() {
         let default = RecentFilesConfig::default();
         assert_eq!(toml::from_str::<RecentFilesConfig>("").unwrap(), default);
-        assert!(default.remember);
+        assert!(default.remember.is_on());
         assert_eq!(default.kept(), DEFAULT_RECENT_FILES_LIMIT);
         assert_eq!(default.missing, MissingRecentFiles::Keep);
     }
@@ -121,7 +122,7 @@ mod tests {
     #[test]
     fn settings_survive_roundtrip() {
         let config = RecentFilesConfig {
-            remember: false,
+            remember: Toggle::Off,
             limit: 50,
             missing: MissingRecentFiles::RemoveOnStartup,
         };

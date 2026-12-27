@@ -829,7 +829,7 @@ impl WatchTower {
 
             if let Some(saved) = all_files {
                 let search = this.open_all_files(window, cx);
-                if AppState::config(cx).startup.restore_search {
+                if AppState::config(cx).startup.restore_search.is_on() {
                     search.update(cx, |search, cx| search.restore(saved, window, cx));
                 } else {
                     // The tabs didn't get back that their panes made room.

@@ -139,7 +139,7 @@ impl ContentMetrics {
             line_options: LineOptions {
                 ansi: log_view.ansi,
                 tab_width: log_view.tab_stop(),
-                show_whitespace: log_view.show_whitespace,
+                show_whitespace: log_view.show_whitespace.is_on(),
                 escape_controls: true,
             },
         }

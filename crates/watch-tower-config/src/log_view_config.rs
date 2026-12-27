@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::Toggle;
 use serde::{Deserialize, Serialize};
 pub use watch_tower_text::AnsiMode;
 
@@ -61,7 +62,7 @@ impl RowDensity {
 #[serde(default)]
 pub struct LogViewConfig {
     /// Whether a new tab scrolls to new lines as the file grows.
-    pub follow_tail: bool,
+    pub follow_tail: Toggle,
     /// Font size of file content in pixels, from 8 to 72.
     #[cfg_attr(feature = "schema", schemars(range(min = MIN_CONTENT_FONT_SIZE, max = MAX_CONTENT_FONT_SIZE)))]
     pub font_size: u8,
@@ -76,19 +77,19 @@ pub struct LogViewConfig {
     /// What to do with ANSI color escape sequences in file content.
     pub ansi: AnsiMode,
     /// Mark tabs in file content with an arrow.
-    pub show_whitespace: bool,
+    pub show_whitespace: Toggle,
 }
 
 impl Default for LogViewConfig {
     fn default() -> Self {
         Self {
-            follow_tail: true,
+            follow_tail: Toggle::On,
             font_size: DEFAULT_CONTENT_FONT_SIZE,
             font_family: None,
             row_density: RowDensity::default(),
             tab_width: DEFAULT_TAB_WIDTH,
             ansi: AnsiMode::default(),
-            show_whitespace: false,
+            show_whitespace: Toggle::Off,
         }
     }
 }
@@ -117,13 +118,13 @@ mod tests {
     fn display_settings_have_defaults_and_are_clamped() {
         let default = LogViewConfig::default();
         assert_eq!(toml::from_str::<LogViewConfig>("").unwrap(), default);
-        assert!(default.follow_tail);
+        assert!(default.follow_tail.is_on());
         assert_eq!(default.clamped_font_size(), DEFAULT_CONTENT_FONT_SIZE);
         assert_eq!(default.tab_stop(), 4);
         assert_eq!(default.row_density, RowDensity::Normal);
         assert_eq!(default.ansi, AnsiMode::Render);
         assert_eq!(default.font_family, None);
-        assert!(!default.show_whitespace);
+        assert!(default.show_whitespace.is_off());
         let parsed: LogViewConfig =
             toml::from_str("font_size = 100\ntab_width = 0\nrow_density = 'compact'\nansi = 'strip'").unwrap();
 
@@ -150,9 +151,9 @@ mod tests {
     #[case(true)]
     fn settings_survive_roundtrip(#[case] flag: bool) {
         let config = LogViewConfig {
-            follow_tail: flag,
+            follow_tail: flag.into(),
             font_family: flag.then(|| "Menlo".to_owned()),
-            show_whitespace: flag,
+            show_whitespace: flag.into(),
             ..LogViewConfig::default()
         };
 

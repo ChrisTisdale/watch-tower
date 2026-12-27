@@ -26,7 +26,7 @@ pub fn apply(locale: &LocaleConfig) {
     configure(
         locale.locale.as_deref(),
         &locale.number_format(),
-        locale.group_line_numbers,
+        locale.group_line_numbers.is_on(),
     );
 
     set_locale(&current_language());
