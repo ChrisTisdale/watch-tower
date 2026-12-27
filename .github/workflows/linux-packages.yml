@@ -14,7 +14,8 @@ permissions:
 concurrency:
   # Not github.workflow, which is the caller's name when release.yml calls this.
   group: linux-packages-${{ github.ref }}
-  cancel-in-progress: true
+  # A run started by hand must not cancel a release's.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -81,3 +82,42 @@ jobs:
           name: linux-packages
       - run: ${{ matrix.install }}
       - run: watch-tower --version
+
+  install-archive:
+    name: Install (archive)
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+      - name: Install the libraries and desktop tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxcb1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libfreetype6 \
+            desktop-file-utils fish
+      - run: tar -xzf ./*.tar.gz --strip-components=1 --one-top-level=archive
+      - name: Install for the current user
+        run: |
+          archive/install.sh
+          ~/.local/bin/watch-tower --version
+          desktop-file-validate ~/.local/share/applications/io.github.christisdale.WatchTower.desktop
+      - name: Install for all users
+        run: |
+          sudo archive/install.sh --prefix /usr/local
+          /usr/local/bin/watch-tower --version
+      - name: Install with fish
+        run: |
+          fish archive/install.fish --prefix "$RUNNER_TEMP/fish"
+          "$RUNNER_TEMP/fish/bin/watch-tower" --version
+      - name: Uninstall
+        run: |
+          archive/install.sh --uninstall
+          sudo archive/install.sh --prefix /usr/local --uninstall
+          fish archive/install.fish --prefix "$RUNNER_TEMP/fish" --uninstall
+          left=$(find ~/.local /usr/local "$RUNNER_TEMP/fish" \( -name '*watch-tower*' -o -name '*WatchTower*' \) 2>/dev/null || true)
+          if [ -n "$left" ]; then
+            echo "::error::Left behind: $left"
+            exit 1
+          fi

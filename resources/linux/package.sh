@@ -1,6 +1,6 @@
 #!/bin/sh
 # Packages target/release/watch-tower for Debian, Fedora, openSUSE and Arch with
-# nfpm.
+# nfpm, and in an archive with install scripts for other distributions.
 #
 # Usage: package.sh [output folder]
 #
@@ -32,4 +32,32 @@ mkdir -p "$out"
 for packager in deb rpm archlinux; do
     nfpm package --config resources/linux/nfpm.yaml --packager "$packager" --target "$out"
 done
+
+name=watch-tower-$VERSION-linux-x86_64
+staging=$(mktemp -d)
+trap 'rm -rf "$staging"' EXIT
+root=$staging/$name
+share=$root/share
+app_id=io.github.christisdale.WatchTower
+
+install -d "$root/bin" \
+    "$share/applications" \
+    "$share/icons/hicolor/scalable/apps" \
+    "$share/icons/hicolor/256x256/apps" \
+    "$share/man/man1" \
+    "$share/licenses/watch-tower"
+install -m 755 "$exe" "$root/bin/watch-tower"
+install -m 644 "resources/linux/$app_id.desktop" "$share/applications/$app_id.desktop"
+install -m 644 resources/icons/watch-tower.svg "$share/icons/hicolor/scalable/apps/$app_id.svg"
+install -m 644 resources/icons/watch-tower.png "$share/icons/hicolor/256x256/apps/$app_id.png"
+install -m 644 resources/man/watch-tower.1 "$share/man/man1/watch-tower.1"
+install -m 644 LICENSE.md "$share/licenses/watch-tower/LICENSE.md"
+sed "s/@GLIBC_VERSION@/$GLIBC_VERSION/" resources/linux/archive/install.sh > "$root/install.sh"
+chmod 755 "$root/install.sh"
+install -m 755 resources/linux/archive/install.fish "$root/install.fish"
+
+tar --create --file "$out/$name.tar.gz" --use-compress-program 'gzip -n' \
+    --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
+    --directory "$staging" "$name"
+
 echo "Packaged Watch Tower $VERSION, which needs glibc $GLIBC_VERSION or later, in $out"

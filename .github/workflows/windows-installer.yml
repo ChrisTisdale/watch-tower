@@ -13,7 +13,8 @@ permissions:
 concurrency:
   # Not github.workflow, which is the caller's name when release.yml calls this.
   group: windows-installer-${{ github.ref }}
-  cancel-in-progress: true
+  # A run started by hand must not cancel a release's.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always

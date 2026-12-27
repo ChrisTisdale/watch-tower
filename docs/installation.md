@@ -1,5 +1,7 @@
 # Installation
 
+Download Watch Tower for Linux or Windows from the [releases page](https://github.com/ChrisTisdale/watch-tower/releases).
+
 ## Linux
 
 Install the package for your distribution. It also adds the `watch-tower` command and its man page:
@@ -14,6 +16,24 @@ sudo zypper install --allow-unsigned-rpm ./watch-tower-<version>-1.x86_64.rpm
 # Arch
 sudo pacman -U ./watch-tower-<version>-1-x86_64.pkg.tar.zst
 ```
+
+### Other distributions
+
+The archive works on x86_64 systems with glibc; the release notes say which version it needs. Install these libraries first, along with a Vulkan driver for your graphics card: `libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `wayland`, `vulkan-loader`, `fontconfig` and `freetype`. Their names vary between distributions.
+
+```sh
+tar -xzf watch-tower-<version>-linux-x86_64.tar.gz
+cd watch-tower-<version>-linux-x86_64
+./install.sh
+```
+
+This installs Watch Tower for you alone, in `~/.local`. To install it for all users, run `sudo ./install.sh --prefix /usr/local` instead. You can delete the extracted folder afterwards.
+
+`install.sh` works from any shell, including Bash, Zsh and fish. `install.fish` takes the same options and also shows how to add the `watch-tower` command to fish's `PATH`, if needed.
+
+To update, run `install.sh` from the newer archive. To uninstall, run it with `--uninstall`, and with the same `--prefix` if you used one.
+
+### Your own build
 
 If you have the source code, `resources/linux/install.sh` installs your own build instead.
 

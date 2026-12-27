@@ -12,10 +12,13 @@ concurrency:
 
 jobs:
   check:
-    name: Check the version
+    name: Check the version and CI
     # The release environment only accepts main too, but not until publishing.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
@@ -31,6 +34,16 @@ jobs:
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Check that CI passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
+            --event push --commit "$GITHUB_SHA" --limit 1 --json conclusion --jq '.[0].conclusion')
+          if [ "$result" != success ]; then
+            echo "::error::CI hasn't passed for $GITHUB_SHA (${result:-no result yet}); release once it has"
+            exit 1
+          fi
 
   linux:
     name: Linux
