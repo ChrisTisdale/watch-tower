@@ -296,9 +296,9 @@ pub fn open_windows(cx: &App) -> &[OpenWindow] {
         .map_or(&[], |windows| &windows.open)
 }
 
-/// Lists the windows in the Window menu again. macOS keeps its list itself.
+/// Lists the windows in the Window menu again, unless macOS keeps the list.
 fn update_menu(cx: &mut App) {
-    if WINDOW_HAS_MENU_BAR {
+    if menus::lists_windows() {
         cx.defer(menus::rebuild);
     }
 }

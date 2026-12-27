@@ -91,15 +91,29 @@ fn build(os: ShortcutOs, windows: &[OpenWindow]) -> Vec<Menu> {
         .into_iter()
         .map(|layout| {
             let mut items = items(&layout.entries);
-            // GPUI tells macOS which menu is the Window menu, by its English
-            // name, and macOS then lists the windows in it.
-            if layout.name == MenuName::Window && os != ShortcutOs::Mac {
+            let title = translate!(layout.name.label_key());
+            if layout.name == MenuName::Window && !system_lists_windows(os, &title) {
                 items.extend(window_items(windows));
             }
 
-            Menu::new(translate!(layout.name.label_key())).items(items)
+            Menu::new(title).items(items)
         })
         .collect()
+}
+
+/// GPUI tells macOS which menu is the Window menu by its English name, and
+/// macOS then lists the windows in it. A translated menu lists its own.
+fn system_lists_windows(os: ShortcutOs, title: &str) -> bool {
+    os == ShortcutOs::Mac && title == "Window"
+}
+
+/// Whether the Window menu lists the windows itself, so it has to be rebuilt
+/// when they change.
+pub fn lists_windows() -> bool {
+    !system_lists_windows(
+        ShortcutOs::current(),
+        &translate!(MenuName::Window.label_key()),
+    )
 }
 
 /// The open windows, to choose one. Each window's menu bar marks its own.
@@ -320,6 +334,13 @@ mod tests {
         assert_eq!(listed(ShortcutOs::Windows), expected);
         assert_eq!(listed(ShortcutOs::Linux), expected);
         assert_eq!(listed(ShortcutOs::Mac), []);
+    }
+
+    #[test]
+    fn macos_lists_the_windows_only_in_an_english_menu() {
+        assert!(system_lists_windows(ShortcutOs::Mac, "Window"));
+        assert!(!system_lists_windows(ShortcutOs::Mac, "Fenster"));
+        assert!(!system_lists_windows(ShortcutOs::Linux, "Window"));
     }
 
     #[test]

@@ -116,7 +116,8 @@ menu-toggle-tailing = Toggle Follow Tail
 menu-go = Go
 menu-jump-top = Jump to Top
 menu-jump-bottom = Jump to Bottom
-# macOS lists the open windows in this menu only if it is named "Window".
+# macOS lists the open windows in this menu only if it is named "Window";
+# under any other name the application lists them itself.
 menu-window = Window
 menu-minimize-window = Minimize
 menu-zoom-window = Zoom

@@ -30,8 +30,8 @@ mod translation_macro;
 
 pub use fluent::FluentArgs;
 pub use localizer::{
-    LocaleChoice, NumberFormat, available_locales, configure, current_language_name, english_text, format_line_number,
-    number_format_locales, system_locale_name, translate,
+    LocaleChoice, NumberFormat, available_locales, configure, current_language, current_language_name, english_text,
+    format_line_number, number_format_locales, system_locale_name, translate,
 };
 
 /// Wraps `text` in Unicode first-strong and pop directional isolates, so a

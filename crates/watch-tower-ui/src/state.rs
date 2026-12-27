@@ -183,11 +183,7 @@ impl AppState {
         if changed.contains(Changed::LOCALE) {
             let locale = &state.config.config().locale;
             debug!(%locale, "Applying the locale settings");
-            watch_tower_localization::configure(
-                locale.locale.as_deref(),
-                &locale.number_format(),
-                locale.group_line_numbers,
-            );
+            crate::locale::apply(locale);
         }
 
         Self::schedule_save(cx);
@@ -321,6 +317,29 @@ mod tests {
         cx.run_until_parked();
         let text = std::fs::read_to_string(&saved).expect("saved");
         assert!(text.contains("font_size = 16"), "{text}");
+    }
+
+    #[gpui_kit::test]
+    fn component_text_follows_the_display_language(cx: &gpui_kit::TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(tmp.path()));
+        });
+
+        gpui_kit::component::set_locale("fr");
+
+        cx.update(|cx| {
+            AppState::update(cx, Changed::LOCALE, |config| {
+                config.locale.locale = Some("xx-XX".to_owned());
+            });
+        });
+
+        assert_eq!(
+            &*gpui_kit::component::locale(),
+            "en",
+            "a language without a catalog is shown in English"
+        );
     }
 
     #[gpui_kit::test]
