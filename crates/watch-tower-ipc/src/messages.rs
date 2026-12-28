@@ -79,6 +79,7 @@ mod tests {
                 new_window: true,
                 wait_until_closed: true,
                 activation_token: String::new(),
+                too_many_files: 0,
             })),
         };
 
@@ -93,10 +94,19 @@ mod tests {
                 new_window: false,
                 wait_until_closed: false,
                 activation_token: "t".to_owned(),
+                too_many_files: 0,
             })),
         };
 
         assert_eq!(hex(&with_token.encode_to_vec()), "0a03220174");
+        let too_many = ClientMessage {
+            message: Some(client_message::Message::OpenRequest(OpenRequest {
+                too_many_files: 101,
+                ..OpenRequest::default()
+            })),
+        };
+
+        assert_eq!(hex(&too_many.encode_to_vec()), "0a022865");
         let response = ServerMessage {
             message: Some(server_message::Message::OpenResponse(OpenResponse {
                 status: open_response::Status::Opened.into(),

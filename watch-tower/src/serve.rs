@@ -17,28 +17,27 @@
  */
 
 use crate::window::{open_standalone, open_window};
-use std::path::PathBuf;
 use tracing::{error, info};
 use watch_tower_config::{error_field, finish_logging};
+use watch_tower_ipc::client::OpenFiles;
 use watch_tower_ipc::scope::Scope;
 use watch_tower_ipc::server::{self, Bind, Endpoint};
 use watch_tower_ui::Mode;
 
 /// Runs this process as the server. Its own files, if it has any, take the
 /// same way as those of clients.
-pub fn run_server(endpoint: Endpoint, own: Option<(Vec<PathBuf>, bool)>) {
+pub fn run_server(endpoint: Endpoint, own: Option<OpenFiles>) {
     match endpoint.start() {
         Ok((server, requests)) => {
-            if let Some((files, new_window)) = own {
-                server.open_own_files(files, new_window);
+            if let Some(files) = own {
+                server.open_own_files(files);
             }
 
             open_window(Mode::Server(server, requests));
         }
         Err(err) => {
-            let files = own.map_or_default(|(files, _)| files);
             open_standalone(
-                files,
+                own.unwrap_or_default(),
                 false,
                 &format!(
                     "couldn't serve the endpoint: {}",

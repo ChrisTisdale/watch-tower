@@ -37,7 +37,7 @@ use tracing::{debug, info, trace};
 use watch_tower_platform::ipc::{self, ConnectError, Connection, ReceiveError};
 
 /// What a client asks the server to open.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenFiles {
     /// The files, absolute, in the order given. None asks for a new window.
     pub paths: Vec<PathBuf>,
@@ -48,6 +48,10 @@ pub struct OpenFiles {
     /// The token that lets the server bring its window to the front on
     /// Wayland: this process's `XDG_ACTIVATION_TOKEN`.
     pub activation_token: Option<String>,
+    /// How many files the launch's folders have, if they are more than
+    /// [`MAX_FOLDER_FILES`](crate::MAX_FOLDER_FILES). None of them is opened,
+    /// and a window shows a notice.
+    pub too_many_files: Option<usize>,
 }
 
 /// The server opened the files.
@@ -244,6 +248,9 @@ fn request(files: &OpenFiles) -> Result<Vec<u8>, OpenHere> {
             new_window: files.new_window,
             wait_until_closed: files.wait_until_closed,
             activation_token: files.activation_token.clone().unwrap_or_default(),
+            too_many_files: files
+                .too_many_files
+                .map_or(0, |count| u64::try_from(count).unwrap_or(u64::MAX)),
         })),
     };
 
@@ -327,6 +334,7 @@ mod tests {
             new_window: false,
             wait_until_closed,
             activation_token: None,
+            too_many_files: None,
         }
     }
 

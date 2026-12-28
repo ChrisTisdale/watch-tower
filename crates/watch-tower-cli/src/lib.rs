@@ -26,6 +26,7 @@
 
 pub mod completions;
 mod error;
+mod name_filter;
 
 use clap::builder::Styles;
 use clap::error::ErrorKind;
@@ -33,6 +34,7 @@ use clap::{Args, CommandFactory as _, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 pub use error::CliError;
 use error::ParseSnafu;
+pub use name_filter::NameFilter;
 use snafu::ResultExt;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -101,10 +103,14 @@ impl std::fmt::Display for Role {
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Open these files (made absolute) in tabs.
+    /// Open these files (made absolute) in tabs. A folder stands for the
+    /// files directly in it.
     Open {
-        /// The files to open, in order.
+        /// The files and folders to open, in order.
         files: Vec<PathBuf>,
+        /// Patterns for the names of the files to open from folders. A file
+        /// matches if any of them does; none opens every file.
+        filters: Vec<NameFilter>,
         /// The role of this process.
         role: Role,
         /// Open a new window instead of using the current one.
@@ -124,12 +130,17 @@ impl std::fmt::Display for Command {
         match self {
             Self::Open {
                 files,
+                filters,
                 role,
                 new_window,
             } => {
                 write!(f, "open {} files as {role}", files.len())?;
                 if *new_window {
                     f.write_str(" in a new window")?;
+                }
+
+                for filter in filters {
+                    write!(f, " matching {filter}")?;
                 }
 
                 for file in files {
@@ -179,6 +190,7 @@ where
             Ok(Command::Open {
                 role,
                 new_window: args.new_window,
+                filters: [args.filters, args.regex_filters].concat(),
                 files: args.files.into_iter().map(absolute).collect(),
             })
         }
@@ -259,7 +271,7 @@ struct CompletionArgs {
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 struct OpenArgs {
     #[arg(
-        help = "Files to open in tabs, in the current window of the running Watch Tower.",
+        help = "Files to open in tabs, in the current window of the running Watch Tower. A folder opens the files directly in it.",
         value_name = "FILE"
     )]
     files: Vec<PathBuf>,
@@ -269,6 +281,21 @@ struct OpenArgs {
         help = "Open the files in a new window instead."
     )]
     new_window: bool,
+    #[arg(
+        short = 'f',
+        long = "filter",
+        value_name = "PATTERN",
+        value_parser = NameFilter::glob,
+        help = "Open only the files in folders whose names match, as in '*.log'. Can be given more than once."
+    )]
+    filters: Vec<NameFilter>,
+    #[arg(
+        long = "filter-regex",
+        value_name = "REGEX",
+        value_parser = NameFilter::regex,
+        help = "Like --filter, with a regular expression that matches anywhere in the name, as in '^(app|web).*log$'."
+    )]
+    regex_filters: Vec<NameFilter>,
     #[arg(
         short = 'w',
         long = "wait",
@@ -361,6 +388,7 @@ mod tests {
                 .iter()
                 .map(|file| std::path::absolute(file).unwrap())
                 .collect(),
+            filters: Vec::new(),
             role,
             new_window,
         }
@@ -417,6 +445,44 @@ mod tests {
     }
 
     #[test]
+    fn filters_are_kept_apart_from_the_files() {
+        let args = [
+            "watch-tower",
+            "logs",
+            "--filter",
+            "*.log",
+            "-f",
+            "*.{txt,out}",
+            "--filter-regex",
+            r"\d$",
+        ];
+
+        let Command::Open { files, filters, .. } = parse(args).unwrap() else {
+            panic!("not open");
+        };
+
+        assert_eq!(files, [std::path::absolute("logs").unwrap()]);
+        assert_eq!(
+            filters,
+            [
+                NameFilter::glob("*.log").unwrap(),
+                NameFilter::glob("*.{txt,out}").unwrap(),
+                NameFilter::regex(r"\d$").unwrap(),
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case("--filter", "[a")]
+    #[case("--filter-regex", "(a")]
+    fn an_invalid_filter_is_an_error(#[case] option: &str, #[case] pattern: &str) {
+        assert!(matches!(
+            parse(["watch-tower", "logs", option, pattern]),
+            Err(CliError::Parse { .. })
+        ));
+    }
+
+    #[test]
     fn the_hidden_roles_parse() {
         assert_eq!(
             parse(["watch-tower", "--role", "desktop", "app.log"]).unwrap(),
@@ -447,6 +513,7 @@ mod tests {
             parse(args).unwrap(),
             Command::Open {
                 files: files[..1].to_vec(),
+                filters: Vec::new(),
                 role: Role::Standalone,
                 new_window: false,
             }

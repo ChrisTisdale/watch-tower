@@ -18,11 +18,15 @@
 
 use crate::current_scope::current_scope;
 use crate::exit::exit_with;
+use crate::folders;
 use crate::hand_on::hand_on;
 use crate::serve::serve;
 use crate::window::open_window;
-use tracing::{debug, info, trace};
-use watch_tower_cli::{self as cli, CliError, Command, Role};
+use std::path::PathBuf;
+use tracing::{debug, info, trace, warn};
+use watch_tower_cli::{self as cli, CliError, Command, NameFilter, Role};
+use watch_tower_config::finish_logging;
+use watch_tower_ipc::client::OpenFiles;
 use watch_tower_platform::{ipc, launch};
 use watch_tower_ui::Mode;
 
@@ -32,6 +36,38 @@ const fn role_name(role: Role) -> &'static str {
         Role::Desktop => "desktop",
         Role::Server => "server",
         Role::Standalone => "standalone",
+    }
+}
+
+/// What to open, with folders replaced by their files. Exits if that leaves
+/// nothing to open, as opening no files means opening an empty window.
+fn request(paths: Vec<PathBuf>, filters: &[NameFilter], role: Role, new_window: bool) -> OpenFiles {
+    let expanded = match folders::expand(paths, filters) {
+        Ok(expanded) => expanded,
+        Err(err) => {
+            warn!(count = err.count, "The folders have too many files");
+            eprintln!("{err}");
+            return OpenFiles {
+                too_many_files: Some(err.count),
+                ..OpenFiles::default()
+            };
+        }
+    };
+
+    for problem in &expanded.problems {
+        warn!(%problem, "Skipped a folder");
+        eprintln!("Warning: {problem}");
+    }
+
+    if expanded.files.is_empty() && !expanded.problems.is_empty() {
+        exit_with("Nothing to open");
+    }
+
+    OpenFiles {
+        paths: expanded.files,
+        new_window,
+        wait_until_closed: role == Role::WaitingClient,
+        ..OpenFiles::default()
     }
 }
 
@@ -81,6 +117,7 @@ pub fn run() -> Result<(), CliError> {
         },
         Command::Open {
             files,
+            filters,
             role,
             new_window,
         } => {
@@ -88,7 +125,13 @@ pub fn run() -> Result<(), CliError> {
                 exit_with("Watch Tower needs a display: neither WAYLAND_DISPLAY nor DISPLAY is set");
             }
 
-            hand_on(files, role, new_window, connected);
+            let request = request(files, &filters, role, new_window);
+            let too_many_files = request.too_many_files.is_some();
+            hand_on(request, role, connected);
+            if too_many_files {
+                finish_logging();
+                std::process::exit(1);
+            }
         }
         Command::Completions { shell, output } => cli::completions::write(shell, output.as_deref())?,
     }

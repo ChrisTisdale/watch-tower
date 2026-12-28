@@ -51,6 +51,12 @@ message OpenRequest {
   // to the front on Wayland. Empty if the client has none. A server that
   // ignores it only leaves the window where it is.
   string activation_token = 4;
+  // How many files the folders of the launch have, if they are more than can
+  // be opened at once, or 0. Such a request has no paths, and the current
+  // window shows a notice instead of a new window opening. A server that
+  // ignores it opens an empty window, and the client's terminal still has the
+  // message.
+  uint64 too_many_files = 5;
 }
 
 // The server's answer to an `OpenRequest`.

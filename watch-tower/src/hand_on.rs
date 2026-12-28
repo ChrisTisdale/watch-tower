@@ -19,7 +19,6 @@
 use crate::current_scope::current_scope;
 use crate::serve::run_server;
 use crate::window::open_standalone;
-use std::path::PathBuf;
 use tracing::{debug, error, info};
 use watch_tower_cli::{self as cli, Role};
 use watch_tower_config::error_field;
@@ -36,8 +35,8 @@ fn activation_token() -> Option<String> {
 }
 
 /// Sends `files` to the server, or becomes it, or opens a window of its own.
-pub fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: bool) {
-    let wait_until_closed = role == Role::WaitingClient;
+pub fn hand_on(files: OpenFiles, role: Role, connected: bool) {
+    let wait_until_closed = files.wait_until_closed;
     let from_desktop = role == Role::Desktop || (role == Role::Client && !connected);
     // From a terminal, a window of its own is a detached child.
     let detach = role == Role::Client && connected;
@@ -53,7 +52,7 @@ pub fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: boo
     if from_desktop {
         match server::bind(&scope) {
             Ok(Bind::Bound(endpoint)) => {
-                run_server(*endpoint, Some((files, new_window)));
+                run_server(*endpoint, Some(files));
                 return;
             }
             Ok(Bind::AlreadyRunning) => {}
@@ -73,10 +72,8 @@ pub fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: boo
     }
 
     let request = OpenFiles {
-        paths: files,
-        new_window,
-        wait_until_closed,
         activation_token: activation_token(),
+        ..files
     };
 
     debug!(
@@ -100,7 +97,7 @@ pub fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: boo
         }
         Err(OpenHere::CantStartServer(err)) if wait_until_closed => {
             open_standalone(
-                request.paths,
+                request,
                 false,
                 &format!("couldn't start Watch Tower: {err}"),
             );
@@ -118,9 +115,9 @@ pub fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: boo
             }
 
             match server::bind(&scope) {
-                Ok(Bind::Bound(endpoint)) => run_server(*endpoint, Some((request.paths, new_window))),
+                Ok(Bind::Bound(endpoint)) => run_server(*endpoint, Some(request)),
                 _ => open_standalone(
-                    request.paths,
+                    request,
                     false,
                     &format!("couldn't start Watch Tower: {err}"),
                 ),
@@ -129,7 +126,7 @@ pub fn hand_on(files: Vec<PathBuf>, role: Role, new_window: bool, connected: boo
         Err(open_here) => {
             let warning = open_here.warning();
             eprintln!("Warning: {warning}");
-            open_standalone(request.paths, detach, &warning);
+            open_standalone(request, detach, &warning);
         }
     }
 }
