@@ -18,6 +18,7 @@
 
 use super::SettingsView;
 use super::choice::TabWidth;
+use super::font_dropdown::FontDropdown;
 use super::number_stepper::NumberStepper;
 use super::searchable_dropdown::SearchableDropdown;
 use super::widgets::{
@@ -31,7 +32,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::setting::{SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App};
+use gpui_kit::{AnyElement, App, Window};
 use watch_tower_config::{AnsiMode, MAX_CONTENT_FONT_SIZE, MIN_CONTENT_FONT_SIZE, RowDensity, ThemeSource};
 use watch_tower_localization::translate;
 
@@ -238,7 +239,7 @@ impl SettingsView {
 
         PageGroup::new(translate!("settings-log-text"))
             .with_item(
-                SettingItem::render(|_, _, cx| Self::render_content_font_item(cx)).keywords(terms(
+                SettingItem::render(|_, window, cx| Self::render_content_font_item(window, cx)).keywords(terms(
                     translate!("settings-content-font"),
                     Some(translate!("settings-content-font-description")),
                 )),
@@ -304,7 +305,7 @@ impl SettingsView {
         )
     }
 
-    fn render_content_font_item(cx: &App) -> AnyElement {
+    fn render_content_font_item(window: &mut Window, cx: &mut App) -> AnyElement {
         let default_font = cx.theme().mono_font_family.to_string();
         let installed = installed_font_families(cx);
         let configured = AppState::log_view(cx)
@@ -316,46 +317,12 @@ impl SettingsView {
         let matched = configured.and_then(|font| match_installed_font(font, installed));
         let description = match configured {
             Some(font) if matched.is_none() => {
-                translate!("settings-content-font-missing", { "font" => font.to_owned(), "fallback" => default_font.clone() })
+                translate!("settings-content-font-missing", { "font" => font.to_owned(), "fallback" => default_font })
             }
             _ => translate!("settings-content-font-description"),
         };
 
-        let current = matched.or(configured).map(str::to_owned);
-        let options = selectable_fonts(installed).map(|font| (Some(font.to_owned()), font.to_owned()));
-        let default_label = translate!("settings-content-font-default", { "font" => default_font.clone() });
-        let title = translate!("settings-content-font");
-        setting_row(
-            title.clone(),
-            description,
-            SearchableDropdown::new("content-font", title, |font, _, cx| {
-                AppState::update(cx, Changed::empty(), |config| {
-                    config.log_view.font_family = font;
-                });
-            })
-            .with_search_placeholder(translate!("settings-content-font-search"))
-            .with_options(current, options)
-            .with_default(default_font, default_label),
-        )
-    }
-}
-
-/// The installed fonts to offer: macOS starts the names of its private ones
-/// with a dot.
-fn selectable_fonts(installed: &[String]) -> impl Iterator<Item = &str> {
-    installed
-        .iter()
-        .map(String::as_str)
-        .filter(|font| !font.starts_with('.'))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::selectable_fonts;
-
-    #[test]
-    fn private_system_fonts_are_not_offered() {
-        let installed = [".SF NS Mono", "Courier", "Menlo"].map(str::to_owned);
-        assert!(selectable_fonts(&installed).eq(["Courier", "Menlo"]));
+        let dropdown = window.use_keyed_state("content-font-dropdown", cx, FontDropdown::new);
+        setting_row(translate!("settings-content-font"), description, dropdown)
     }
 }

@@ -17,9 +17,21 @@
  */
 
 use crate::state::AppState;
+use crate::theme::mono_font;
+use fontique::{Blob, Collection, CollectionOptions, FontInfo};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{App, Bounds, DisplayId, Pixels, Point, SharedString, Size, Window, font, point, px, size};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Bounds, DisplayId, Pixels, Point, SharedString, Size, Task, Window, font, point, px, size};
+use skrifa::instance::{LocationRef, Size as FontSize};
+use skrifa::raw::TableProvider as _;
+use skrifa::raw::tables::meta::{Metadata, SLNG};
+use skrifa::{FontRef, MetadataProvider as _};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+use tracing::debug;
 use watch_tower_config::LogViewConfig;
+use watch_tower_localization::WrittenLanguage;
 use watch_tower_text::LineOptions;
 
 #[cfg(test)]
@@ -81,8 +93,122 @@ pub fn whole_rows(extent: Pixels, row_height: Pixels) -> usize {
 }
 
 pub fn installed_font_families(cx: &App) -> &'static [String] {
-    static INSTALLED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    static INSTALLED: OnceLock<Vec<String>> = OnceLock::new();
     INSTALLED.get_or_init(|| cx.text_system().all_font_names())
+}
+
+static FONT_TRAITS: OnceLock<FontTraits> = OnceLock::new();
+
+/// What the installed fonts' files say about them, by family.
+#[derive(Default)]
+pub struct FontTraits {
+    pub monospace: HashSet<String>,
+    /// The language tags of the fonts that list the languages they support.
+    /// Many don't.
+    pub languages: HashMap<String, Vec<String>>,
+}
+
+impl FontTraits {
+    /// Whether the font lists one of `languages`, or doesn't say what it
+    /// supports.
+    pub fn may_support(&self, font: &str, languages: &[WrittenLanguage]) -> bool {
+        self.languages.get(font).is_none_or(|tags| {
+            tags.iter()
+                .any(|tag| languages.iter().any(|language| language.is_covered_by(tag)))
+        })
+    }
+}
+
+/// The traits of the installed fonts, once [`read_font_traits`] has read them.
+pub fn font_traits() -> Option<&'static FontTraits> {
+    FONT_TRAITS.get()
+}
+
+/// Reads the traits of every installed font, in the background because it
+/// opens each font file. GPUI does not offer them.
+pub fn read_font_traits(cx: &App) -> Task<()> {
+    cx.background_spawn(async {
+        FONT_TRAITS.get_or_init(read_all_fonts);
+    })
+}
+
+fn read_all_fonts() -> FontTraits {
+    let started = Instant::now();
+    let mut fonts = Collection::new(CollectionOptions::default());
+    for file in mono_font::FILES {
+        fonts.register_fonts(Blob::new(Arc::new(file)), None);
+    }
+
+    let families: Vec<String> = fonts.family_names().map(str::to_owned).collect();
+    let installed = families.len();
+    let mut traits = FontTraits::default();
+    for name in families {
+        let Some(family) = fonts.family_by_name(&name) else {
+            continue;
+        };
+
+        if family
+            .default_font()
+            .and_then(|font| read_font(font, is_monospace))
+            .unwrap_or(false)
+        {
+            traits.monospace.insert(name.clone());
+        }
+
+        let languages: Vec<_> = family
+            .fonts()
+            .iter()
+            .filter_map(|font| read_font(font, supported_languages))
+            .collect();
+
+        if !languages.is_empty() && !languages.iter().any(Vec::is_empty) {
+            traits.languages.insert(name, languages.concat());
+        }
+    }
+
+    debug!(
+        installed,
+        monospace = traits.monospace.len(),
+        with_languages = traits.languages.len(),
+        elapsed = ?started.elapsed(),
+        "read the traits of the installed fonts"
+    );
+
+    traits
+}
+
+fn read_font<T>(font: &FontInfo, read: impl FnOnce(&FontRef) -> T) -> Option<T> {
+    let file = font.load(None)?;
+    let font = FontRef::from_index(file.as_ref(), font.index()).ok()?;
+    Some(read(&font))
+}
+
+fn is_monospace(font: &FontRef) -> bool {
+    font.metrics(FontSize::unscaled(), LocationRef::default())
+        .is_monospace
+}
+
+fn supported_languages(font: &FontRef) -> Vec<String> {
+    let Ok(meta) = font.meta() else {
+        return Vec::new();
+    };
+
+    meta.data_maps()
+        .iter()
+        .filter(|record| record.tag() == SLNG)
+        .filter_map(|record| record.data(meta.offset_data()).ok())
+        .filter_map(|data| match data {
+            Metadata::ScriptLangTags(tags) => Some(tags),
+            Metadata::Other(_) => None,
+        })
+        .flat_map(|tags| {
+            tags.iter()
+                .filter_map(Result::ok)
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
+        .filter(|tag| !tag.is_empty())
+        .collect()
 }
 
 #[must_use]
@@ -162,6 +288,14 @@ mod tests {
         assert_eq!(match_installed_font("Not A Font", &installed), None);
         assert_eq!(match_installed_font("Men", &installed), None);
         assert_eq!(match_installed_font("   ", &installed), None);
+    }
+
+    #[test]
+    fn the_bundled_font_is_monospace() {
+        let traits = read_all_fonts();
+        let font = mono_font::MONO_FONT_FAMILY;
+        assert!(traits.monospace.contains(font));
+        assert!(traits.may_support(font, &[WrittenLanguage::new("en")]));
     }
 
     #[test]

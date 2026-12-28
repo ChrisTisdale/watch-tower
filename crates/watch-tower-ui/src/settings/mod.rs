@@ -19,6 +19,7 @@
 mod appearance;
 mod choice;
 mod diagnostics;
+mod font_dropdown;
 mod general;
 mod highlighting;
 mod language;
@@ -1019,6 +1020,63 @@ mod window_tests {
 
         set_font(cx, "Another Font");
         assert_eq!(shown_font(cx).as_deref(), Some("Another Font"));
+    }
+
+    #[gpui_kit::test]
+    fn the_font_dropdown_opens_on_monospace_fonts_and_can_show_all(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let cx = open_settings(cx, tmp.path());
+        let page = by_label(cx, Role::Tab, &translate!("settings-appearance"));
+        click_at(cx, &page);
+        let monospace = translate!("settings-content-font-filter-monospace");
+        let all = translate!("settings-content-font-filter-all");
+        let shows_all = |cx: &mut VisualTestContext| {
+            let shows_monospace = by_label(cx, Role::Tab, &monospace).selected() == Some(true);
+            let shows_all = by_label(cx, Role::Tab, &all).selected() == Some(true);
+            assert_ne!(shows_monospace, shows_all, "one filter is chosen");
+            shows_all
+        };
+
+        let is_open = |cx: &mut VisualTestContext| {
+            snapshot(cx)
+                .iter()
+                .any(|element| element.role() == Some(Role::Tab) && element.label() == Some(&all))
+        };
+
+        click_id(cx, "content-font");
+        cx.update(crate::test_support::assert_controls_are_named);
+        assert!(!shows_all(cx));
+
+        let choice = by_label(cx, Role::Tab, &all);
+        click_at(cx, &choice);
+        assert!(shows_all(cx), "the menu stays open");
+        cx.update(|window, cx| window.input("no such font", cx));
+        cx.run_until_parked();
+        assert!(
+            !snapshot(cx)
+                .iter()
+                .any(|element| element.role() == Some(Role::ListItem)),
+            "the search field still has the focus"
+        );
+
+        assert_eq!(
+            by_label(cx, Role::Tab, &all).bounds(),
+            choice.bounds(),
+            "the filter stays in place"
+        );
+
+        press(cx, "escape");
+        assert!(!is_open(cx));
+        press(cx, "down");
+        assert!(!shows_all(cx), "it opens on monospace fonts again");
+
+        press(cx, "tab");
+        press(cx, "right");
+        press(cx, "enter");
+        assert!(shows_all(cx), "the keyboard reaches the filter");
+
+        click_id(cx, "content-font");
+        assert!(!is_open(cx), "a click on the control closes the menu");
     }
 
     fn keys(cx: &mut VisualTestContext, id: &str) -> Option<Vec<String>> {
