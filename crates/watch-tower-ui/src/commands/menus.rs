@@ -22,6 +22,7 @@ use crate::commands::actions::ActivateWindow;
 use crate::commands::placement::{MenuName, MenuSlot};
 use crate::commands::registry::{SHORTCUTS, ShortcutDef};
 use gpui_kit::component::GlobalState;
+use gpui_kit::component::menu::set_window_menu;
 use gpui_kit::{App, Global, Menu, MenuItem};
 use tracing::debug;
 use watch_tower_localization::translate;
@@ -83,6 +84,7 @@ pub fn rebuild(cx: &mut App) {
     let windows = main_windows::open_windows(cx).to_vec();
     GlobalState::global_mut(cx).set_app_menus(build(os, &windows).into_iter().map(Menu::owned).collect());
     cx.set_menus(build(os, &windows));
+    set_window_menu(&translate!(MenuName::Window.label_key()), cx);
     cx.default_global::<MenuRevision>().0 += 1;
 }
 
@@ -91,29 +93,24 @@ fn build(os: ShortcutOs, windows: &[OpenWindow]) -> Vec<Menu> {
         .into_iter()
         .map(|layout| {
             let mut items = items(&layout.entries);
-            let title = translate!(layout.name.label_key());
-            if layout.name == MenuName::Window && !system_lists_windows(os, &title) {
+            if layout.name == MenuName::Window && !system_lists_windows(os) {
                 items.extend(window_items(windows));
             }
 
-            Menu::new(title).items(items)
+            Menu::new(translate!(layout.name.label_key())).items(items)
         })
         .collect()
 }
 
-/// GPUI tells macOS which menu is the Window menu by its English name, and
-/// macOS then lists the windows in it. A translated menu lists its own.
-fn system_lists_windows(os: ShortcutOs, title: &str) -> bool {
-    os == ShortcutOs::Mac && title == "Window"
+/// Whether the system lists the open windows in the Window menu.
+fn system_lists_windows(os: ShortcutOs) -> bool {
+    os == ShortcutOs::Mac
 }
 
 /// Whether the Window menu lists the windows itself, so it has to be rebuilt
 /// when they change.
 pub fn lists_windows() -> bool {
-    !system_lists_windows(
-        ShortcutOs::current(),
-        &translate!(MenuName::Window.label_key()),
-    )
+    !system_lists_windows(ShortcutOs::current())
 }
 
 /// The open windows, to choose one. Each window's menu bar marks its own.
@@ -334,13 +331,6 @@ mod tests {
         assert_eq!(listed(ShortcutOs::Windows), expected);
         assert_eq!(listed(ShortcutOs::Linux), expected);
         assert_eq!(listed(ShortcutOs::Mac), []);
-    }
-
-    #[test]
-    fn macos_lists_the_windows_only_in_an_english_menu() {
-        assert!(system_lists_windows(ShortcutOs::Mac, "Window"));
-        assert!(!system_lists_windows(ShortcutOs::Mac, "Fenster"));
-        assert!(!system_lists_windows(ShortcutOs::Linux, "Window"));
     }
 
     #[test]
