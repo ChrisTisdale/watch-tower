@@ -24,7 +24,7 @@ use crate::commands::registry::{SHORTCUTS, ShortcutDef};
 use gpui_kit::component::GlobalState;
 use gpui_kit::component::menu::set_window_menu;
 use gpui_kit::{App, Global, Menu, MenuItem};
-use tracing::debug;
+use tracing::{debug, trace};
 use watch_tower_localization::translate;
 
 #[derive(Clone)]
@@ -84,7 +84,13 @@ pub fn rebuild(cx: &mut App) {
     let windows = main_windows::open_windows(cx).to_vec();
     GlobalState::global_mut(cx).set_app_menus(build(os, &windows).into_iter().map(Menu::owned).collect());
     cx.set_menus(build(os, &windows));
-    set_window_menu(&translate!(MenuName::Window.label_key()), cx);
+    let window_menu = translate!(MenuName::Window.label_key());
+    trace!(
+        title = window_menu,
+        windows = windows.len(),
+        "Setting the Window menu"
+    );
+    set_window_menu(&window_menu, cx);
     cx.default_global::<MenuRevision>().0 += 1;
 }
 

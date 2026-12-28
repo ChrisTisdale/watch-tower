@@ -19,6 +19,7 @@
 use crate::current_language;
 use icu::locale::subtags::{Language, Script};
 use icu::locale::{LanguageIdentifier, LocaleExpander};
+use tracing::debug;
 
 /// A language and the script it is written in, to compare with the language
 /// tags of a font.
@@ -40,6 +41,7 @@ impl WrittenLanguage {
     pub fn new(tag: &str) -> Self {
         let mut id = tag
             .parse::<LanguageIdentifier>()
+            .inspect_err(|err| debug!(tag, error = %err, "Couldn't read a language tag"))
             .unwrap_or(LanguageIdentifier::UNKNOWN);
 
         LocaleExpander::new_extended().maximize(&mut id);

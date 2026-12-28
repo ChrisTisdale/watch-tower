@@ -38,6 +38,7 @@ use gpui_kit::{
     App, Bounds, Entity, FocusHandle, Focusable as _, MouseDownEvent, Pixels, Role, ScrollStrategy, SharedString,
     Subscription, Window, deferred, div, px,
 };
+use tracing::{debug, trace};
 use watch_tower_localization::{WrittenLanguage, translate};
 
 const MENU_WIDTH: Pixels = px(360.0);
@@ -49,7 +50,7 @@ const WINDOW_MARGIN: Pixels = px(8.0);
 /// The search field and the filter.
 const MENU_HEADER_HEIGHT: Pixels = px(62.0);
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum FontFilter {
     #[default]
     Monospace,
@@ -230,6 +231,13 @@ impl FontDropdown {
             .position(|option| !searching && option.font == current)
             .unwrap_or(0);
 
+        trace!(
+            fonts = options.len(),
+            filter = ?self.filter,
+            searching,
+            "Listing the fonts"
+        );
+
         let selected = (!options.is_empty()).then(|| IndexPath::new(row));
         self.list.update(cx, |list, cx| {
             *list.delegate_mut() = FontList { options, current };
@@ -242,6 +250,7 @@ impl FontDropdown {
     }
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        trace!("Opening the font menu");
         self.filter = FontFilter::default();
         self.open = true;
         self.popover = Some(GlobalState::register_deferred_popover(cx));
@@ -255,6 +264,10 @@ impl FontDropdown {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open {
+            trace!("Closing the font menu");
+        }
+
         self.open = false;
         self.popover = None;
         cx.notify();
@@ -265,6 +278,7 @@ impl FontDropdown {
             return;
         };
 
+        debug!(font = %option.label, "Updating the log text font");
         self.close(cx);
         self.focus_handle.focus(window, cx);
         AppState::update(cx, Changed::empty(), |config| {
@@ -298,6 +312,7 @@ impl FontDropdown {
     }
 
     fn set_filter(&mut self, filter: FontFilter, window: &mut Window, cx: &mut Context<Self>) {
+        debug!(?filter, "Updating which fonts are listed");
         self.filter = filter;
         self.search
             .update(cx, |search, cx| search.focus(window, cx));

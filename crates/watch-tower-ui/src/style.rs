@@ -29,7 +29,7 @@ use skrifa::{FontRef, MetadataProvider as _};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
-use tracing::debug;
+use tracing::{debug, trace};
 use watch_tower_config::LogViewConfig;
 use watch_tower_localization::WrittenLanguage;
 use watch_tower_text::LineOptions;
@@ -133,6 +133,7 @@ pub fn read_font_traits(cx: &App) -> Task<()> {
 }
 
 fn read_all_fonts() -> FontTraits {
+    trace!("Reading the traits of the installed fonts");
     let started = Instant::now();
     let mut fonts = Collection::new(CollectionOptions::default());
     for file in mono_font::FILES {
@@ -140,46 +141,55 @@ fn read_all_fonts() -> FontTraits {
     }
 
     let families: Vec<String> = fonts.family_names().map(str::to_owned).collect();
-    let installed = families.len();
+    let names = families.len();
     let mut traits = FontTraits::default();
     for name in families {
         let Some(family) = fonts.family_by_name(&name) else {
             continue;
         };
 
-        if family
+        let monospace = family
             .default_font()
-            .and_then(|font| read_font(font, is_monospace))
-            .unwrap_or(false)
-        {
+            .and_then(|font| read_font(&name, font, is_monospace))
+            .unwrap_or(false);
+
+        if monospace {
             traits.monospace.insert(name.clone());
         }
 
         let languages: Vec<_> = family
             .fonts()
             .iter()
-            .filter_map(|font| read_font(font, supported_languages))
+            .filter_map(|font| read_font(&name, font, supported_languages))
             .collect();
 
+        trace!(font = name, monospace, ?languages, "Read a font's traits");
         if !languages.is_empty() && !languages.iter().any(Vec::is_empty) {
             traits.languages.insert(name, languages.concat());
         }
     }
 
     debug!(
-        installed,
+        names,
         monospace = traits.monospace.len(),
         with_languages = traits.languages.len(),
         elapsed = ?started.elapsed(),
-        "read the traits of the installed fonts"
+        "Read the traits of the installed fonts"
     );
 
     traits
 }
 
-fn read_font<T>(font: &FontInfo, read: impl FnOnce(&FontRef) -> T) -> Option<T> {
-    let file = font.load(None)?;
-    let font = FontRef::from_index(file.as_ref(), font.index()).ok()?;
+fn read_font<T>(family: &str, font: &FontInfo, read: impl FnOnce(&FontRef) -> T) -> Option<T> {
+    let Some(file) = font.load(None) else {
+        debug!(font = family, "Couldn't open a font's file");
+        return None;
+    };
+
+    let font = FontRef::from_index(file.as_ref(), font.index())
+        .inspect_err(|err| debug!(font = family, error = %err, "Couldn't read a font's file"))
+        .ok()?;
+
     Some(read(&font))
 }
 
