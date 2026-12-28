@@ -28,6 +28,7 @@ use crate::app::application::{MoveSource, MovedTab, ResolvedFile, StartupFiles, 
 use crate::app::drop_target::{self, Target};
 use crate::app::single_window;
 use crate::commands::menus;
+use crate::notice::{Notice, NoticeTimeout};
 use crate::session::file_session_panel;
 use crate::session_state::{SavedWindow, SessionStore, WindowGeometry, WindowKey};
 use crate::settings;
@@ -49,6 +50,7 @@ use std::time::Duration;
 use tracing::{debug, error, info, trace, warn};
 use watch_tower_config::error_field;
 use watch_tower_config::{MissingRecentFiles, OpenFilesIn, SessionRestore};
+use watch_tower_ipc::MAX_FOLDER_FILES;
 use watch_tower_ipc::server::{ActiveRequest, Server, WaitGuard};
 use watch_tower_localization::translate;
 use watch_tower_platform as app_icon;
@@ -72,6 +74,8 @@ const FIRST_TAB: Point<Pixels> = point(
 /// How long after raising a window it is checked, and asks for attention if
 /// the system kept it in the background.
 const ATTENTION_DELAY: Duration = Duration::from_millis(500);
+
+const TOO_MANY_FILES_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Files a client sent, waiting for a window being opened.
 type Pending = (Vec<ResolvedFile>, ActiveRequest);
@@ -604,7 +608,8 @@ pub fn reopen(cx: &mut App) {
 
 /// Opens files that a client sent: in the current window, in a window being
 /// opened, or in a new one if the request asks for it, the settings say so or
-/// it has no files. The first request is the application's start: the
+/// it has no files. One with too many files opens none, and only shows a
+/// notice there. The first request is the application's start: the
 /// windows of the last run come back as the settings say, and its files go
 /// to the one used last or to a window of their own.
 ///
@@ -613,6 +618,7 @@ pub fn reopen(cx: &mut App) {
 pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mut App) {
     let windows = cx.default_global::<MainWindows>();
     let first = !std::mem::replace(&mut windows.started, true) && windows.open.is_empty();
+    let too_many_files = request.too_many_files;
     let in_new_tab = !request.new_window && AppState::config(cx).windows.open_files_in == OpenFilesIn::NewTab;
     if first {
         let saved = startup_windows(cx);
@@ -637,7 +643,7 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
         }
     }
 
-    if !request.new_window && !files.is_empty() {
+    if too_many_files.is_some() || (!request.new_window && !files.is_empty()) {
         let target = most_recent(cx).and_then(|handle| {
             let view = cx
                 .global::<MainWindows>()
@@ -652,6 +658,7 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
         // even when they are set to open in a window of their own.
         let target = target.filter(|(_, view)| {
             in_new_tab
+                || too_many_files.is_some()
                 || view
                     .upgrade()
                     .is_some_and(|view| view.read(cx).tab_count() == 0)
@@ -659,6 +666,10 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
 
         if let Some((handle, view)) = target {
             let opened = handle.update(cx, |_, window, cx| {
+                if let Some(count) = too_many_files {
+                    show_too_many_files(count, window, cx);
+                }
+
                 view.update(cx, |this, cx| this.open_resolved_files(files, window, cx))
             });
 
@@ -681,7 +692,7 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
             .map(|(_, joins)| Rc::clone(joins))
             .find(|joins| joins.borrow().is_some());
 
-        if in_new_tab
+        if (in_new_tab || too_many_files.is_some())
             && let Some(joins) = joins
             && let Some(waiting) = joins.borrow_mut().as_mut()
         {
@@ -698,6 +709,14 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
         vec![(files, request)],
         cx,
     );
+}
+
+fn show_too_many_files(count: usize, window: &mut Window, cx: &mut App) {
+    info!(count, "Showing that the folders have too many files");
+    Notice::warning(translate!("folder-too-many-files", { "count" => count, "limit" => MAX_FOLDER_FILES }))
+        .with_title(translate!("folder-too-many-files-title"))
+        .with_timeout(NoticeTimeout::After(TOO_MANY_FILES_TIMEOUT))
+        .show(window, cx);
 }
 
 /// Keeps the guard of a client that waits until `tabs` are closed, or, if
@@ -798,6 +817,10 @@ fn finish_requests(pending: Vec<Pending>, window: &Window, cx: &mut Context<Watc
         let mut token = None;
         for (files, request) in pending {
             let tabs = this.open_resolved_files(files, window, cx);
+            if let Some(count) = request.too_many_files {
+                show_too_many_files(count, window, cx);
+            }
+
             token = request.activation_token.clone().or(token);
             add_waiter(handle.window_id(), tabs, request.opened(), cx);
         }
@@ -2124,7 +2147,18 @@ mod tests {
             (server, requests): &(Server, Requests),
             cx: &TestAppContext,
         ) {
-            server.open_own_files(files.clone(), new_window);
+            let request = client::OpenFiles {
+                paths: files,
+                new_window,
+                ..client::OpenFiles::default()
+            };
+
+            send_request(request, (server, requests), cx);
+        }
+
+        fn send_request(files: client::OpenFiles, (server, requests): (&Server, &Requests), cx: &TestAppContext) {
+            let paths = files.paths.clone();
+            server.open_own_files(files);
             let Ok(request) = requests.try_recv() else {
                 panic!("no request");
             };
@@ -2133,7 +2167,54 @@ mod tests {
                 panic!("not started");
             };
 
-            cx.update(|cx| open_for_client(ResolvedFile::unresolved(files), active, cx));
+            cx.update(|cx| open_for_client(ResolvedFile::unresolved(paths), active, cx));
+        }
+
+        fn notices(handle: AnyWindowHandle, cx: &mut TestAppContext) -> usize {
+            use gpui_kit::component::WindowExt as _;
+            handle
+                .update(cx, |_, window, cx| window.notifications(cx).len())
+                .expect("the window is open")
+        }
+
+        fn too_many_files() -> client::OpenFiles {
+            client::OpenFiles {
+                too_many_files: Some(MAX_FOLDER_FILES + 1),
+                ..client::OpenFiles::default()
+            }
+        }
+
+        #[gpui_kit::test]
+        fn too_many_files_show_a_notice_in_the_current_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let [a] = logs(tmp.path(), ["a.log"]);
+            cx.executor().allow_parking();
+            start(&tmp.path().join("state"), cx);
+            cx.update(|cx| {
+                AppState::update(cx, Changed::empty(), |config| {
+                    config.windows.open_files_in = OpenFilesIn::NewWindow;
+                });
+            });
+
+            let (server, requests) = serve();
+            let window = open_with(vec![a], cx);
+            send_request(too_many_files(), (&server, &requests), cx);
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), 1, "no window was opened");
+            assert_eq!(notices(window, cx), 1);
+        }
+
+        #[gpui_kit::test]
+        fn too_many_files_at_the_start_show_a_notice_in_the_first_window(cx: &mut TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            cx.executor().allow_parking();
+            start(&tmp.path().join("state"), cx);
+            let (server, requests) = serve();
+            send_request(too_many_files(), (&server, &requests), cx);
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), 1);
+            let window = cx.windows()[0];
+            assert_eq!(notices(window, cx), 1);
         }
 
         #[gpui_kit::test]
@@ -2275,6 +2356,7 @@ mod tests {
                 new_window,
                 wait_until_closed: true,
                 activation_token: None,
+                too_many_files: None,
             };
 
             std::thread::spawn(move || {

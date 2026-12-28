@@ -51,6 +51,10 @@ pub const MESSAGE_LIMIT: usize = 1024 * 1024;
 /// The most paths one request holds. A larger launch opens a window of its own.
 pub const MAX_PATHS: usize = 500;
 
+/// The most files that the folders of one launch open. Each open file has a
+/// tab and a file watcher of its own.
+pub const MAX_FOLDER_FILES: usize = 100;
+
 /// The time limits of the exchange, in one place.
 pub mod limits {
     use super::Duration;

@@ -33,6 +33,7 @@
 //! of overdue requests, which changes under the same lock as each request's
 //! state, so that the server can't stay busy for good.
 
+use crate::client::OpenFiles;
 use crate::messages::open_response::Status;
 use crate::messages::{
     ClientMessage, FilesClosed, OpenRequest, OpenResponse, ServerMessage, client_message, server_message,
@@ -212,12 +213,13 @@ impl State {
 impl Server {
     /// Queues files of this process's own, such as those it was started with,
     /// in the same way as a client's. Nobody waits for the answer.
-    pub fn open_own_files(&self, paths: Vec<PathBuf>, new_window: bool) {
+    pub fn open_own_files(&self, files: OpenFiles) {
         let request = PendingRequest {
-            paths,
-            new_window,
+            paths: files.paths,
+            new_window: files.new_window,
             wait_until_closed: false,
             activation_token: None,
+            too_many_files: files.too_many_files,
             shared: Arc::clone(&self.shared),
             ticket: None,
         };
@@ -296,6 +298,10 @@ pub struct PendingRequest {
     pub wait_until_closed: bool,
     /// The client's token for bringing the window to the front on Wayland.
     pub activation_token: Option<String>,
+    /// How many files the launch's folders have, if they are more than
+    /// [`MAX_FOLDER_FILES`](crate::MAX_FOLDER_FILES). None of them is opened,
+    /// and a window shows a notice.
+    pub too_many_files: Option<usize>,
     shared: Arc<Shared>,
     ticket: Option<u64>,
 }
@@ -307,6 +313,7 @@ impl fmt::Debug for PendingRequest {
             .field("new_window", &self.new_window)
             .field("wait_until_closed", &self.wait_until_closed)
             .field("activation_token", &self.activation_token.is_some())
+            .field("too_many_files", &self.too_many_files)
             .field("ticket", &self.ticket)
             .finish_non_exhaustive()
     }
@@ -334,6 +341,7 @@ impl PendingRequest {
         let activation_token = self.activation_token.take();
         let new_window = self.new_window;
         let wait_until_closed = self.wait_until_closed;
+        let too_many_files = self.too_many_files;
         let shared = Arc::clone(&self.shared);
         drop(self);
         let mut state = shared.lock();
@@ -371,6 +379,7 @@ impl PendingRequest {
             new_window,
             wait_until_closed,
             activation_token,
+            too_many_files,
             shared,
             ticket,
             answered: false,
@@ -408,6 +417,10 @@ pub struct ActiveRequest {
     pub wait_until_closed: bool,
     /// The client's token for bringing the window to the front on Wayland.
     pub activation_token: Option<String>,
+    /// How many files the launch's folders have, if they are more than
+    /// [`MAX_FOLDER_FILES`](crate::MAX_FOLDER_FILES). None of them is opened,
+    /// and a window shows a notice.
+    pub too_many_files: Option<usize>,
     shared: Arc<Shared>,
     ticket: Option<u64>,
     answered: bool,
@@ -420,6 +433,7 @@ impl fmt::Debug for ActiveRequest {
             .field("new_window", &self.new_window)
             .field("wait_until_closed", &self.wait_until_closed)
             .field("activation_token", &self.activation_token.is_some())
+            .field("too_many_files", &self.too_many_files)
             .field("ticket", &self.ticket)
             .finish_non_exhaustive()
     }
@@ -716,6 +730,7 @@ struct Valid {
     new_window: bool,
     wait_until_closed: bool,
     activation_token: Option<String>,
+    too_many_files: Option<usize>,
 }
 
 /// The longest activation token taken. Compositors hand out far shorter ones.
@@ -761,6 +776,8 @@ fn validate(request: &OpenRequest) -> Result<Valid, String> {
         new_window: request.new_window,
         wait_until_closed: request.wait_until_closed,
         activation_token: activation_token(&request.activation_token),
+        too_many_files: (request.too_many_files > 0)
+            .then(|| usize::try_from(request.too_many_files).unwrap_or(usize::MAX)),
     })
 }
 
@@ -793,6 +810,7 @@ fn carry_out(shared: &Arc<Shared>, valid: Valid) -> (Option<Status>, String, Opt
         new_window: valid.new_window,
         wait_until_closed: wait,
         activation_token: valid.activation_token,
+        too_many_files: valid.too_many_files,
         shared: Arc::clone(shared),
         ticket: Some(id),
     };
@@ -970,6 +988,7 @@ mod tests {
             new_window: true,
             wait_until_closed,
             activation_token: None,
+            too_many_files: None,
             shared: Arc::clone(shared),
             ticket: Some(id),
         }
@@ -981,6 +1000,7 @@ mod tests {
             new_window: true,
             wait_until_closed,
             activation_token: None,
+            too_many_files: None,
         }
     }
 

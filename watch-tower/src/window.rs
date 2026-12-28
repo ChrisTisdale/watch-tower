@@ -17,10 +17,10 @@
  */
 
 use crate::logging;
-use std::path::PathBuf;
 use tracing::{info, warn};
 use watch_tower_cli as cli;
 use watch_tower_config::{AppConfig, error_field};
+use watch_tower_ipc::client::OpenFiles;
 use watch_tower_platform::launch;
 use watch_tower_ui::Mode;
 
@@ -48,8 +48,15 @@ pub fn open_window(mode: Mode) {
 
 /// Opens `files` in a window that no client finds. From a terminal that
 /// is a detached child, so the terminal is free again; with `--wait` and from
-/// a desktop it is this process, so that waiting still works.
-pub fn open_standalone(files: Vec<PathBuf>, detach: bool, reason: &str) {
+/// a desktop it is this process, so that waiting still works. Too many files
+/// open no window, as the terminal already has the message.
+pub fn open_standalone(files: OpenFiles, detach: bool, reason: &str) {
+    if files.too_many_files.is_some() {
+        warn!(reason, "No window to show that there are too many files");
+        return;
+    }
+
+    let files = files.paths;
     warn!(
         reason,
         files = files.len(),

@@ -16,6 +16,8 @@ workspace = true
 [dependencies]
 clap = { workspace = true }
 clap_complete = { workspace = true }
+globset = { workspace = true }
+grep = { workspace = true }
 snafu = { workspace = true }
 tracing = { workspace = true }
 watch-tower-paths = { workspace = true }

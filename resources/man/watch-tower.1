@@ -31,6 +31,12 @@ A \fIFILE\fR with the same name as a command can be opened with \fBopen\fR, as i
 \fB\-n\fR, \fB\-\-new\-window\fR
 Open the files in a new window instead.
 .TP
+\fB\-f\fR, \fB\-\-filter\fR \fI<PATTERN>\fR
+Open only the files in folders whose names match, as in \*(Aq*.log\*(Aq. Can be given more than once.
+.TP
+\fB\-\-filter\-regex\fR \fI<REGEX>\fR
+Like \-\-filter, with a regular expression that matches anywhere in the name, as in \*(Aq\\.log(\\.\\d+)?$\*(Aq.
+.TP
 \fB\-w\fR, \fB\-\-wait\fR
 Wait until the files\*(Aq tabs are closed instead of returning at once. Without files, wait for the new window.
 .TP

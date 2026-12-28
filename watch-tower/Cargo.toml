@@ -25,6 +25,9 @@ watch-tower-ipc = { workspace = true }
 watch-tower-platform = { workspace = true }
 watch-tower-ui = { workspace = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [build-dependencies]
 embed-resource = { workspace = true }
 watch-tower-build = { workspace = true }
