@@ -21,6 +21,7 @@
 
 use gpui_kit::App;
 use std::borrow::Cow;
+use tracing::debug;
 
 /// The name the font files give their family.
 pub const MONO_FONT_FAMILY: &str = "RobotoMono Nerd Font Mono";
@@ -28,13 +29,16 @@ pub const MONO_FONT_FAMILY: &str = "RobotoMono Nerd Font Mono";
 const REGULAR: &[u8] = include_bytes!("../../../../resources/fonts/roboto-mono/RobotoMonoNerdFontMono-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../../../../resources/fonts/roboto-mono/RobotoMonoNerdFontMono-Bold.ttf");
 
+pub const FILES: [&[u8]; 2] = [REGULAR, BOLD];
+
 /// Makes the font available to the application.
 ///
 /// # Errors
 /// Returns an error if the platform can't read the font files.
 pub fn register(cx: &App) -> Result<(), impl std::fmt::Display + use<>> {
+    debug!(font = MONO_FONT_FAMILY, "Adding the bundled font");
     cx.text_system()
-        .add_fonts(vec![Cow::Borrowed(REGULAR), Cow::Borrowed(BOLD)])
+        .add_fonts(FILES.map(Cow::Borrowed).to_vec())
 }
 
 #[cfg(test)]

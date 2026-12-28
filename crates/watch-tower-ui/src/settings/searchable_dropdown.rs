@@ -20,7 +20,7 @@ use crate::style::CONTROL_WIDTH;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Entity, Pixels, SharedString, Subscription, Window, div, px};
+use gpui_kit::{App, Entity, Pixels, SharedString, Subscription, Window, div, px};
 
 const MENU_WIDTH: Pixels = px(360.0);
 
@@ -28,7 +28,6 @@ const MENU_WIDTH: Pixels = px(360.0);
 struct SelectOption {
     value: Option<String>,
     label: SharedString,
-    closed_label: Option<SharedString>,
 }
 
 impl SearchableListItem for SelectOption {
@@ -36,10 +35,6 @@ impl SearchableListItem for SelectOption {
 
     fn title(&self) -> SharedString {
         self.label.clone()
-    }
-
-    fn display_title(&self) -> Option<AnyElement> {
-        self.closed_label.clone().map(IntoElement::into_any_element)
     }
 
     fn value(&self) -> &Self::Value {
@@ -100,26 +95,10 @@ impl SearchableDropdown {
             .map(|(value, label)| SelectOption {
                 value,
                 label: label.into(),
-                closed_label: None,
             })
             .collect();
 
         self.current = current;
-        self
-    }
-
-    /// Offers no value first, as `label` in the list and as the shorter `name`
-    /// in the closed control.
-    pub(super) fn with_default(mut self, name: String, label: String) -> Self {
-        self.options.insert(
-            0,
-            SelectOption {
-                value: None,
-                label: label.into(),
-                closed_label: Some(name.into()),
-            },
-        );
-
         self
     }
 }
@@ -136,7 +115,6 @@ impl RenderOnce for SearchableDropdown {
                 SelectOption {
                     value: self.current.clone(),
                     label: self.current.clone().unwrap_or_default().into(),
-                    closed_label: None,
                 },
             );
         }

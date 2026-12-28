@@ -281,7 +281,6 @@ mod tests {
 
     #[gpui_kit::test]
     fn every_menu_names_its_items_and_choosing_one_runs_it(cx: &mut TestAppContext) {
-        use gpui_kit::Role;
         use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -315,7 +314,7 @@ mod tests {
             open_menu(cx, title);
             let items = cx.update(|window, cx| {
                 crate::test_support::assert_controls_are_named(window, cx);
-                window.find_all_by_role(Role::MenuItem).len()
+                crate::test_support::open_menu_items(window).len()
             });
 
             assert!(items > 0, "{:?} opens and lists its items", title.label());

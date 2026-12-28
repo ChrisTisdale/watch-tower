@@ -6,11 +6,6 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-# Review when GPUI is updated: remove this and the `zbus` ban below once its
-# Linux backend no longer needs zbus 5, which has no fixed version.
-ignore = [
-    { id = "RUSTSEC-2026-0724", reason = "GPUI's accesskit_unix and ashpd 0.13 need zbus 5" },
-]
 
 [licenses]
 version = 2
@@ -38,10 +33,6 @@ allow = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
-# Only the libraries GPUI needs it for may use a zbus with RUSTSEC-2026-0724.
-deny = [
-    { crate = "zbus:<6.9.0", wrappers = ["accesskit_unix", "ashpd", "atspi-common", "atspi-proxies"] },
-]
 allow-wildcard-paths = true
 
 [sources]

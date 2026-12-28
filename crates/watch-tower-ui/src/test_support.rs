@@ -19,7 +19,7 @@
 //! Checks the UI tests share.
 
 use crate::state::AppState;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{App, ElementId, Modifiers, Role, TestAppContext, VisualTestContext, Window};
 use std::path::Path;
 use std::time::Duration;
@@ -56,12 +56,21 @@ pub fn right_click(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
     cx.run_until_parked();
 }
 
+/// The items of the open menu, without the titles of the menu bar.
+pub fn open_menu_items(window: &mut Window) -> Vec<ElementSnapshot> {
+    const MENU: &str = "popup-menu";
+    if window.find_all(MENU).is_empty() {
+        return Vec::new();
+    }
+
+    window.within(MENU).find_all_by_role(Role::MenuItem)
+}
+
 /// The items of the open menu, and whether each can be chosen.
 pub fn menu_items(cx: &mut VisualTestContext) -> Vec<(String, bool)> {
     cx.update(|window, cx| {
         window.render_frame(cx);
-        window
-            .find_all_by_role(Role::MenuItem)
+        open_menu_items(window)
             .into_iter()
             .filter_map(|item| Some((item.label()?.to_owned(), item.disabled() != Some(true))))
             .collect()
@@ -71,8 +80,7 @@ pub fn menu_items(cx: &mut VisualTestContext) -> Vec<(String, bool)> {
 pub fn choose_item(cx: &mut VisualTestContext, name: &str) {
     let item = cx.update(|window, cx| {
         window.render_frame(cx);
-        window
-            .find_all_by_role(Role::MenuItem)
+        open_menu_items(window)
             .into_iter()
             .find(|item| item.label().is_some_and(|label| label.starts_with(name)))
             .expect("the menu has the item")

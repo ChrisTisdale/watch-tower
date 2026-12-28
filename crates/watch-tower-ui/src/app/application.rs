@@ -2135,7 +2135,7 @@ mod tests {
     use crate::session::text_editor::stand_in;
     use crate::session_state::{SavedWindow, SessionStore};
     use crate::style::SEARCH_PANE_HEIGHT;
-    use crate::test_support::{choose_item, settle};
+    use crate::test_support::{choose_item, menu_items, settle};
     use gpui_kit::component::Root;
     use gpui_kit::component::dock::{DockPlacement, panel_handle};
     use gpui_kit::prelude::*;
@@ -3045,23 +3045,6 @@ mod tests {
             app.read_with(cx, |app, _| app.all_files.is_none()),
             "nothing to search"
         );
-    }
-
-    fn menu_items(cx: &mut gpui_kit::VisualTestContext) -> Vec<(String, bool)> {
-        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-        cx.update(|window, cx| {
-            window.render_frame(cx);
-            window
-                .find_all_by_role(gpui_kit::Role::MenuItem)
-                .iter()
-                .map(|item| {
-                    (
-                        item.label().unwrap_or_default().to_owned(),
-                        item.disabled() != Some(true),
-                    )
-                })
-                .collect()
-        })
     }
 
     fn open_tab_menu(cx: &mut gpui_kit::VisualTestContext, ix: usize) {

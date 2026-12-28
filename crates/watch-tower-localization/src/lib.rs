@@ -27,12 +27,14 @@
 mod localizer;
 mod resources;
 mod translation_macro;
+mod written_language;
 
 pub use fluent::FluentArgs;
 pub use localizer::{
     LocaleChoice, NumberFormat, available_locales, configure, current_language, current_language_name, english_text,
     format_line_number, number_format_locales, system_locale_name, translate,
 };
+pub use written_language::WrittenLanguage;
 
 /// Wraps `text` in Unicode first-strong and pop directional isolates, so a
 /// right-to-left file name passed to a translation can't reorder the text
