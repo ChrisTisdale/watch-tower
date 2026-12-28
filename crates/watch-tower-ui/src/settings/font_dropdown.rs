@@ -192,9 +192,10 @@ impl FontDropdown {
         .detach_and_log_err(cx);
     }
 
+    /// The chosen font, or `None` for the default, even if the settings name it.
     fn current(cx: &App) -> Option<String> {
         let configured = AppState::log_view(cx).font_family.as_deref()?.trim();
-        if configured.is_empty() {
+        if configured.is_empty() || configured.eq_ignore_ascii_case(&cx.theme().mono_font_family) {
             return None;
         }
 
@@ -208,7 +209,8 @@ impl FontDropdown {
         let query = self.search.read(cx).value().trim().to_lowercase();
         // Logs are often in English, whatever the display language.
         let languages = [WrittenLanguage::current(), WrittenLanguage::new("en")];
-        let fonts = selectable_fonts(installed, self.filter, &languages, font_traits());
+        let default = &cx.theme().mono_font_family;
+        let fonts = selectable_fonts(installed, default, self.filter, &languages, font_traits());
         missing
             .as_deref()
             .map(FontOption::named)
@@ -460,17 +462,18 @@ impl Render for FontDropdown {
     }
 }
 
-/// The installed fonts to offer: macOS starts the names of its private ones
-/// with a dot.
+/// The installed fonts to offer below the default one. macOS starts the names
+/// of its private ones with a dot.
 fn selectable_fonts<'a>(
     installed: &'a [String],
+    default: &str,
     filter: FontFilter,
     languages: &[WrittenLanguage],
     traits: Option<&FontTraits>,
 ) -> impl Iterator<Item = &'a str> {
     installed
         .iter()
-        .filter(|font| !font.starts_with('.'))
+        .filter(move |font| !font.starts_with('.') && !font.eq_ignore_ascii_case(default))
         .filter(move |font| traits.is_none_or(|traits| traits.may_support(font, languages)))
         .filter(move |font| filter == FontFilter::All || traits.is_some_and(|traits| traits.monospace.contains(*font)))
         .map(String::as_str)
@@ -485,10 +488,21 @@ mod tests {
 
     #[test]
     fn only_public_fonts_for_the_languages_that_pass_the_filter_are_offered() {
-        let installed = [".SF NS Mono", "Courier New", "GB18030 Bitmap", "Helvetica", "Menlo"].map(str::to_owned);
+        let installed = [
+            ".SF NS Mono",
+            "Courier New",
+            "Default Mono",
+            "GB18030 Bitmap",
+            "Helvetica",
+            "Menlo",
+        ]
+        .map(str::to_owned);
+
         let tags = |tags: &[&str]| tags.iter().map(|tag| (*tag).to_owned()).collect::<Vec<_>>();
         let traits = FontTraits {
-            monospace: HashSet::from([".SF NS Mono", "Courier New", "GB18030 Bitmap", "Menlo"].map(str::to_owned)),
+            monospace: HashSet::from(
+                [".SF NS Mono", "Courier New", "Default Mono", "GB18030 Bitmap", "Menlo"].map(str::to_owned),
+            ),
             languages: HashMap::from([
                 ("GB18030 Bitmap".to_owned(), tags(&["zh", "zh-Hans"])),
                 ("Helvetica".to_owned(), tags(&["Cyrl", "Latn"])),
@@ -498,8 +512,9 @@ mod tests {
 
         let english = [WrittenLanguage::new("en")];
         let chinese = [WrittenLanguage::new("zh-CN"), WrittenLanguage::new("en")];
-        let offered =
-            |filter, languages, traits| selectable_fonts(&installed, filter, languages, traits).collect::<Vec<_>>();
+        let offered = |filter, languages, traits| {
+            selectable_fonts(&installed, "Default Mono", filter, languages, traits).collect::<Vec<_>>()
+        };
 
         assert_eq!(
             offered(FontFilter::Monospace, &english, Some(&traits)),

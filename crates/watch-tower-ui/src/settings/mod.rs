@@ -966,6 +966,17 @@ mod window_tests {
         cx.update(|_, cx| AppState::log_view(cx).font_family.clone())
     }
 
+    fn set_font(cx: &mut VisualTestContext, font: &str) {
+        let font = font.to_owned();
+        cx.update(|_, cx| {
+            AppState::update(cx, crate::state::Changed::empty(), |config| {
+                config.log_view.font_family = Some(font);
+            });
+        });
+
+        cx.run_until_parked();
+    }
+
     fn shown_font(cx: &mut VisualTestContext) -> Option<String> {
         cx.update(|window, cx| {
             window.render_frame(cx);
@@ -977,17 +988,6 @@ mod window_tests {
     fn the_font_dropdown_shows_a_missing_font_and_searches_for_another(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let cx = open_settings(cx, tmp.path());
-        let set_font = |cx: &mut VisualTestContext, font: &str| {
-            let font = font.to_owned();
-            cx.update(|_, cx| {
-                AppState::update(cx, crate::state::Changed::empty(), |config| {
-                    config.log_view.font_family = Some(font);
-                });
-            });
-
-            cx.run_until_parked();
-        };
-
         set_font(cx, "Not A Font");
         let page = by_label(cx, Role::Tab, &translate!("settings-appearance"));
         click_at(cx, &page);
@@ -1020,6 +1020,9 @@ mod window_tests {
 
         set_font(cx, "Another Font");
         assert_eq!(shown_font(cx).as_deref(), Some("Another Font"));
+
+        set_font(cx, &default_font);
+        assert_eq!(shown_font(cx), Some(format!("{default_font} (default)")));
     }
 
     #[gpui_kit::test]
