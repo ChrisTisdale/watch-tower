@@ -293,7 +293,7 @@ struct OpenArgs {
         long = "filter-regex",
         value_name = "REGEX",
         value_parser = NameFilter::regex,
-        help = "Like --filter, with a regular expression that matches anywhere in the name, as in '\\.log(\\.\\d+)?$'."
+        help = "Like --filter, with a regular expression that matches anywhere in the name, as in '^(app|web).*log$'."
     )]
     regex_filters: Vec<NameFilter>,
     #[arg(

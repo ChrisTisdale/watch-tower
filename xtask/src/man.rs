@@ -31,7 +31,7 @@ use watch_tower_cli::APP_NAME;
 const OUTPUT: &str = "resources/man/watch-tower.1";
 
 /// Shown at the bottom of the page. Change it when the text changes.
-const DATE: &str = "2026-12-25";
+const DATE: &str = "2026-12-28";
 
 const SUMMARY: &str = "view, tail and search log files";
 
@@ -40,6 +40,8 @@ const SUMMARY: &str = "view, tail and search log files";
 const DESCRIPTION: &[&str] = &[
     "`watch-tower` opens each *FILE* in a tab of the current window, starting Watch Tower in the background if it is \
      not already running. It returns once the files are open, unless `--wait` is given.",
+    "A folder given as *FILE* opens the files directly in it, except hidden ones. `--filter` and `--filter-regex` choose \
+     among them by name, ignoring case. If the folders have more than 100 files, none are opened.",
     "Standard input is not read. Output from another program must be saved to a file before it can be opened.",
     "A *FILE* with the same name as a command can be opened with `open`, as in `watch-tower open completions`.",
 ];
@@ -93,7 +95,8 @@ const EXIT_STATUS: &[(&str, &str)] = &[
     ("`0`", "Success."),
     (
         "`1`",
-        "An error occurred, such as no display being available, or Watch Tower exiting unexpectedly during `--wait`.",
+        "An error occurred, such as no display being available, no matching files or too many in a folder, or Watch \
+         Tower exiting unexpectedly during `--wait`.",
     ),
     ("`2`", "Invalid arguments."),
 ];
@@ -102,6 +105,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     (
         "Open two logs in the current window:",
         "watch-tower app.log /var/log/syslog",
+    ),
+    (
+        "Open the logs in a folder:",
+        "watch-tower /var/log/my-app --filter '*.log'",
     ),
     (
         "View a build log and delete it when its tab is closed:",
