@@ -1151,7 +1151,7 @@ mod window_tests {
         cx.simulate_resize(size(px(850.0), px(2000.0)));
         let page = by_label(cx, Role::Tab, &translate!("settings-appearance"));
         click_at(cx, &page);
-        let name = translate!("settings-content-font");
+        let name = translate!("settings-content-font-size");
         let field = by_label(cx, Role::TextInput, &name).bounds();
         let bottom = field.center().y + px(4.0);
         cx.simulate_resize(size(px(850.0), bottom + footer));
