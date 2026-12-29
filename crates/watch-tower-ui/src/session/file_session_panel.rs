@@ -204,6 +204,8 @@ impl FileSessionPanel {
         })
         .detach();
 
+        log_view.update(cx, |view, _| view.set_tab_focus(focus_handle.clone()));
+
         Self {
             path,
             title,
@@ -716,6 +718,32 @@ mod tests {
         file.write_all(text.as_bytes()).expect("append to the log");
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_log_shows_the_focus_as_soon_as_its_tab_has_it(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write the log");
+        let (panel, cx) = open_panel(cx, &path);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let log = panel.read(cx).log_view.clone();
+            assert!(!log.read(cx).shows_focus(window, cx));
+            panel.focus_handle(cx).focus(window, cx);
+            assert!(
+                log.read(cx).shows_focus(window, cx),
+                "in the first frame, before the tab passes the focus on"
+            );
+        });
+
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let log = panel.read(cx).log_view.clone();
+            assert!(log.focus_handle(cx).is_focused(window));
+            assert!(log.read(cx).shows_focus(window, cx));
+        });
     }
 
     #[gpui_kit::test]

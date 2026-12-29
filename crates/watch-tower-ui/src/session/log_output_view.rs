@@ -249,6 +249,8 @@ pub struct LogOutputView {
     scroll_handle: UniformListScrollHandle,
     h_scroll: HorizontalScroll,
     focus_handle: FocusHandle,
+    /// The tab's own focus, which it passes on to the log after a frame.
+    tab_focus: Option<FocusHandle>,
     menu: RowMenu,
     selection: RowSelection,
     content_generation: u64,
@@ -323,6 +325,7 @@ impl LogOutputView {
             scroll_handle,
             h_scroll: HorizontalScroll::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
+            tab_focus: None,
             menu: RowMenu::default(),
             selection: RowSelection::default(),
             content_generation,
@@ -591,7 +594,16 @@ impl LogOutputView {
     }
 
     pub(crate) fn shows_focus(&self, window: &Window, cx: &App) -> bool {
-        self.focus_handle.contains_focused(window, cx) || self.menu.is_focused(window)
+        self.focus_handle.contains_focused(window, cx)
+            || self.menu.is_focused(window)
+            || self
+                .tab_focus
+                .as_ref()
+                .is_some_and(|tab| tab.is_focused(window))
+    }
+
+    pub fn set_tab_focus(&mut self, focus: FocusHandle) {
+        self.tab_focus = Some(focus);
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
