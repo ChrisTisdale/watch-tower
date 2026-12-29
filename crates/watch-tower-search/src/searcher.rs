@@ -19,6 +19,7 @@
 //! The file search, run over a byte range so a search can resume where the
 //! last one ended.
 
+use crate::line_matcher::LineMatcher;
 use grep::matcher::Matcher as _;
 use grep::regex::{RegexMatcher, RegexMatcherBuilder};
 use grep::searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
@@ -60,13 +61,6 @@ pub enum SearchError {
 }
 
 impl SearchError {
-    fn failed(err: &impl ToString) -> Self {
-        Self::Failed {
-            message: err.to_string(),
-            kind: None,
-        }
-    }
-
     fn io(err: &io::Error) -> Self {
         Self::Failed {
             message: err.to_string(),
@@ -306,12 +300,6 @@ pub fn search_file_from(
     let path = source.path();
     trace!(path = %path.display(), %options, start.byte, start.line, "Searching the file");
     let query_matcher = build_matcher(options, query)?;
-    // Lines with an escape character are also matched, then checked again
-    // without their ANSI codes in the sink, so search matches the text as shown.
-    let matcher = matcher_builder(options)
-        .build_many(&[query, "\x1b"])
-        .map_err(|err| SearchError::failed(&err))?;
-
     let mut file = source.open().map_err(|err| SearchError::io(&err))?;
     file.seek(SeekFrom::Start(start.byte))
         .map_err(|err| SearchError::io(&err))?;
@@ -339,7 +327,7 @@ pub fn search_file_from(
         query: &query_matcher,
     };
 
-    let result = searcher.search_reader(&matcher, &mut reader, &mut sink);
+    let result = searcher.search_reader(LineMatcher::new(&query_matcher), &mut reader, &mut sink);
     if cancel.load(Ordering::Relaxed) {
         debug!(path = %path.display(), elapsed = ?started.elapsed(), "Search cancelled");
         return Err(SearchError::Cancelled);
