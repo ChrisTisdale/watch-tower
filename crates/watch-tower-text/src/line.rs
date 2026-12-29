@@ -212,18 +212,30 @@ fn take_escape<'a>(rest: &mut std::iter::Peekable<std::str::CharIndices<'a>>, ra
 /// Control characters are kept, so search compares the text as written.
 #[must_use]
 pub fn strip_ansi(raw: &str) -> Cow<'_, str> {
-    if !raw.contains('\x1b') {
+    let Some(mut escape) = raw.find('\x1b') else {
         return Cow::Borrowed(raw);
-    }
-
-    let options = LineOptions {
-        ansi: AnsiMode::Strip,
-        tab_width: 0,
-        show_whitespace: false,
-        escape_controls: false,
     };
 
-    Cow::Owned(prepare_line(raw, &options).text)
+    let mut text = String::with_capacity(raw.len());
+    let mut rest = raw;
+    loop {
+        text.push_str(&rest[..escape]);
+        let mut chars = rest[escape + 1..].char_indices().peekable();
+        take_escape(&mut chars, &rest[escape + 1..]);
+        let Some((after, _)) = chars.next() else {
+            break;
+        };
+
+        rest = &rest[escape + 1 + after..];
+        let Some(next) = rest.find('\x1b') else {
+            text.push_str(rest);
+            break;
+        };
+
+        escape = next;
+    }
+
+    Cow::Owned(text)
 }
 
 /// Removes ANSI escape sequences (keeping their colors unless stripping),
@@ -350,6 +362,41 @@ mod tests {
         let line = prepare_line("\x1b[31mred\x1b[0m text", &options);
         assert_eq!(line.text, "red text");
         assert_eq!(line.ansi.len(), 0, "{:?}", line.ansi);
+    }
+
+    #[test]
+    fn strip_ansi_removes_what_the_log_view_does() {
+        const PARTS: [&str; 16] = [
+            "\x1b", "\x1b[", "\x1b[31m", "\x1b[2K", "\x1b]0;", "\x1b\\", "\u{7}", "]", "[", "m", ";1", "text", "é",
+            "日", "\t", "\u{202E}",
+        ];
+
+        let options = LineOptions {
+            ansi: AnsiMode::Strip,
+            tab_width: 0,
+            show_whitespace: false,
+            escape_controls: false,
+        };
+
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % 1_000_003).expect("fits") % below
+        };
+
+        for _ in 0..20_000 {
+            let raw: String = (0..random(12))
+                .map(|_| PARTS[random(PARTS.len())])
+                .collect();
+
+            assert_eq!(
+                strip_ansi(&raw),
+                prepare_line(&raw, &options).text,
+                "{raw:?}"
+            );
+        }
     }
 
     #[test]

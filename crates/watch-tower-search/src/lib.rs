@@ -22,7 +22,8 @@
 //! can resume where an earlier one stopped, so following a growing file
 //! searches only the new lines.
 
-pub mod searcher;
+pub mod line_matcher;
+mod searcher;
 pub mod shared_limit;
 
 pub use grep::{matcher::Matcher, regex::RegexMatcher};
