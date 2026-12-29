@@ -52,7 +52,7 @@ sudo apt-get install build-essential pkg-config libxkbcommon-dev libxkbcommon-x1
 To build Watch Tower and open a log file:
 
 ```sh
-cargo run -- path/to/file.log
+cargo run --bin watch-tower -- path/to/file.log
 ```
 
 For an optimized build, which ends up in `target/release/`:
@@ -60,6 +60,25 @@ For an optimized build, which ends up in `target/release/`:
 ```sh
 cargo build --release
 ```
+
+### Sample logs
+
+To try Watch Tower without a log of your own, generate some:
+
+```sh
+cargo xtask generate-sample-logs
+cargo run --bin watch-tower -- target/sample-logs
+```
+
+They cover log levels, colors, unusual text, very long lines and more matches than a search shows. Add `--include-large` for a 1 GB log as well, or give it a size, as in `--include-large 500MB`. Files that are already there are kept; `--existing replace` writes them again.
+
+To watch Watch Tower follow a log, write to one while it is open. This needs Python 3:
+
+```sh
+python3 scripts/log-writer.py target/sample-logs/live.log
+```
+
+It adds lines until you press Ctrl+C. `--rate 20` writes faster, and `--truncate-every 300` or `--rotate-every 300` empties or replaces the log now and then. `--help` lists the rest.
 
 ### Reproducible builds
 

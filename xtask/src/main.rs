@@ -22,8 +22,10 @@ mod dev_profile;
 mod icons;
 mod licenses;
 mod man;
+mod sample_logs;
 mod schema;
 
+use crate::sample_logs::Existing;
 use clap::{Parser, Subcommand};
 use snafu::{ResultExt, Snafu};
 
@@ -40,6 +42,21 @@ struct Cli {
 enum Task {
     /// Delete the config and state folders of the editors' run and debug commands.
     ClearDevProfile,
+    /// Write log files to try the app with to `target/sample-logs`.
+    GenerateSampleLogs {
+        /// Also write `large.log`, of 1GB or the given size, such as 500MB.
+        #[arg(
+            long,
+            value_name = "SIZE",
+            num_args = 0..=1,
+            default_missing_value = "1GB",
+            value_parser = sample_logs::parse_size
+        )]
+        include_large: Option<usize>,
+        /// What to do with files that are already there.
+        #[arg(long, value_enum, default_value_t)]
+        existing: Existing,
+    },
     /// Render the application icons.
     Icons,
     /// Collect the licenses of the dependencies.
@@ -68,6 +85,10 @@ enum XtaskError {
     ClearDevProfile {
         source: dev_profile::DevProfileError,
     },
+    #[snafu(display("Failed to generate the sample logs"))]
+    GenerateSampleLogs {
+        source: sample_logs::SampleLogsError,
+    },
     #[snafu(display("Failed to render the icons"))]
     Icons { source: icons::IconError },
     #[snafu(display("Failed to collect the licenses"))]
@@ -82,9 +103,44 @@ enum XtaskError {
 fn main() -> Result<(), XtaskError> {
     match Cli::parse().task {
         Task::ClearDevProfile => dev_profile::clear().context(ClearDevProfileSnafu),
+        Task::GenerateSampleLogs {
+            include_large,
+            existing,
+        } => sample_logs::run(include_large, existing).context(GenerateSampleLogsSnafu),
         Task::Icons => icons::run().context(IconsSnafu),
         Task::Licenses { check } => licenses::run(check).context(LicensesSnafu),
         Task::Man { check } => man::run(check).context(ManSnafu),
         Task::Schema { check } => schema::run(check).context(SchemaSnafu),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory as _;
+    use rstest::rstest;
+
+    #[test]
+    fn the_command_line_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[rstest]
+    #[case(&[], None, Existing::Keep)]
+    #[case(&["--existing", "replace"], None, Existing::Replace)]
+    #[case(&["--include-large"], Some(1024 * 1024 * 1024), Existing::Keep)]
+    #[case(&["--include-large", "5MB", "--existing", "replace"], Some(5 * 1024 * 1024), Existing::Replace)]
+    #[case(&["--include-large", "--existing", "keep"], Some(1024 * 1024 * 1024), Existing::Keep)]
+    fn sample_log_options_are_read(#[case] options: &[&str], #[case] size: Option<usize>, #[case] expected: Existing) {
+        let arguments = ["xtask", "generate-sample-logs"].iter().chain(options);
+        let Task::GenerateSampleLogs {
+            include_large,
+            existing,
+        } = Cli::try_parse_from(arguments).unwrap().task
+        else {
+            panic!("another task was read");
+        };
+
+        assert_eq!((include_large, existing), (size, expected));
     }
 }
