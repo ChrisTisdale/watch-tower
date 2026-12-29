@@ -10294,6 +10294,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clap_mangen",
+ "jiff 1.1.1",
  "jsonschema",
  "png",
  "resvg 0.51.0",
@@ -10306,6 +10307,8 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "watch-tower-cli",
  "watch-tower-config",
+ "watch-tower-search",
+ "watch-tower-tail",
 ]
 
 [[package]]
