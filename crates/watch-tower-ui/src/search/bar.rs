@@ -164,6 +164,7 @@ impl QueryField<'_> {
         // spinner keeps its slot when idle, so nothing moves while typing. A
         // hidden spinner would still redraw the window on every frame.
         Input::new(self.input)
+            .focus_bordered(false)
             .small()
             .prefix(Icon::new(IconName::Search).xsmall().text_color(muted))
             .suffix(
