@@ -19,15 +19,16 @@
 use crate::app::drag_out::{DragOut, DraggedTab};
 use crate::app::drop_target::{self, Targeting};
 use crate::app::empty_state::EmptyStateView;
+use crate::app::encoding_menu::open_encoding_menu;
 use crate::app::main_windows::{self, Released};
 use crate::app::menu_bar::MenuBar;
 use crate::app::pending_drop::{self, Proposal};
 use crate::app::status_bar::{render_status_bar, updated_label};
 use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
-    ActivateTab7, ActivateTab8, ClearRecentFiles, CloseActiveTab, JumpToBottom, JumpToTop, MoveTabLeft, MoveTabRight,
-    MoveTabToNewWindow, NextTab, OpenFile, OpenInTextEditor, OpenRecentFile, PreviousTab, RemoveRecentFile,
-    SearchAllFiles, ToggleTailFollow,
+    ActivateTab7, ActivateTab8, ChooseEncoding, ClearRecentFiles, CloseActiveTab, JumpToBottom, JumpToTop, MoveTabLeft,
+    MoveTabRight, MoveTabToNewWindow, NextTab, OpenFile, OpenInTextEditor, OpenRecentFile, PreviousTab,
+    RemoveRecentFile, SearchAllFiles, ToggleTailFollow,
 };
 use crate::controls::display_path;
 use crate::notice::{Notice, NoticeTimeout};
@@ -244,6 +245,7 @@ pub struct WatchTower {
     menu_bar: Option<Entity<MenuBar>>,
     _dock_skin: Option<Rc<DockSkin>>,
     focus_handle: FocusHandle,
+    encoding_focus: FocusHandle,
     open_sessions: Vec<Entity<FileSessionPanel>>,
     all_files: Option<Entity<AllFilesSearch>>,
     all_files_split: Entity<ResizableState>,
@@ -484,6 +486,7 @@ impl WatchTower {
             menu_bar,
             _dock_skin: skin,
             focus_handle,
+            encoding_focus: cx.focus_handle().tab_stop(true),
             open_sessions: Vec::new(),
             all_files: None,
             all_files_split: Self::create_all_files_split(cx),
@@ -2049,6 +2052,9 @@ impl Render for WatchTower {
             root.on_action(cx.listener(|this, _: &OpenInTextEditor, window, cx| {
                 this.open_active_in_text_editor(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ChooseEncoding, window, cx| {
+                open_encoding_menu(&this.encoding_focus, window, cx);
+            }))
         });
 
         let root = Self::on_tab_drags(root, cx);
@@ -2064,6 +2070,7 @@ impl Render for WatchTower {
             )
             .child(render_status_bar(
                 self.active_session().map(|session| session.read(cx)),
+                &self.encoding_focus,
                 window,
                 cx,
             ))
@@ -2127,21 +2134,22 @@ mod tests {
     use super::{
         TabGroup, TabTarget, WatchTower, choose_active_panel, displayed_panels, file_key, shifted_tab, target_tab,
     };
-    use crate::commands::actions::{CloseActiveTab, OpenInTextEditor, SearchAllFiles};
+    use crate::commands::actions::{ChooseEncoding, CloseActiveTab, OpenInTextEditor, SearchAllFiles};
     use crate::controls::display_file_name;
     use crate::search::all_files::AllFilesSearch;
-    use crate::search::pane::SearchPane;
-    use crate::session::file_session_panel::FileSessionPanel;
+    use crate::search::pane::{SavedResults, SavedSearch, SearchPane};
+    use crate::session::file_session_panel::{FileSessionPanel, SavedTab};
     use crate::session::text_editor::stand_in;
     use crate::session_state::{SavedWindow, SessionStore};
     use crate::style::SEARCH_PANE_HEIGHT;
-    use crate::test_support::{choose_item, menu_items, settle};
+    use crate::test_support::{assert_controls_are_named, choose_item, menu_items, settle};
     use gpui_kit::component::Root;
     use gpui_kit::component::dock::{DockPlacement, panel_handle};
     use gpui_kit::prelude::*;
     use gpui_kit::{Focusable as _, TestAppContext};
     use rstest::rstest;
     use std::path::Path;
+    use watch_tower_tail::TextEncoding;
 
     #[gpui_kit::test]
     fn closing_the_last_tab_focuses_the_window(cx: &mut TestAppContext) {
@@ -2401,10 +2409,10 @@ mod tests {
     fn every_window_control_has_an_accessible_name(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let (_app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log"]);
-        let checked = cx.update(crate::test_support::assert_controls_are_named);
+        let checked = cx.update(assert_controls_are_named);
         assert!(checked >= 15, "checked {checked} controls");
         click(cx, "tab-list");
-        cx.update(crate::test_support::assert_controls_are_named);
+        cx.update(assert_controls_are_named);
     }
 
     fn tab_order(cx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
@@ -2733,7 +2741,7 @@ mod tests {
         cx.dispatch_action(SearchAllFiles);
         settle(cx);
         assert_eq!(panels(&app, cx), groups, "it opens once");
-        cx.update(crate::test_support::assert_controls_are_named);
+        cx.update(assert_controls_are_named);
 
         cx.dispatch_action(CloseActiveTab);
         settle(cx);
@@ -2880,7 +2888,7 @@ mod tests {
         focus_active(&app, cx);
         cx.dispatch_action(crate::commands::actions::ToggleSearchPane);
         settle(cx);
-        cx.update(crate::test_support::assert_controls_are_named);
+        cx.update(assert_controls_are_named);
         click(cx, "search-all-files");
         settle(cx);
         assert!(!is_on(cx));
@@ -3088,7 +3096,7 @@ mod tests {
         }
 
         assert_eq!(selected_tab(cx), Some(2), "a right click selects nothing");
-        cx.update(crate::test_support::assert_controls_are_named);
+        cx.update(assert_controls_are_named);
         choose_item(cx, "Open in Text Editor");
         assert_eq!(opened_in_editor(cx), ["a.log"]);
         assert_eq!(selected_tab(cx), Some(2));
@@ -3173,6 +3181,70 @@ mod tests {
         settle(cx);
         assert_eq!(app.read_with(cx, |app, _| app.tab_count()), 0);
         assert!(!available(cx), "there is no file to open");
+    }
+
+    #[gpui_kit::test]
+    fn the_encoding_is_chosen_with_the_keyboard_and_the_search_follows(cx: &mut TestAppContext) {
+        use gpui_kit::px;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log"]);
+        let raw: Vec<u8> = "first\nsecond café\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+
+        std::fs::write(tmp.path().join("a.log"), raw).expect("write the log");
+        settle(cx);
+        let session = app.read_with(cx, |app, _| app.open_sessions[0].clone());
+        let results = |cx: &gpui_kit::VisualTestContext| {
+            session.read_with(cx, |session, cx| {
+                session.search_pane().read(cx).results_view().read(cx).len()
+            })
+        };
+
+        let searched = SavedTab {
+            search_visible: true,
+            search: SavedSearch {
+                query: "café".to_owned(),
+                results: SavedResults::Paused,
+                ..SavedSearch::default()
+            },
+            ..SavedTab::default()
+        };
+
+        session.update_in(cx, |session, window, cx| {
+            session.restore(searched, window, cx);
+        });
+
+        settle(cx);
+        assert_eq!(results(cx), 0, "it is read as UTF-8");
+
+        cx.dispatch_action(ChooseEncoding);
+        settle(cx);
+        let items = menu_items(cx);
+        assert_eq!(items[0], ("Detect Automatically".to_owned(), true));
+        assert_eq!(items.len(), 1 + TextEncoding::all().count());
+        let (menu, window) = cx.update(|window, _| {
+            (
+                window.find_all("popup-menu")[0].bounds(),
+                window.viewport_size(),
+            )
+        });
+
+        assert!(menu.top() >= px(0.0), "{menu:?}");
+        assert!(menu.bottom() <= window.height, "{menu:?}");
+        cx.simulate_keystrokes("down down down enter");
+        settle(cx);
+
+        let (encoding, lines) = session.read_with(cx, |session, cx| {
+            (session.buffer().read(cx).encoding(), session.line_count(cx))
+        });
+
+        assert_eq!((encoding, lines), (TextEncoding::Utf16Le, 2));
+        assert_eq!(results(cx), 1, "searched again with live search off");
+        cx.update(assert_controls_are_named);
     }
 
     fn notifications(cx: &mut gpui_kit::VisualTestContext) -> usize {

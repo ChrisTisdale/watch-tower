@@ -19,8 +19,8 @@
 use crate::commands::accelerator::{Accelerator, ShortcutOs};
 use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
-    ActivateTab7, ActivateTab8, BringAllToFront, CloseActiveTab, CloseSettings, CloseWindow, CopyAllResults,
-    CopySelection, DismissSearch, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
+    ActivateTab7, ActivateTab8, BringAllToFront, ChooseEncoding, CloseActiveTab, CloseSettings, CloseWindow,
+    CopyAllResults, CopySelection, DismissSearch, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
     ExtendSelectionUp, FocusSearch, JumpToBottom, JumpToTop, MinimizeWindow, MoveTabLeft, MoveTabRight,
     MoveTabToNewWindow, NewWindow, NextMatch, NextTab, OpenFile, OpenInTextEditor, OpenSelectedResult, OpenSettings,
     PreviousMatch, PreviousTab, Quit, ResetZoom, ScrollLeft, ScrollRight, SearchAllFiles, SelectAllRows,
@@ -546,6 +546,10 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
             Log,
             MacOther(&["Mod+Down"], &["Ctrl+End"])
         )
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::View, 15, "menu-text-encoding")],
+        ..shortcut!("log.encoding", ChooseEncoding, Global, Log, All(&[]))
     },
     shortcut!(
         "rows.previous",

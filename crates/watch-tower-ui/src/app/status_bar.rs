@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::app::encoding_menu::encoding_button;
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::search::pane::mode_text;
 use crate::session::file_session_panel::FileSessionPanel;
@@ -23,7 +24,7 @@ use crate::style::{STATUS_BAR_HEIGHT, VERY_NARROW_WINDOW_WIDTH};
 use crate::theme::desktop::bar_background;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Window, div, px, text};
+use gpui_kit::{AnyElement, App, ElementId, FocusHandle, Window, div, px, text};
 use std::time::{Duration, SystemTime};
 use watch_tower_localization::translate;
 
@@ -145,7 +146,12 @@ fn separated(side: &'static str, texts: Vec<String>, cx: &App) -> Vec<AnyElement
     elements
 }
 
-pub fn render_status_bar(session: Option<&FileSessionPanel>, window: &Window, cx: &App) -> impl IntoElement {
+pub fn render_status_bar(
+    session: Option<&FileSessionPanel>,
+    encoding_focus: &FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     let background = bar_background(cx);
     let muted = ensure_contrast(theme.muted_foreground, background, MIN_TEXT_CONTRAST);
@@ -173,7 +179,15 @@ pub fn render_status_bar(session: Option<&FileSessionPanel>, window: &Window, cx
                 .min_w_0()
                 .gap_3()
                 .items_center()
-                .children(left),
+                .children(left)
+                .when_some(session, |bar, session| {
+                    bar.child(separator(cx)).child(encoding_button(
+                        session.buffer(),
+                        encoding_focus.clone(),
+                        muted,
+                        cx,
+                    ))
+                }),
         )
         .when(!narrow && !right.is_empty(), |bar| {
             bar.child(

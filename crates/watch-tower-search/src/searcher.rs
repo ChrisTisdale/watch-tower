@@ -30,7 +30,7 @@ use tracing::{debug, trace};
 use watch_tower_config::MatchOptions;
 use watch_tower_tail::encoding::read_start;
 use watch_tower_tail::line_text::{DisplayLine, cap_line, trim_line_ending};
-use watch_tower_tail::{DecodingReader, LineEnds, LogSource, TextEncoding};
+use watch_tower_tail::{DecodingReader, EncodingChoice, LineEnds, LogSource};
 
 const SEARCH_HEAP_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -265,7 +265,7 @@ impl Sink for LossyLineSink<'_> {
     }
 }
 
-/// Searches `source` from `start`, which must be the start of a line, numbering
+/// Searches `source`, read in `encoding`, from `start`, which must be the start of a line, numbering
 /// lines from its line index.
 ///
 /// Only complete lines are searched: a final line without a newline is left
@@ -278,6 +278,7 @@ impl Sink for LossyLineSink<'_> {
 /// [`SearchError::Failed`] if `source` cannot be read.
 pub fn search_file_from(
     source: &LogSource,
+    encoding: EncodingChoice,
     query: &str,
     options: &MatchOptions,
     start: &SearchStart,
@@ -299,7 +300,7 @@ pub fn search_file_from(
     let query_matcher = build_matcher(options, query)?;
     let mut file = source.open().map_err(|err| SearchError::io(&err))?;
     let encoding = read_start(&mut file)
-        .map(|start| TextEncoding::detect(&start))
+        .map(|start| encoding.resolve(&start))
         .map_err(|err| SearchError::io(&err))?;
 
     file.seek(SeekFrom::Start(start.byte))
@@ -375,7 +376,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use watch_tower_tail::line_text::MAX_DISPLAY_LINE_BYTES;
-    use watch_tower_tail::to_offset;
+    use watch_tower_tail::{TextEncoding, to_offset};
 
     struct TempLog {
         dir: tempfile::TempDir,
@@ -401,6 +402,7 @@ mod tests {
 
         search_file_from(
             &path.into(),
+            EncodingChoice::Detect,
             query,
             &options,
             &SearchStart::BEGINNING,
@@ -413,6 +415,7 @@ mod tests {
     fn search_from(path: &Path, query: &str, byte: u64, line: usize) -> SearchProgress {
         search_file_from(
             &path.into(),
+            EncodingChoice::Detect,
             query,
             &MatchOptions::default(),
             &SearchStart { byte, line },
@@ -480,6 +483,31 @@ mod tests {
             let hits = search_all(&temp.path, "first", false, false).expect("search");
             assert_eq!(hits[0].text, "INFO first");
         }
+    }
+
+    #[test]
+    fn a_log_is_searched_in_the_chosen_encoding() {
+        let temp = temp_log("chosen");
+        fs::write(&temp.path, b"ok\n\xe9 \x80\n").expect("write log");
+        let search = |encoding| {
+            search_file_from(
+                &temp.path.as_path().into(),
+                encoding,
+                "é €",
+                &MatchOptions::default(),
+                &SearchStart::BEGINNING,
+                MAX_SEARCH_RESULTS,
+                &AtomicBool::new(false),
+            )
+            .expect("search")
+            .matches
+        };
+
+        assert_eq!(search(EncodingChoice::Detect), []);
+        let western = TextEncoding::from_name("windows-1252").expect("known");
+        let found = search(EncodingChoice::Use(western));
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].line_index, found[0].text.as_str()), (1, "é €"));
     }
 
     #[test]
@@ -607,6 +635,7 @@ mod tests {
         fs::write(&temp.path, "error\n").expect("write log");
         let result = search_file_from(
             &temp.path.as_path().into(),
+            EncodingChoice::Detect,
             "error",
             &MatchOptions::default(),
             &SearchStart::BEGINNING,
@@ -623,6 +652,7 @@ mod tests {
         fs::write(&temp.path, "error\nerror\nerror\n").expect("write log");
         let result = search_file_from(
             &temp.path.as_path().into(),
+            EncodingChoice::Detect,
             "error",
             &MatchOptions::default(),
             &SearchStart::BEGINNING,

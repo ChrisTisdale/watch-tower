@@ -59,6 +59,7 @@ Right-click a log line, a search result or a tab for the commands that apply to 
 | `follow.toggle_in_log` | Toggle Follow Tail in the Log | `F` | Yes |
 | `log.jump_top` | Jump to Top | `Cmd+Up` | Yes |
 | `log.jump_bottom` | Jump to Bottom | `Cmd+Down` | Yes |
+| `log.encoding` | Choose Text Encoding | None | Yes |
 | `rows.previous` | Previous Row | `Up` | Yes |
 | `rows.next` | Next Row | `Down` | Yes |
 | `rows.page_up` | Page Up | `PageUp` | Yes |
@@ -116,6 +117,7 @@ Right-click a log line, a search result or a tab for the commands that apply to 
 | `follow.toggle_in_log` | Toggle Follow Tail in the Log | `F` | Yes |
 | `log.jump_top` | Jump to Top | `Ctrl+Home` | Yes |
 | `log.jump_bottom` | Jump to Bottom | `Ctrl+End` | Yes |
+| `log.encoding` | Choose Text Encoding | None | Yes |
 | `rows.previous` | Previous Row | `Up` | Yes |
 | `rows.next` | Next Row | `Down` | Yes |
 | `rows.page_up` | Page Up | `PageUp` | Yes |
@@ -173,6 +175,7 @@ Right-click a log line, a search result or a tab for the commands that apply to 
 | `follow.toggle_in_log` | Toggle Follow Tail in the Log | `F` | Yes |
 | `log.jump_top` | Jump to Top | `Ctrl+Home` | Yes |
 | `log.jump_bottom` | Jump to Bottom | `Ctrl+End` | Yes |
+| `log.encoding` | Choose Text Encoding | None | Yes |
 | `rows.previous` | Previous Row | `Up` | Yes |
 | `rows.next` | Next Row | `Down` | Yes |
 | `rows.page_up` | Page Up | `PageUp` | Yes |

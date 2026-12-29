@@ -1137,6 +1137,7 @@ mod tests {
     use gpui_kit::{TestAppContext, size};
     use std::path::{Path, PathBuf};
     use watch_tower_config::{ConfirmClose, MatchOptions, Toggle};
+    use watch_tower_tail::{EncodingChoice, LegacyEncoding, TextEncoding};
 
     fn start(state_dir: &Path, cx: &TestAppContext) {
         cx.update(|cx| {
@@ -1535,8 +1536,11 @@ mod tests {
         view(window, cx).read_with(cx, |view, _| view.sessions()[0].clone())
     }
 
+    const WESTERN: EncodingChoice = EncodingChoice::Use(TextEncoding::Legacy(LegacyEncoding::ALL[2]));
+
     fn searched_tab() -> SavedTab {
         SavedTab {
+            encoding: Some("windows-1252".to_owned()),
             search_visible: false,
             search_set_aside: true,
             follow_tail: false,
@@ -1561,7 +1565,11 @@ mod tests {
         let tab = first_tab(window, first);
         window
             .update(first, |_, window, cx| {
-                tab.update(cx, |tab, cx| tab.restore(searched_tab(), window, cx));
+                tab.update(cx, |tab, cx| {
+                    tab.restore(searched_tab(), window, cx);
+                    tab.buffer()
+                        .update(cx, |buffer, cx| buffer.set_encoding(WESTERN, cx));
+                });
             })
             .expect("the window is open");
 
@@ -1590,6 +1598,11 @@ mod tests {
         let restored = search_and_restart(false, first, second);
         assert_eq!(restored.search, SavedSearch::default());
         assert!(restored.search_visible);
+        assert_eq!(
+            restored.encoding,
+            searched_tab().encoding,
+            "the encoding isn't part of the search"
+        );
     }
 
     #[gpui_kit::test]

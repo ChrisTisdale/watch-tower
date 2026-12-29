@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime};
 use tracing::{debug, trace};
 use watch_tower_tail::tail_state::{PageJob, TailState};
 use watch_tower_tail::watcher::start_watcher;
-use watch_tower_tail::{DisplayLine, LineCopy, LogSource, ReadProblem};
+use watch_tower_tail::{DisplayLine, EncodingChoice, LineCopy, LogSource, ReadProblem, TextEncoding};
 
 const POLL_COALESCE_INTERVAL: Duration = Duration::from_millis(100);
 /// Network shares send few change events or none, so the file is also scanned on this beat.
@@ -44,12 +44,17 @@ pub struct FileBufferModel {
 }
 
 impl FileBufferModel {
+    #[cfg(test)]
     pub fn open(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self::open_in(path, EncodingChoice::Detect, cx)
+    }
+
+    pub fn open_in(path: PathBuf, encoding: EncodingChoice, cx: &mut Context<Self>) -> Self {
         debug!(path = %path.display(), "Opening the file and watching it for changes");
         let dirty = Arc::new(AtomicBool::new(false));
         let poll_task = Some(Self::start_coalesce_loop(Arc::clone(&dirty), cx));
         let mut model = Self {
-            state: TailState::new(path),
+            state: TailState::new(path).with_encoding(encoding),
             watcher: None,
             watcher_starting: false,
             watcher_failed: Arc::new(AtomicBool::new(false)),
@@ -115,6 +120,29 @@ impl FileBufferModel {
     #[must_use]
     pub fn last_error(&self) -> Option<&str> {
         self.state.last_error()
+    }
+
+    #[must_use]
+    pub const fn encoding(&self) -> TextEncoding {
+        self.state.encoding()
+    }
+
+    #[must_use]
+    pub const fn encoding_choice(&self) -> EncodingChoice {
+        self.state.encoding_choice()
+    }
+
+    /// The choice the lines shown were read with, for a search to use the same.
+    #[must_use]
+    pub const fn scanned_encoding_choice(&self) -> EncodingChoice {
+        self.state.scanned_encoding_choice()
+    }
+
+    pub fn set_encoding(&mut self, encoding: EncodingChoice, cx: &mut Context<Self>) {
+        if self.state.set_encoding(encoding) {
+            self.refresh_from_disk(cx);
+            cx.notify();
+        }
     }
 
     pub fn set_tailing(&mut self, tailing: bool, cx: &mut Context<Self>) {
@@ -315,6 +343,36 @@ mod tests {
         model.update(cx, |model, cx| model.set_tailing(true, cx));
         cx.run_until_parked();
         assert_eq!(model.read_with(cx, |model, _| model.len()), 3, "resumed");
+    }
+
+    #[gpui_kit::test]
+    fn choosing_an_encoding_reads_the_file_again_even_while_paused(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, b"\xe9t\xe9\n").unwrap();
+        let model = cx.new(|cx| FileBufferModel::open(path, cx));
+        cx.run_until_parked();
+        let western = TextEncoding::from_name("windows-1252").expect("known");
+        model.update(cx, |model, cx| {
+            model.set_tailing(false, cx);
+            model.set_encoding(EncodingChoice::Use(western), cx);
+            assert!(model.is_indexing());
+            assert_eq!(model.len(), 1, "the lines stay meanwhile");
+        });
+
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
+            assert!(!model.is_indexing());
+            assert_eq!(model.encoding(), western);
+            model.display_lines(0..1, cx);
+        });
+
+        cx.run_until_parked();
+        let lines = model.update(cx, |model, cx| model.display_lines(0..1, cx));
+        assert_eq!(
+            lines[0].as_ref().map(|line| line.text.as_str()),
+            Some("été")
+        );
     }
 
     #[gpui_kit::test]

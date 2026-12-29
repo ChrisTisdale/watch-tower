@@ -45,6 +45,7 @@ unit_actions![
     ToggleFullScreen,
     BringAllToFront,
     OpenInTextEditor,
+    ChooseEncoding,
     CloseActiveTab,
     MoveTabToNewWindow,
     NextTab,

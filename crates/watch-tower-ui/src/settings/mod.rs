@@ -23,7 +23,6 @@ mod font_dropdown;
 mod general;
 mod highlighting;
 mod language;
-mod menu_button;
 mod number_stepper;
 mod page_list;
 mod reveal;
@@ -599,7 +598,7 @@ mod window_tests {
     use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{ElementId, Modifiers, Role, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
 
-    const MENU_BUTTON: &str = "watch_tower_ui::settings::menu_button::MenuButton";
+    const MENU_BUTTON: &str = "watch_tower_ui::menu_button::MenuButton";
 
     fn open_settings<'a>(cx: &'a mut TestAppContext, state_dir: &std::path::Path) -> &'a mut VisualTestContext {
         let cx = settings_window(cx, state_dir);

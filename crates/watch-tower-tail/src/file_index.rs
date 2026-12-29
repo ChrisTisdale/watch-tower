@@ -20,7 +20,7 @@
 //! file can be read without holding the file in memory.
 
 use crate::decoding_reader::DecodingReader;
-use crate::encoding::{DETECTION_BYTES, TextEncoding, read_start};
+use crate::encoding::{DETECTION_BYTES, EncodingChoice, TextEncoding, read_start};
 use crate::error_field;
 use crate::line_copy::{LineCopy, LineSpan};
 use crate::line_ends::LineEnds;
@@ -31,6 +31,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{debug, trace};
 
 const LINES_PER_PAGE: usize = 64;
@@ -124,6 +125,8 @@ pub(super) fn read_line_capped<R: BufRead>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanCursor {
     source: LogSource,
+    choice: EncodingChoice,
+    scanned_choice: EncodingChoice,
     encoding: TextEncoding,
     indexed_bytes: u64,
     total_lines: usize,
@@ -150,10 +153,12 @@ impl ScanCursor {
         &self.source
     }
 
-    const fn start_of(source: LogSource, generation: u64, scans: u64) -> Self {
+    fn start_over(&self) -> Self {
         Self {
-            source,
-            encoding: TextEncoding::Utf8,
+            source: self.source.clone(),
+            choice: self.choice,
+            scanned_choice: self.choice,
+            encoding: self.encoding,
             indexed_bytes: 0,
             total_lines: 0,
             page_offsets_len: 1,
@@ -162,8 +167,20 @@ impl ScanCursor {
             last_line_start_offset: 0,
             last_line_terminated: true,
             open_page_offset: 0,
-            generation,
-            scans,
+            // Only discarding indexed content invalidates what callers have seen.
+            generation: self.generation + u64::from(self.indexed_bytes > 0),
+            scans: self.scans,
+        }
+    }
+
+    /// The first bytes of the log, if its encoding has to be found out again.
+    fn read_start_if_needed(&self, file: &mut File, rewritten: bool) -> io::Result<Option<Vec<u8>>> {
+        // A log this short may have been read in the middle of its byte order mark.
+        let short = self.indexed_bytes < super::to_offset(DETECTION_BYTES);
+        if rewritten || short || self.choice != self.scanned_choice {
+            read_start(file).map(Some)
+        } else {
+            Ok(None)
         }
     }
 }
@@ -173,6 +190,7 @@ impl ScanCursor {
 pub struct ScanDelta {
     reset: bool,
     has_new_data: bool,
+    choice: EncodingChoice,
     encoding: TextEncoding,
     identity: Option<FileIdentity>,
     first_changed_line: usize,
@@ -329,6 +347,8 @@ pub struct CachedRange {
 #[derive(Debug)]
 pub struct PagedFileIndex {
     source: LogSource,
+    choice: EncodingChoice,
+    scanned_choice: EncodingChoice,
     encoding: TextEncoding,
     page_offsets: Vec<u64>,
     total_lines: usize,
@@ -350,6 +370,8 @@ impl PagedFileIndex {
     pub fn new(source: impl Into<LogSource>) -> Self {
         Self {
             source: source.into(),
+            choice: EncodingChoice::Detect,
+            scanned_choice: EncodingChoice::Detect,
             encoding: TextEncoding::Utf8,
             page_offsets: vec![0],
             total_lines: 0,
@@ -398,7 +420,36 @@ impl PagedFileIndex {
         &self.source
     }
 
-    /// The encoding the log is read in, as its start told at the last scan.
+    /// Reads the log in `choice` from now on. A log already indexed keeps its
+    /// lines until the next scan, which starts over if the encoding differs.
+    #[must_use]
+    pub const fn with_encoding(mut self, choice: EncodingChoice) -> Self {
+        self.set_encoding(choice);
+        self
+    }
+
+    /// See [`Self::with_encoding`].
+    pub const fn set_encoding(&mut self, choice: EncodingChoice) {
+        self.choice = choice;
+        if self.indexed_bytes == 0 {
+            self.scanned_choice = choice;
+        }
+    }
+
+    /// The encoding chosen for the log.
+    #[must_use]
+    pub const fn encoding_choice(&self) -> EncodingChoice {
+        self.choice
+    }
+
+    /// The choice the indexed lines were read with, which is an earlier one
+    /// until the scan after [`Self::set_encoding`].
+    #[must_use]
+    pub const fn scanned_encoding_choice(&self) -> EncodingChoice {
+        self.scanned_choice
+    }
+
+    /// The encoding the indexed lines were read in.
     #[must_use]
     pub const fn encoding(&self) -> TextEncoding {
         self.encoding
@@ -430,7 +481,7 @@ impl PagedFileIndex {
     /// # Errors
     /// Returns [`io::Error`] if opening, seeking, or reading fails.
     pub fn scan_new_bytes(&mut self) -> io::Result<bool> {
-        let delta = Self::scan(&self.scan_cursor())?;
+        let delta = Self::scan(&self.scan_cursor(), &AtomicBool::new(false))?;
         Ok(self.apply_scan(delta))
     }
 
@@ -439,6 +490,8 @@ impl PagedFileIndex {
     pub fn scan_cursor(&self) -> ScanCursor {
         ScanCursor {
             source: self.source.clone(),
+            choice: self.choice,
+            scanned_choice: self.scanned_choice,
             encoding: self.encoding,
             indexed_bytes: self.indexed_bytes,
             total_lines: self.total_lines,
@@ -459,11 +512,13 @@ impl PagedFileIndex {
 
     /// Scans the bytes appended since `cursor`, or the whole file if it was
     /// truncated or replaced. It does not touch the index, so it can run on a
-    /// background thread; apply the result with [`Self::apply_scan`].
+    /// background thread; apply the result with [`Self::apply_scan`]. Setting
+    /// `cancel` stops it.
     ///
     /// # Errors
-    /// Returns [`io::Error`] if opening, seeking, or reading fails.
-    pub fn scan(cursor: &ScanCursor) -> io::Result<ScanDelta> {
+    /// Returns [`io::Error`] if opening, seeking, or reading fails, or if the
+    /// scan was cancelled.
+    pub fn scan(cursor: &ScanCursor, cancel: &AtomicBool) -> io::Result<ScanDelta> {
         let path = cursor.path();
         trace!(path = %path.display(), indexed_bytes = cursor.indexed_bytes, "Scanning for new file bytes");
         let file = super::open_regular_file(path).inspect_err(
@@ -472,7 +527,7 @@ impl PagedFileIndex {
 
         let file_len = file.metadata()?.len();
         let identity = file_identity(&file);
-        Self::scan_file(cursor, file, file_len, identity)
+        Self::scan_file(cursor, file, file_len, identity, cancel)
     }
 
     fn scan_file(
@@ -480,6 +535,7 @@ impl PagedFileIndex {
         mut file: File,
         file_len: u64,
         identity: Option<FileIdentity>,
+        cancel: &AtomicBool,
     ) -> io::Result<ScanDelta> {
         let path = cursor.path();
         let replaced = matches!((cursor.identity, identity), (Some(known), Some(current)) if known != current);
@@ -489,27 +545,20 @@ impl PagedFileIndex {
             rewritten = read_before(&mut file, cursor.indexed_bytes, len)? != cursor.fingerprint;
         }
 
-        // A log this short may have been read in the middle of its byte order mark.
-        let start = if rewritten || cursor.indexed_bytes < super::to_offset(DETECTION_BYTES) {
-            Some(read_start(&mut file)?)
-        } else {
-            None
-        };
-
+        let start = cursor.read_start_if_needed(&mut file, rewritten)?;
         let encoding = start
             .as_deref()
-            .map_or(cursor.encoding, TextEncoding::detect);
+            .map_or(cursor.encoding, |start| cursor.choice.resolve(start));
 
         rewritten |= cursor.indexed_bytes > 0 && encoding != cursor.encoding;
 
         let fresh;
         let base = if rewritten {
             if cursor.indexed_bytes > 0 {
-                debug!(path = %path.display(), old_bytes = cursor.indexed_bytes, new_bytes = file_len, "File truncated or replaced; indexing it again");
+                debug!(path = %path.display(), old_bytes = cursor.indexed_bytes, new_bytes = file_len, "File truncated, replaced or read in another encoding; indexing it again");
             }
 
-            let generation = cursor.generation + u64::from(cursor.indexed_bytes > 0);
-            fresh = ScanCursor::start_of(cursor.source.clone(), generation, cursor.scans);
+            fresh = cursor.start_over();
             &fresh
         } else {
             cursor
@@ -518,6 +567,7 @@ impl PagedFileIndex {
         let mut delta = ScanDelta {
             reset: rewritten,
             has_new_data: false,
+            choice: cursor.choice,
             encoding,
             identity: identity.or(base.identity),
             first_changed_line: base.total_lines,
@@ -564,6 +614,10 @@ impl PagedFileIndex {
         let mut line_start = scan_start;
         // Only newline positions are recorded, so memory use does not depend on line length.
         loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(io::Error::other("scan cancelled"));
+            }
+
             let chunk = reader.fill_buf()?;
             if chunk.is_empty() {
                 break;
@@ -610,6 +664,7 @@ impl PagedFileIndex {
 
         self.identity = delta.identity;
         self.encoding = delta.encoding;
+        self.scanned_choice = delta.choice;
         if !delta.has_new_data {
             return delta.reset;
         }
@@ -1081,7 +1136,14 @@ mod tests {
         fn scan_as(index: &mut PagedFileIndex, identity: Option<FileIdentity>) -> bool {
             let file = File::open(index.path()).unwrap();
             let file_len = file.metadata().unwrap().len();
-            let delta = PagedFileIndex::scan_file(&index.scan_cursor(), file, file_len, identity).unwrap();
+            let delta = PagedFileIndex::scan_file(
+                &index.scan_cursor(),
+                file,
+                file_len,
+                identity,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
             index.apply_scan(delta)
         }
 
@@ -1201,6 +1263,47 @@ mod tests {
         assert_eq!(index.encoding(), TextEncoding::Utf8);
         assert_eq!(index.generation(), 2);
         assert_eq!(index.read_range(0..1), ["short"]);
+    }
+
+    #[test]
+    fn choosing_an_encoding_reads_the_log_again_only_if_it_differs() {
+        let temp = temp_file("chosen");
+        fs::write(&temp.path, b"\xc3\xa9\nnext\n").unwrap();
+        let mut index = PagedFileIndex::open(temp.path).unwrap();
+        index.set_encoding(EncodingChoice::Use(TextEncoding::Utf8));
+        assert!(!index.scan_new_bytes().unwrap(), "already read as UTF-8");
+        assert_eq!(index.generation(), 0);
+
+        let western = TextEncoding::from_name("windows-1252").unwrap();
+        index.set_encoding(EncodingChoice::Use(western));
+        assert_eq!(index.encoding(), TextEncoding::Utf8, "until the scan");
+        assert_eq!(index.read_range(0..2), ["é", "next"]);
+        assert!(index.scan_new_bytes().unwrap());
+        assert_eq!(index.encoding(), western);
+        assert_eq!(index.generation(), 1);
+        assert_eq!(index.read_range(0..2), ["Ã©", "next"]);
+        assert!(!index.scan_new_bytes().unwrap());
+
+        index.set_encoding(EncodingChoice::Detect);
+        assert!(index.scan_new_bytes().unwrap());
+        assert_eq!(index.encoding(), TextEncoding::Utf8);
+        assert_eq!(index.generation(), 2);
+    }
+
+    #[test]
+    fn a_chosen_encoding_stays_when_the_log_is_replaced() {
+        let utf16 = EncodingChoice::Use(TextEncoding::Utf16Le);
+        let temp = temp_file("kept");
+        fs::write(&temp.path, TextEncoding::Utf16Le.encode("no mark\n")).unwrap();
+        let mut index = PagedFileIndex::new(temp.path.clone()).with_encoding(utf16);
+        index.scan_new_bytes().unwrap();
+        assert_eq!(index.generation(), 0);
+        assert_eq!(index.read_range(0..1), ["no mark"]);
+
+        fs::write(&temp.path, TextEncoding::Utf16Le.encode("new\n")).unwrap();
+        assert!(index.scan_new_bytes().unwrap());
+        assert_eq!(index.encoding_choice(), utf16);
+        assert_eq!(index.read_range(0..1), ["new"]);
     }
 
     #[test]

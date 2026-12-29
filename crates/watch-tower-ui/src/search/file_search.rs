@@ -23,10 +23,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use watch_tower_config::Toggle;
 use watch_tower_search::SearchStart;
+use watch_tower_tail::EncodingChoice;
+
+/// What identifies a file's contents when it was searched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contents {
+    pub encoding: EncodingChoice,
+    pub generation: u64,
+    pub len: Option<u64>,
+}
 
 /// How far a search has read its file, to search only new lines later.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchCursor {
+    pub encoding: EncodingChoice,
     pub content_generation: u64,
     pub end_byte: u64,
     pub end_line: usize,
@@ -53,18 +63,25 @@ pub enum FileChangeAction {
 }
 
 /// Live search is the pane's own toggle; following the tail in the log plays
-/// no part here.
+/// no part here. `encoding` is the choice the file's lines were read with.
 #[must_use]
 pub fn file_change_action(
     live: Toggle,
     has_query: bool,
     running: bool,
     cursor: Option<&SearchCursor>,
+    encoding: EncodingChoice,
     content_generation: u64,
     file_len: Option<u64>,
 ) -> FileChangeAction {
     if !has_query {
         return FileChangeAction::Nothing;
+    }
+
+    // Unlike a change to the file, this is the user's: the results follow it.
+    let new_encoding = cursor.is_some_and(|c| c.encoding != encoding && c.content_generation != content_generation);
+    if new_encoding && !running {
+        return FileChangeAction::Rerun;
     }
 
     if live.is_off() {

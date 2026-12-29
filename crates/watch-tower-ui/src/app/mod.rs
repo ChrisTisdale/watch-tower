@@ -21,6 +21,7 @@ pub mod application;
 pub mod drag_out;
 pub mod drop_target;
 pub mod empty_state;
+pub mod encoding_menu;
 pub mod license_dialog;
 mod licenses;
 pub mod main_windows;
