@@ -272,23 +272,6 @@ mod tests {
         String::from_utf8(read_from(raw, encoding, 0, usize::MAX)).expect("valid UTF-8")
     }
 
-    fn encode(text: &str, encoding: TextEncoding) -> Vec<u8> {
-        match encoding {
-            TextEncoding::Utf8 => text.as_bytes().to_vec(),
-            TextEncoding::Utf16Le => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
-            TextEncoding::Utf16Be => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
-            TextEncoding::Utf32Le => text
-                .chars()
-                .flat_map(|c| u32::from(c).to_le_bytes())
-                .collect(),
-            TextEncoding::Utf32Be => text
-                .chars()
-                .flat_map(|c| u32::from(c).to_be_bytes())
-                .collect(),
-            TextEncoding::Legacy(legacy) => legacy.encoding().encode(text).0.into_owned(),
-        }
-    }
-
     fn named(name: &str) -> TextEncoding {
         TextEncoding::from_name(name).expect("a known encoding")
     }
@@ -296,7 +279,7 @@ mod tests {
     #[test]
     fn unicode_text_is_read_whole_however_the_reads_are_split() {
         for encoding in TextEncoding::UNICODE {
-            let raw = encode(TEXT, encoding);
+            let raw = encoding.encode(TEXT);
             for step in 1..=raw.len() {
                 assert_eq!(
                     read_from(&raw, encoding, 0, step),
@@ -326,7 +309,7 @@ mod tests {
     #[test]
     fn only_a_mark_at_the_start_of_the_file_is_removed() {
         for encoding in TextEncoding::UNICODE {
-            let raw = encode("\u{feff}a\n\u{feff}b", encoding);
+            let raw = encoding.encode("\u{feff}a\n\u{feff}b");
             assert!(raw.starts_with(encoding.byte_order_mark()));
             for step in 1..=raw.len() {
                 assert_eq!(
@@ -383,7 +366,7 @@ mod tests {
         let text = "日本語 line\n".repeat(RAW_BUFFER_BYTES / 4);
         for encoding in TextEncoding::UNICODE {
             assert!(
-                read(&encode(&text, encoding), encoding) == text,
+                read(&encoding.encode(&text), encoding) == text,
                 "{encoding:?}"
             );
         }

@@ -19,8 +19,11 @@
 //! An index of where each line starts, kept in pages, so any line of a large
 //! file can be read without holding the file in memory.
 
+use crate::decoding_reader::DecodingReader;
+use crate::encoding::{DETECTION_BYTES, TextEncoding, read_start};
 use crate::error_field;
 use crate::line_copy::{LineCopy, LineSpan};
+use crate::line_ends::LineEnds;
 use crate::line_text::{DisplayLine, MAX_DISPLAY_LINE_BYTES, trim_line_ending};
 use crate::source::{LogSource, SourceReader};
 use std::collections::{HashMap, VecDeque};
@@ -63,6 +66,13 @@ fn file_identity(file: &File) -> Option<FileIdentity> {
         })
         .ok()
         .map(|info| (info.volume_serial_number(), info.file_index()))
+}
+
+fn read_before(file: &mut File, end: u64, len: usize) -> io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(end - super::to_offset(len)))?;
+    let mut bytes = vec![0; len];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub(super) fn read_line_capped<R: BufRead>(
@@ -114,6 +124,7 @@ pub(super) fn read_line_capped<R: BufRead>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanCursor {
     source: LogSource,
+    encoding: TextEncoding,
     indexed_bytes: u64,
     total_lines: usize,
     page_offsets_len: usize,
@@ -142,6 +153,7 @@ impl ScanCursor {
     const fn start_of(source: LogSource, generation: u64, scans: u64) -> Self {
         Self {
             source,
+            encoding: TextEncoding::Utf8,
             indexed_bytes: 0,
             total_lines: 0,
             page_offsets_len: 1,
@@ -161,6 +173,7 @@ impl ScanCursor {
 pub struct ScanDelta {
     reset: bool,
     has_new_data: bool,
+    encoding: TextEncoding,
     identity: Option<FileIdentity>,
     first_changed_line: usize,
     page_offsets_len: usize,
@@ -212,6 +225,7 @@ impl ScanDelta {
 
         Some(PageRequest {
             source: source.clone(),
+            encoding: self.encoding,
             pages,
             stamp: PageStamp {
                 generation: self.generation,
@@ -239,6 +253,7 @@ const fn open_line_page(total_lines: usize, last_line_terminated: bool) -> usize
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageRequest {
     source: LogSource,
+    encoding: TextEncoding,
     pages: Vec<(usize, u64)>,
     stamp: PageStamp,
 }
@@ -286,7 +301,7 @@ impl PageRequest {
             trace!(path = %self.source.path().display(), page_ix, start_byte, "Loading page from disk");
             pages.push((
                 page_ix,
-                PagedFileIndex::read_page_from_file(file, start_byte)?,
+                PagedFileIndex::read_page_from_file(file, self.encoding, start_byte)?,
             ));
         }
 
@@ -314,6 +329,7 @@ pub struct CachedRange {
 #[derive(Debug)]
 pub struct PagedFileIndex {
     source: LogSource,
+    encoding: TextEncoding,
     page_offsets: Vec<u64>,
     total_lines: usize,
     indexed_bytes: u64,
@@ -334,6 +350,7 @@ impl PagedFileIndex {
     pub fn new(source: impl Into<LogSource>) -> Self {
         Self {
             source: source.into(),
+            encoding: TextEncoding::Utf8,
             page_offsets: vec![0],
             total_lines: 0,
             indexed_bytes: 0,
@@ -381,6 +398,12 @@ impl PagedFileIndex {
         &self.source
     }
 
+    /// The encoding the log is read in, as its start told at the last scan.
+    #[must_use]
+    pub const fn encoding(&self) -> TextEncoding {
+        self.encoding
+    }
+
     /// The number of lines indexed.
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -416,6 +439,7 @@ impl PagedFileIndex {
     pub fn scan_cursor(&self) -> ScanCursor {
         ScanCursor {
             source: self.source.clone(),
+            encoding: self.encoding,
             indexed_bytes: self.indexed_bytes,
             total_lines: self.total_lines,
             page_offsets_len: self.page_offsets.len(),
@@ -461,14 +485,22 @@ impl PagedFileIndex {
         let replaced = matches!((cursor.identity, identity), (Some(known), Some(current)) if known != current);
         let mut rewritten = replaced || file_len < cursor.indexed_bytes;
         if !rewritten && !cursor.fingerprint.is_empty() {
-            file.seek(SeekFrom::Start(
-                cursor.indexed_bytes - super::to_offset(cursor.fingerprint.len()),
-            ))?;
-
-            let mut fingerprint = vec![0; cursor.fingerprint.len()];
-            file.read_exact(&mut fingerprint)?;
-            rewritten = fingerprint != cursor.fingerprint;
+            let len = cursor.fingerprint.len();
+            rewritten = read_before(&mut file, cursor.indexed_bytes, len)? != cursor.fingerprint;
         }
+
+        // A log this short may have been read in the middle of its byte order mark.
+        let start = if rewritten || cursor.indexed_bytes < super::to_offset(DETECTION_BYTES) {
+            Some(read_start(&mut file)?)
+        } else {
+            None
+        };
+
+        let encoding = start
+            .as_deref()
+            .map_or(cursor.encoding, TextEncoding::detect);
+
+        rewritten |= cursor.indexed_bytes > 0 && encoding != cursor.encoding;
 
         let fresh;
         let base = if rewritten {
@@ -486,6 +518,7 @@ impl PagedFileIndex {
         let mut delta = ScanDelta {
             reset: rewritten,
             has_new_data: false,
+            encoding,
             identity: identity.or(base.identity),
             first_changed_line: base.total_lines,
             page_offsets_len: base.page_offsets_len,
@@ -516,11 +549,18 @@ impl PagedFileIndex {
             base.indexed_bytes
         };
 
+        let mark = encoding.byte_order_mark();
+        let scan_start = if scan_start == 0 && start.is_some_and(|start| start.starts_with(mark)) {
+            super::to_offset(mark.len())
+        } else {
+            scan_start
+        };
+
         delta.first_changed_line = delta.total_lines;
 
         file.seek(SeekFrom::Start(scan_start))?;
         let mut reader = BufReader::with_capacity(256 * 1024, file);
-        let mut offset = scan_start;
+        let mut line_ends = LineEnds::new(encoding, scan_start);
         let mut line_start = scan_start;
         // Only newline positions are recorded, so memory use does not depend on line length.
         loop {
@@ -529,8 +569,7 @@ impl PagedFileIndex {
                 break;
             }
 
-            for newline in memchr::memchr_iter(b'\n', chunk) {
-                let next_line_start = offset + super::to_offset(newline) + 1;
+            line_ends.scan(chunk, |next_line_start| {
                 delta.total_lines += 1;
                 delta.last_line_start_offset = line_start;
                 delta.last_line_terminated = true;
@@ -539,13 +578,13 @@ impl PagedFileIndex {
                 }
 
                 line_start = next_line_start;
-            }
+            });
 
             let len = chunk.len();
-            offset += super::to_offset(len);
             reader.consume(len);
         }
 
+        let offset = line_ends.offset();
         if line_start < offset {
             delta.total_lines += 1;
             delta.last_line_start_offset = line_start;
@@ -555,10 +594,7 @@ impl PagedFileIndex {
         let mut file = reader.into_inner();
         // An offset too large for usize is certainly past the fingerprint length.
         let fingerprint_len = usize::try_from(offset).map_or(FINGERPRINT_BYTES, |offset| offset.min(FINGERPRINT_BYTES));
-        file.seek(SeekFrom::Start(offset - super::to_offset(fingerprint_len)))?;
-        let mut fingerprint = vec![0; fingerprint_len];
-        file.read_exact(&mut fingerprint)?;
-        delta.fingerprint = fingerprint;
+        delta.fingerprint = read_before(&mut file, offset, fingerprint_len)?;
         delta.indexed_bytes = offset;
         delta.has_new_data = true;
         delta.scans += 1;
@@ -573,6 +609,7 @@ impl PagedFileIndex {
         }
 
         self.identity = delta.identity;
+        self.encoding = delta.encoding;
         if !delta.has_new_data {
             return delta.reset;
         }
@@ -663,6 +700,7 @@ impl PagedFileIndex {
         let page_count = self.page_count();
         PageRequest {
             source: self.source.clone(),
+            encoding: self.encoding,
             pages: pages
                 .into_iter()
                 .filter(|&page_ix| page_ix < page_count)
@@ -768,6 +806,7 @@ impl PagedFileIndex {
 
         LineCopy {
             source: self.source.clone(),
+            encoding: self.encoding,
             spans,
         }
     }
@@ -798,9 +837,13 @@ impl PagedFileIndex {
         Ok(())
     }
 
-    fn read_page_from_file(file: &mut SourceReader, start_byte: u64) -> io::Result<Vec<DisplayLine>> {
+    fn read_page_from_file(
+        file: &mut SourceReader,
+        encoding: TextEncoding,
+        start_byte: u64,
+    ) -> io::Result<Vec<DisplayLine>> {
         file.seek(SeekFrom::Start(start_byte))?;
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::new(DecodingReader::new(file, encoding, start_byte));
         let mut lines = Vec::with_capacity(LINES_PER_PAGE);
         let mut raw = Vec::new();
         let cap = Some(MAX_DISPLAY_LINE_BYTES);
@@ -1077,6 +1120,104 @@ mod tests {
         let lines = index.read_range(0..1);
         assert!(lines[0].starts_with("ok "));
         assert!(lines[0].ends_with(" bytes"));
+    }
+
+    #[test]
+    fn logs_with_a_byte_order_mark_are_followed_when_writes_end_anywhere() {
+        let text = "INFO café\r\n日本語 🚀\n\n\u{a05}\u{10a}\u{a0a}\nend";
+        for encoding in TextEncoding::UNICODE {
+            let raw = encoding.encode(&format!("\u{feff}{text}"));
+            for step in [1, 3, 5, raw.len()] {
+                let temp = temp_file("followed");
+                fs::write(&temp.path, "").unwrap();
+                let mut index = PagedFileIndex::open(temp.path.clone()).unwrap();
+                let mut file = OpenOptions::new().append(true).open(&temp.path).unwrap();
+                for chunk in raw.chunks(step) {
+                    file.write_all(chunk).unwrap();
+                    index.scan_new_bytes().unwrap();
+                }
+
+                assert_eq!(index.encoding(), encoding);
+                assert_eq!(
+                    index.read_range(0..index.len()),
+                    ["INFO café", "日本語 🚀", "", "\u{a05}\u{10a}\u{a0a}", "end"],
+                    "{encoding:?} in writes of {step}"
+                );
+                assert_eq!(
+                    index.line_copy([0..2, 4..5]).read(MAX_COPY_BYTES).unwrap(),
+                    ["INFO café\n日本語 🚀", "end"],
+                    "{encoding:?} in writes of {step}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pages_past_the_first_are_decoded_from_their_own_offset() {
+        let text: String = (0..200).fold(String::new(), |mut text, line| {
+            writeln!(text, "行 {line}").unwrap();
+            text
+        });
+
+        for encoding in TextEncoding::UNICODE {
+            let temp = temp_file("pages");
+            fs::write(&temp.path, encoding.encode(&format!("\u{feff}{text}"))).unwrap();
+            let mut index = PagedFileIndex::open(temp.path).unwrap();
+            assert_eq!(index.len(), 200);
+            assert_eq!(
+                index.read_range(127..130),
+                ["行 127", "行 128", "行 129"],
+                "{encoding:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_log_with_only_a_byte_order_mark_has_no_lines() {
+        for encoding in TextEncoding::UNICODE {
+            let temp = temp_file("mark");
+            fs::write(&temp.path, encoding.byte_order_mark()).unwrap();
+            let index = PagedFileIndex::open(temp.path).unwrap();
+            assert!(index.is_empty(), "{encoding:?}");
+            assert_eq!(index.encoding(), encoding);
+        }
+    }
+
+    #[test]
+    fn a_replaced_or_truncated_log_has_its_encoding_detected_again() {
+        let temp = temp_file("redetected");
+        fs::write(&temp.path, "plain text\nsecond\n").unwrap();
+        let mut index = PagedFileIndex::open(temp.path.clone()).unwrap();
+        assert_eq!(index.encoding(), TextEncoding::Utf8);
+
+        fs::write(&temp.path, TextEncoding::Utf16Le.encode("\u{feff}wide\n")).unwrap();
+        assert!(index.scan_new_bytes().unwrap());
+        assert_eq!(index.encoding(), TextEncoding::Utf16Le);
+        assert_eq!(index.generation(), 1);
+        assert_eq!(index.read_range(0..1), ["wide"]);
+
+        fs::write(&temp.path, "short\n").unwrap();
+        assert!(index.scan_new_bytes().unwrap());
+        assert_eq!(index.encoding(), TextEncoding::Utf8);
+        assert_eq!(index.generation(), 2);
+        assert_eq!(index.read_range(0..1), ["short"]);
+    }
+
+    #[test]
+    fn long_lines_are_cut_at_the_same_length_in_every_encoding() {
+        let long = "é".repeat(MAX_DISPLAY_LINE_BYTES);
+        for encoding in TextEncoding::UNICODE {
+            let temp = temp_file("long");
+            fs::write(
+                &temp.path,
+                encoding.encode(&format!("\u{feff}{long}\nnext\n")),
+            )
+            .unwrap();
+            let mut index = PagedFileIndex::open(temp.path).unwrap();
+            let lines = index.read_range(0..2);
+            assert_eq!(lines[0], long[..MAX_DISPLAY_LINE_BYTES], "{encoding:?}");
+            assert_eq!(lines[1], "next");
+        }
     }
 
     #[test]

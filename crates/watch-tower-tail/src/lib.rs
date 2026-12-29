@@ -33,7 +33,7 @@ pub use decoding_reader::DecodingReader;
 pub use encoding::{EncodingChoice, LegacyEncoding, TextEncoding};
 pub use file_index::PagedFileIndex;
 pub use line_copy::{LineCopy, LineCopyError, MAX_COPY_BYTES};
-pub use line_ends::LineEnds;
+pub use line_ends::{LineCount, LineEnds};
 pub use line_text::DisplayLine;
 pub use regular_file::{NotRegularFile, ReadProblem, open_regular_file};
 pub use source::{LogSource, SourceFacts, SourceReader};

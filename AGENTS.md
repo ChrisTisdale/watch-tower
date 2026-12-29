@@ -66,7 +66,7 @@ Never edit these by hand. CI fails if they are out of date.
 | `text.log` | Colors, tabs, Unicode and line endings |
 | `hostile.log` | Control characters and invalid UTF-8 |
 | `long-lines.log`, `many-matches.log` | The line length and search result limits |
-| `empty.log`, `utf16.log` | An empty file and an unsupported encoding |
+| `empty.log`, `utf16.log` | An empty file and a UTF-16 log |
 | `large.log` | Speed and memory. Add `--include-large`, with a size if 1 GB is too much, such as `--include-large 500MB` |
 
 Existing files are kept. After changing the generator, pass `--existing replace`.

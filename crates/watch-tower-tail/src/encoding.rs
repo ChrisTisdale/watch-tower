@@ -19,9 +19,24 @@
 //! The text encodings a log can be read in, and detecting them.
 
 use encoding_rs::Encoding;
+use std::io::{self, Read, Seek};
 
 /// The most bytes of the start of a log that [`TextEncoding::detect`] needs.
 pub const DETECTION_BYTES: usize = 4;
+
+/// Reads the first [`DETECTION_BYTES`] of `log`, or all of it if it is
+/// shorter, and leaves it positioned after them.
+///
+/// # Errors
+/// Returns [`io::Error`] if positioning or reading fails.
+pub fn read_start(log: &mut (impl Read + Seek)) -> io::Result<Vec<u8>> {
+    log.rewind()?;
+    let mut start = Vec::with_capacity(DETECTION_BYTES);
+    log.take(crate::to_offset(DETECTION_BYTES))
+        .read_to_end(&mut start)?;
+
+    Ok(start)
+}
 
 /// An encoding from before Unicode. It can't be detected, only chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -161,6 +176,26 @@ impl EncodingChoice {
         match self {
             Self::Detect => TextEncoding::detect(start),
             Self::Use(encoding) => encoding,
+        }
+    }
+}
+
+#[cfg(test)]
+impl TextEncoding {
+    pub(crate) fn encode(self, text: &str) -> Vec<u8> {
+        match self {
+            Self::Utf8 => text.as_bytes().to_vec(),
+            Self::Utf16Le => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            Self::Utf16Be => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+            Self::Utf32Le => text
+                .chars()
+                .flat_map(|c| u32::from(c).to_le_bytes())
+                .collect(),
+            Self::Utf32Be => text
+                .chars()
+                .flat_map(|c| u32::from(c).to_be_bytes())
+                .collect(),
+            Self::Legacy(legacy) => legacy.0.encode(text).0.into_owned(),
         }
     }
 }

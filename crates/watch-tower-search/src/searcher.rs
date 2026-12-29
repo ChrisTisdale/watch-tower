@@ -24,12 +24,13 @@ use grep::matcher::Matcher as _;
 use grep::regex::{RegexMatcher, RegexMatcherBuilder};
 use grep::searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use snafu::Snafu;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek as _, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{debug, trace};
 use watch_tower_config::MatchOptions;
+use watch_tower_tail::encoding::read_start;
 use watch_tower_tail::line_text::{DisplayLine, cap_line, trim_line_ending};
-use watch_tower_tail::{LogSource, to_offset};
+use watch_tower_tail::{DecodingReader, LineEnds, LogSource, TextEncoding};
 
 const SEARCH_HEAP_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -208,9 +209,9 @@ pub struct SearchMatch {
 struct TrackingReader<'a, R> {
     inner: R,
     cancel: &'a AtomicBool,
-    bytes_read: u64,
-    newlines: u64,
-    last_newline_end: u64,
+    line_ends: LineEnds,
+    complete_lines: usize,
+    end_byte: u64,
 }
 
 impl<R: Read> Read for TrackingReader<'_, R> {
@@ -220,13 +221,9 @@ impl<R: Read> Read for TrackingReader<'_, R> {
         }
 
         let n = self.inner.read(buf)?;
-        let chunk = &buf[..n];
-        if let Some(pos) = memchr::memrchr(b'\n', chunk) {
-            self.newlines += to_offset(memchr::memchr_iter(b'\n', chunk).count());
-            self.last_newline_end = self.bytes_read + to_offset(pos) + 1;
-        }
-
-        self.bytes_read += to_offset(n);
+        let found = self.line_ends.count(&buf[..n]);
+        self.complete_lines += found.lines;
+        self.end_byte = found.end.unwrap_or(self.end_byte);
         Ok(n)
     }
 }
@@ -301,23 +298,28 @@ pub fn search_file_from(
     trace!(path = %path.display(), %options, start.byte, start.line, "Searching the file");
     let query_matcher = build_matcher(options, query)?;
     let mut file = source.open().map_err(|err| SearchError::io(&err))?;
+    let encoding = read_start(&mut file)
+        .map(|start| TextEncoding::detect(&start))
+        .map_err(|err| SearchError::io(&err))?;
+
     file.seek(SeekFrom::Start(start.byte))
         .map_err(|err| SearchError::io(&err))?;
 
-    let mut reader = TrackingReader {
+    let tracking = TrackingReader {
         inner: file,
         cancel,
-        bytes_read: 0,
-        newlines: 0,
-        last_newline_end: 0,
+        line_ends: LineEnds::new(encoding, start.byte),
+        complete_lines: 0,
+        end_byte: start.byte,
     };
+
+    let mut reader = DecodingReader::new(tracking, encoding, start.byte);
 
     let mut searcher = SearcherBuilder::new()
         .binary_detection(BinaryDetection::none())
         .line_number(true)
         .heap_limit(Some(SEARCH_HEAP_LIMIT_BYTES))
-        // The log view doesn't decode UTF-16, so transcoding here would find
-        // matches in rows that show something else.
+        // The reader has already decoded the text.
         .bom_sniffing(false)
         .build();
 
@@ -336,7 +338,8 @@ pub fn search_file_from(
     result.map_err(|err| SearchError::io(&err))?;
 
     let limit_reached = sink.matches.len() >= limit;
-    let complete_lines = usize::try_from(reader.newlines).unwrap_or(usize::MAX);
+    let read = reader.get_ref();
+    let complete_lines = read.complete_lines;
     let mut found = sink.matches;
     if !limit_reached {
         // A trailing partial line is searched again by the next search.
@@ -347,7 +350,11 @@ pub fn search_file_from(
         m.line_index += start.line;
     }
 
-    let (found_count, bytes, elapsed) = (found.len(), reader.bytes_read, started.elapsed());
+    let (found_count, bytes, elapsed) = (
+        found.len(),
+        read.line_ends.offset() - start.byte,
+        started.elapsed(),
+    );
     if start.byte == 0 {
         debug!(path = %path.display(), matches = found_count, bytes, ?elapsed, "Searched the file");
     } else {
@@ -356,7 +363,7 @@ pub fn search_file_from(
 
     Ok(SearchProgress {
         matches: found,
-        end_byte: start.byte + reader.last_newline_end,
+        end_byte: read.end_byte,
         end_line: start.line + complete_lines,
         limit_reached,
     })
@@ -368,6 +375,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use watch_tower_tail::line_text::MAX_DISPLAY_LINE_BYTES;
+    use watch_tower_tail::to_offset;
 
     struct TempLog {
         dir: tempfile::TempDir,
@@ -447,19 +455,53 @@ mod tests {
         assert_eq!(hits[1].text, &long[..MAX_DISPLAY_LINE_BYTES]);
     }
 
-    #[test]
-    fn utf16_files_are_searched_as_shown_not_transcoded() {
-        let temp = temp_log("utf16");
-        let mut bytes = vec![0xFF, 0xFE];
-        for unit in "alpha\nbeta\n".encode_utf16() {
-            bytes.extend_from_slice(&unit.to_le_bytes());
-        }
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
 
-        fs::write(&temp.path, bytes).expect("write log");
-        assert_eq!(
-            search_all(&temp.path, "beta", false, false).expect("search"),
-            []
-        );
+    fn utf32(text: &str) -> Vec<u8> {
+        text.chars()
+            .flat_map(|c| u32::from(c).to_be_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn logs_with_a_byte_order_mark_are_searched_as_text() {
+        let text = "\u{feff}INFO first\nERROR second\r\nINFO café 日本語 🚀\n";
+        for raw in [text.as_bytes().to_vec(), utf16(text), utf32(text)] {
+            let temp = temp_log("marked");
+            fs::write(&temp.path, raw).expect("write log");
+            for (query, line) in [("^INFO first$", 0), ("second", 1), ("café", 2), ("日本語 🚀", 2)] {
+                let hits = search_all(&temp.path, query, true, false).expect("search");
+                let lines: Vec<usize> = hits.iter().map(|m| m.line_index).collect();
+                assert_eq!(lines, [line], "{query}");
+            }
+
+            let hits = search_all(&temp.path, "first", false, false).expect("search");
+            assert_eq!(hits[0].text, "INFO first");
+        }
+    }
+
+    #[test]
+    fn a_resumed_search_keeps_the_encoding_and_counts_raw_bytes() {
+        let temp = temp_log("resume-utf16");
+        let mut raw = utf16("\u{feff}error one\nok\n");
+        let complete = raw.len();
+        raw.extend(utf16("error par"));
+        raw.push(b't');
+        fs::write(&temp.path, &raw).expect("write log");
+        let first = search_from(&temp.path, "error", 0, 0);
+        assert_eq!(first.matches.len(), 1);
+        assert_eq!((first.end_byte, first.end_line), (to_offset(complete), 2));
+
+        raw.push(0);
+        raw.extend(utf16("ial\n"));
+        fs::write(&temp.path, &raw).expect("write log");
+        let second = search_from(&temp.path, "error", first.end_byte, first.end_line);
+        assert_eq!(second.matches.len(), 1);
+        assert_eq!(second.matches[0].line_index, 2);
+        assert_eq!(second.matches[0].text, "error partial");
+        assert_eq!(second.end_byte, to_offset(raw.len()));
     }
 
     #[test]

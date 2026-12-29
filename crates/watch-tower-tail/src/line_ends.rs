@@ -21,6 +21,15 @@
 use crate::encoding::TextEncoding;
 use crate::to_offset;
 
+/// The line endings [`LineEnds::count`] found.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LineCount {
+    /// How many there are.
+    pub lines: usize,
+    /// The byte offset just past the last one, if there is any.
+    pub end: Option<u64>,
+}
+
 /// Finds line starts in raw bytes that arrive in chunks of any size.
 ///
 /// It must find exactly the line endings that [`crate::DecodingReader`] turns
@@ -50,6 +59,28 @@ impl LineEnds {
     #[must_use]
     pub const fn offset(&self) -> u64 {
         self.offset
+    }
+
+    /// How many line endings `chunk`, the bytes after the last chunk,
+    /// completes, and where the last of them ends. Faster than
+    /// [`Self::scan`] for encodings that end lines with a single byte.
+    pub fn count(&mut self, chunk: &[u8]) -> LineCount {
+        if self.newline.len() == 1 {
+            let start = self.offset;
+            self.offset += to_offset(chunk.len());
+            return memchr::memrchr(b'\n', chunk).map_or_else(LineCount::default, |last| LineCount {
+                lines: memchr::memchr_iter(b'\n', chunk).count(),
+                end: Some(start + to_offset(last) + 1),
+            });
+        }
+
+        let mut count = LineCount::default();
+        self.scan(chunk, |end| {
+            count.lines += 1;
+            count.end = Some(end);
+        });
+
+        count
     }
 
     /// Calls `line_start` with the byte offset just past each line ending
@@ -110,6 +141,18 @@ mod tests {
         }
 
         let len: usize = chunks.iter().map(|chunk| chunk.len()).sum();
+        assert_eq!(ends.offset(), offset + to_offset(len));
+
+        let mut ends = LineEnds::new(encoding, offset);
+        let mut lines = 0;
+        let mut end = None;
+        for chunk in chunks {
+            let count = ends.count(chunk);
+            lines += count.lines;
+            end = count.end.or(end);
+        }
+
+        assert_eq!((lines, end), (starts.len(), starts.last().copied()));
         assert_eq!(ends.offset(), offset + to_offset(len));
         starts
     }
