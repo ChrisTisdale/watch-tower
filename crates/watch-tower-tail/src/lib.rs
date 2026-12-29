@@ -18,16 +18,22 @@
 
 //! Reading, indexing and following log files as they grow, without the UI.
 
+pub mod decoding_reader;
+pub mod encoding;
 pub mod file_index;
 pub mod line_copy;
+pub mod line_ends;
 pub mod line_text;
 pub mod regular_file;
 pub mod source;
 pub mod tail_state;
 pub mod watcher;
 
+pub use decoding_reader::DecodingReader;
+pub use encoding::{EncodingChoice, LegacyEncoding, TextEncoding};
 pub use file_index::PagedFileIndex;
 pub use line_copy::{LineCopy, LineCopyError, MAX_COPY_BYTES};
+pub use line_ends::LineEnds;
 pub use line_text::DisplayLine;
 pub use regular_file::{NotRegularFile, ReadProblem, open_regular_file};
 pub use source::{LogSource, SourceFacts, SourceReader};
