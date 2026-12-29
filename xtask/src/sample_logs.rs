@@ -45,8 +45,20 @@ const SAMPLES: &[(&str, WriteSample)] = &[
     ("levels.log", levels),
     ("long-lines.log", long_lines),
     ("many-matches.log", many_matches),
+    ("shift-jis.log", |out| out.write_all(SHIFT_JIS)),
     ("text.log", text),
-    ("utf16.log", utf16),
+    ("utf16.log", |out| {
+        utf16(out, UNICODE_TEXT, u16::to_le_bytes)
+    }),
+    ("utf16-be.log", |out| {
+        utf16(out, UNICODE_TEXT, u16::to_be_bytes)
+    }),
+    ("utf16-no-mark.log", |out| {
+        utf16(out, UNICODE_TEXT.trim_start_matches(MARK), u16::to_le_bytes)
+    }),
+    ("utf32.log", |out| utf32(out, u32::to_le_bytes)),
+    ("utf32-be.log", |out| utf32(out, u32::to_be_bytes)),
+    ("windows-1252.log", |out| out.write_all(WINDOWS_1252)),
 ];
 
 const SERVICES: [&str; 5] = ["api", "auth", "billing", "gateway", "worker"];
@@ -152,7 +164,11 @@ const HOSTILE: &[&[u8]] = &[
     "zero width: a\u{200b}b\u{feff}c end\n".as_bytes(),
 ];
 
-const UTF16_TEXT: &str = "\u{feff}INFO first line\nERROR second line\nINFO café 日本語 🚀\n";
+const MARK: char = '\u{feff}';
+const UNICODE_TEXT: &str = "\u{feff}INFO first line\nERROR second line\nINFO café 日本語 🚀\n";
+const WINDOWS_1252: &[u8] = b"INFO first line\nERROR \xe9t\xe9 20 \x80 \x93quoted\x94\n";
+// The second byte of the last character is a backslash in ASCII.
+const SHIFT_JIS: &[u8] = b"INFO first line\nERROR \x93\xfa\x96\x7b\x8c\xea \x83\x5c\n";
 
 #[derive(Debug, Snafu)]
 pub enum SampleLogsError {
@@ -372,10 +388,15 @@ fn events(out: &mut dyn Write) -> io::Result<()> {
     writeln!(out, r#"{{"level":"error","message":"cut off"#)
 }
 
-fn utf16(out: &mut dyn Write) -> io::Result<()> {
-    UTF16_TEXT
-        .encode_utf16()
-        .try_for_each(|unit| out.write_all(&unit.to_le_bytes()))
+fn utf16(out: &mut dyn Write, text: &str, bytes: fn(u16) -> [u8; 2]) -> io::Result<()> {
+    text.encode_utf16()
+        .try_for_each(|unit| out.write_all(&bytes(unit)))
+}
+
+fn utf32(out: &mut dyn Write, bytes: fn(u32) -> [u8; 4]) -> io::Result<()> {
+    UNICODE_TEXT
+        .chars()
+        .try_for_each(|c| out.write_all(&bytes(u32::from(c))))
 }
 
 #[cfg(test)]
@@ -384,6 +405,7 @@ mod tests {
     use rstest::rstest;
     use watch_tower_config::default_highlight_rules;
     use watch_tower_search::{Matcher as _, build_matcher};
+    use watch_tower_tail::{EncodingChoice, MAX_COPY_BYTES, PagedFileIndex, TextEncoding};
 
     fn written(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Vec<u8> {
         let mut out = Vec::new();
@@ -501,13 +523,44 @@ mod tests {
         assert!(String::from_utf8(written(hostile)).is_err());
     }
 
-    #[test]
-    fn the_utf16_log_is_little_endian() {
-        let units: Vec<_> = written(utf16)
-            .chunks(2)
-            .map(|unit| u16::from_le_bytes(unit.try_into().unwrap()))
-            .collect();
+    #[rstest]
+    #[case("utf16.log", None, "UTF-16LE", "INFO café 日本語 🚀")]
+    #[case("utf16-be.log", None, "UTF-16BE", "INFO café 日本語 🚀")]
+    #[case(
+        "utf16-no-mark.log",
+        Some("UTF-16LE"),
+        "UTF-16LE",
+        "INFO café 日本語 🚀"
+    )]
+    #[case("utf32.log", None, "UTF-32LE", "INFO café 日本語 🚀")]
+    #[case("utf32-be.log", None, "UTF-32BE", "INFO café 日本語 🚀")]
+    #[case(
+        "windows-1252.log",
+        Some("windows-1252"),
+        "windows-1252",
+        "ERROR été 20 € “quoted”"
+    )]
+    #[case("shift-jis.log", Some("Shift_JIS"), "Shift_JIS", "ERROR 日本語 ソ")]
+    fn logs_in_other_encodings_can_be_read(
+        #[case] name: &str,
+        #[case] chosen: Option<&str>,
+        #[case] encoding: &str,
+        #[case] last_line: &str,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        generate_in(tmp.path(), Existing::Keep).unwrap();
+        let choice = chosen.map_or(EncodingChoice::Detect, |name| {
+            EncodingChoice::Use(TextEncoding::from_name(name).unwrap())
+        });
 
-        assert_eq!(String::from_utf16(&units).unwrap(), UTF16_TEXT);
+        let mut index = PagedFileIndex::new(tmp.path().join(name)).with_encoding(choice);
+        index.scan_new_bytes().unwrap();
+        assert_eq!(index.encoding().name(), encoding);
+        let lines = index
+            .line_copy([0..1, index.len() - 1..index.len()])
+            .read(MAX_COPY_BYTES)
+            .unwrap();
+
+        assert_eq!(lines, ["INFO first line", last_line]);
     }
 }
