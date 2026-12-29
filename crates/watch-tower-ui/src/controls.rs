@@ -22,7 +22,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Hsla, SharedString};
+use gpui_kit::{App, ElementId, Hsla, SharedString, Window};
 use watch_tower_text::escape_controls;
 
 const MIN_OUTLINE_CONTRAST: f32 = 3.0;
@@ -68,9 +68,10 @@ pub fn toolbar_button(button: Button) -> Button {
         .rounded_md()
 }
 
+/// Marks the pane the keyboard controls, while the keyboard is in use.
 #[must_use]
-pub fn focus_outline(focused: bool, cx: &App) -> Option<gpui_kit::Div> {
-    focused.then(|| {
+pub fn focus_outline(focused: bool, window: &Window, cx: &App) -> Option<gpui_kit::Div> {
+    (focused && window.last_input_was_keyboard()).then(|| {
         gpui_kit::div()
             .absolute()
             .top_0()
@@ -148,6 +149,24 @@ pub fn short_path(path: &std::path::Path) -> String {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[gpui_kit::test]
+    fn a_pane_is_outlined_only_while_the_keyboard_is_used(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{Modifiers, point, px};
+
+        cx.update(gpui_kit::init);
+        let cx = cx.add_empty_window();
+        let outlined = |focused, cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| focus_outline(focused, window, cx).is_some())
+        };
+
+        cx.simulate_keystrokes("down");
+        assert!(outlined(true, cx));
+        assert!(!outlined(false, cx));
+
+        cx.simulate_click(point(px(5.0), px(5.0)), Modifiers::default());
+        assert!(!outlined(true, cx));
+    }
 
     #[test]
     fn middle_ellipsis_keeps_both_ends() {

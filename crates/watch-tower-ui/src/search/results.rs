@@ -1183,7 +1183,7 @@ impl Render for SearchResultsView {
                     .h(px(12.0))
                     .child(Scrollbar::horizontal(&self.h_scroll)),
             )
-            .children(focus_outline(focused, cx))
+            .children(focus_outline(focused, window, cx))
             .context_menu({
                 let list = cx.entity();
                 move |menu, _, cx| Self::row_menu(menu, &list, cx)

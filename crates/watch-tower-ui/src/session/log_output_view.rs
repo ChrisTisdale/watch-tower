@@ -1129,7 +1129,7 @@ impl Render for LogOutputView {
                 .children(self.empty_message(cx))
                 .child(self.follow_status())
                 .children(self.resume_control(line_count, cx))
-                .children(focus_outline(focused, cx)),
+                .children(focus_outline(focused, window, cx)),
         )
     }
 }
