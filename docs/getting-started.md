@@ -2,7 +2,7 @@
 
 ## Setup
 
-Start by installing [Rust](https://rustup.rs). The right version is picked up from `rust-toolchain.toml`, so you don't have to choose one. Then install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/), which runs the tests, and follow the section for your system.
+Start by installing [Rust](https://rustup.rs). The right version is picked up from `rust-toolchain.toml`, so you don't have to choose one. Then install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/), which runs the tests, and follow the section for your system. Each section also installs [typos](https://github.com/crate-ci/typos), which checks spelling, and [cargo-deny](https://embarkstudios.github.io/cargo-deny/), which checks dependencies.
 
 ### macOS
 
@@ -12,11 +12,23 @@ You'll need macOS 15 or later and the Xcode Command Line Tools:
 xcode-select --install
 ```
 
+When that has finished, install the tools for the checks:
+
+```sh
+cargo install --locked typos-cli cargo-deny
+```
+
 You don't need the full Xcode app or the Metal Toolchain, because GPUI compiles its shaders when the app runs.
 
 ### Windows
 
 You'll need Windows 10 or later and the Visual Studio Build Tools, 2022 or later. In the installer, pick "Desktop development with C++", which also installs the Windows SDK that GPUI uses to build its shaders. When you install Rust, stick with the default MSVC toolchain.
+
+Then install the tools for the checks:
+
+```sh
+cargo install --locked typos-cli cargo-deny
+```
 
 ### Linux
 
@@ -31,13 +43,14 @@ The Vulkan validation layers are included too: debug builds use them to report g
 
 ```sh
 sudo pacman -Syu
-sudo pacman -S --needed base-devel libxkbcommon libxkbcommon-x11 libxcb wayland vulkan-icd-loader vulkan-validation-layers fontconfig freetype2
+sudo pacman -S --needed base-devel libxkbcommon libxkbcommon-x11 libxcb wayland vulkan-icd-loader vulkan-validation-layers fontconfig freetype2 typos cargo-deny
 ```
 
 #### Fedora
 
 ```sh
-sudo dnf install gcc pkgconf-pkg-config libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel wayland-devel vulkan-loader vulkan-validation-layers fontconfig-devel freetype-devel
+sudo dnf install gcc pkgconf-pkg-config libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel wayland-devel vulkan-loader vulkan-validation-layers fontconfig-devel freetype-devel cargo-deny
+cargo install --locked typos-cli
 ```
 
 #### Debian / Ubuntu
@@ -45,6 +58,7 @@ sudo dnf install gcc pkgconf-pkg-config libxkbcommon-devel libxkbcommon-x11-deve
 ```sh
 sudo apt-get update
 sudo apt-get install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libvulkan1 vulkan-validationlayers libfontconfig-dev libfreetype-dev
+cargo install --locked typos-cli cargo-deny
 ```
 
 ## Build and run
@@ -93,6 +107,9 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo nextest run --locked
 cargo test --doc --locked
+typos
 ```
 
-The last command runs the examples in the documentation, which cargo-nextest doesn't.
+`cargo test --doc` runs the examples in the documentation, which cargo-nextest doesn't. `typos` checks the spelling.
+
+If you changed the dependencies, also run `cargo deny check`, which checks their licenses and looks for known security problems.
