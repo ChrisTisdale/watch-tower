@@ -1,0 +1,59 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, python, rust]
+    steps:
+      - uses: actions/checkout@v7
+      # CodeQL ignores rust-toolchain.toml and uses its own Rust version. Until
+      # that is 1.101 or later, its Cargo rejects the project over this setting.
+      - name: Remove the setting CodeQL's Cargo rejects
+        if: matrix.language == 'rust'
+        run: sed -i '/^trim-paths = /d' Cargo.toml
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
+          output: ${{ runner.temp }}/sarif
+      # CodeQL succeeds even when it can't load the project and finds nothing.
+      - name: Check that the Rust files were understood
+        if: matrix.language == 'rust'
+        env:
+          REPORT: ${{ runner.temp }}/sarif/rust.sarif
+        run: |
+          count() {
+            jq --exit-status --arg id "rust/summary/$1" \
+              '[.runs[].properties.metricResults[]? | select(.ruleId == $id) | .value] | first' "$REPORT"
+          }
+          clean=$(count number-of-successfully-extracted-files)
+          failed=$(count number-of-files-extracted-with-errors)
+          echo "$clean Rust files extracted without errors, $failed with errors" | tee -a "$GITHUB_STEP_SUMMARY"
+          if (( failed * 10 > clean + failed )); then
+            echo "::error::CodeQL had errors in more than 10% of the Rust files, so its results can't be trusted"
+            exit 1
+          fi
