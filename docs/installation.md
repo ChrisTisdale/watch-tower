@@ -50,6 +50,8 @@ Move `Watch Tower.app` from `target/release` to your Applications folder.
 
 ## Windows
 
-Run the installer. It also adds the `watch-tower` command to your `PATH`. Open a new terminal afterwards to use it.
+Run the installer. It installs Watch Tower for you alone, without administrator rights, and adds the `watch-tower` command to your `PATH`. Open a new terminal afterwards to use it.
+
+The installer is made with [Inno Setup](https://jrsoftware.org/isinfo.php).
 
 If you use the executable without the installer, add its folder yourself: search for "Edit environment variables for your account" in the Start menu, select `Path`, then Edit and New. A terminal doesn't wait for the executable when you run it this way, so `--wait` doesn't hold the prompt.

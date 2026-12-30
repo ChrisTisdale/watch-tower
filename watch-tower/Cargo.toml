@@ -12,6 +12,7 @@ license = { workspace = true }
 repository = { workspace = true }
 edition = { workspace = true }
 
+# For the macOS application.
 [package.metadata.packager]
 product-name = "Watch Tower"
 identifier = "io.github.christisdale.WatchTower"
@@ -20,43 +21,11 @@ homepage = "https://github.com/ChrisTisdale/watch-tower"
 category = "DeveloperTool"
 icons = [
     "../resources/icons/watch-tower.icns",
-    "../resources/icons/watch-tower.ico",
     "../resources/icons/watch-tower.png",
 ]
 
 [package.metadata.packager.macos]
 minimum-system-version = "15.0"
-
-[package.metadata.packager.nsis]
-installer-icon = "../resources/icons/watch-tower.ico"
-# Puts a `watch-tower` command on the user's PATH. It is a batch file because a
-# terminal doesn't wait for a graphical program, and in a folder of its own to
-# keep uninstall.exe off PATH. PowerShell edits PATH because NSIS cuts strings
-# off at 1024 characters.
-preinstall-section = '''
-!include WinMessages.nsh
-
-!macro UpdatePath ADD
-  System::Call 'kernel32::SetEnvironmentVariable(t "WT_BIN", t "$INSTDIR\bin")'
-  nsExec::ExecToLog `powershell -NoProfile -Command "$$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $$true); $$p = @($$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames') -split ';' | Where-Object { $$_ -and $$_ -ne $$env:WT_BIN }); if (${ADD}) { $$p += $$env:WT_BIN }; $$k.SetValue('Path', ($$p -join ';'), 'ExpandString')"`
-  Pop $0
-  SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
-!macroend
-
-Section CommandLine
-  CreateDirectory "$INSTDIR\bin"
-  FileOpen $0 "$INSTDIR\bin\watch-tower.cmd" w
-  FileWrite $0 '@"%~dp0..\watch-tower.exe" %*'
-  FileClose $0
-  !insertmacro UpdatePath 1
-SectionEnd
-
-Section un.CommandLine
-  !insertmacro UpdatePath 0
-  Delete "$INSTDIR\bin\watch-tower.cmd"
-  RMDir "$INSTDIR\bin"
-SectionEnd
-'''
 
 [lints]
 workspace = true
