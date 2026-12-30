@@ -32,6 +32,8 @@ Source: "..\..\target\release\watch-tower.exe"; DestDir: "{app}"; Flags: ignorev
 ; The command is a batch file because a terminal doesn't wait for a graphical
 ; program, and in a folder of its own to keep the uninstaller off PATH.
 Source: "watch-tower.cmd"; DestDir: "{app}\bin"
+; Git Bash doesn't find batch files by name.
+Source: "watch-tower.sh"; DestDir: "{app}\bin"; DestName: "watch-tower"
 
 [Icons]
 Name: "{autoprograms}\Watch Tower"; Filename: "{app}\watch-tower.exe"

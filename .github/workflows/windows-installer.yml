@@ -84,6 +84,16 @@ jobs:
           $command = Get-Command watch-tower -ErrorAction Stop
           & $command.Source --version
           if ($LASTEXITCODE -ne 0) { throw "watch-tower failed: $LASTEXITCODE" }
+      - name: Run the command from Git Bash
+        shell: bash
+        run: |
+          PATH="$(cygpath "$LOCALAPPDATA")/Programs/Watch Tower/bin:$PATH"
+          version=$(watch-tower --version)
+          echo "$version"
+          [ -n "$version" ]
+          status=0
+          watch-tower --no-such-option || status=$?
+          [ "$status" -eq 2 ]
       - name: Uninstall
         run: |
           $app = "$env:LOCALAPPDATA\Programs\Watch Tower"
