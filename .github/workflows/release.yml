@@ -61,12 +61,26 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     permissions:
+      attestations: write
       contents: write
+      id-token: write
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true
+      - name: Prepare the files
+        working-directory: files
+        run: |
+          # GitHub changes a ~ in a file's name, which pre-release packages have.
+          for file in *~*; do
+            if [ -e "$file" ]; then mv "$file" "${file//\~/-}"; fi
+          done
+          sha256sum -- * > SHA256SUMS
+      - name: Attest where the files were built
+        uses: actions/attest@v4
+        with:
+          subject-checksums: files/SHA256SUMS
       - name: Tag and publish the release
         working-directory: files
         env:
@@ -74,12 +88,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.check.outputs.tag }}
         run: |
-          # GitHub changes a ~ in a file's name, which pre-release packages have.
-          for file in *~*; do
-            if [ -e "$file" ]; then mv "$file" "${file//\~/-}"; fi
-          done
           glibc=$(dpkg-deb --field ./*.deb Depends | sed -n 's/.*libc6 (>= \([0-9.]*\)).*/\1/p')
-          sha256sum -- * > SHA256SUMS
           options=()
           case "$TAG" in
             *-*) options+=(--prerelease) ;;

@@ -2,6 +2,12 @@
 
 Download Watch Tower for Linux or Windows from the [releases page](https://github.com/ChrisTisdale/watch-tower/releases).
 
+To check that a download was built by this project's release workflow and hasn't been changed since, use the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify <file> --repo ChrisTisdale/watch-tower
+```
+
 ## Linux
 
 Install the package for your distribution. It also adds the `watch-tower` command and its man page:
