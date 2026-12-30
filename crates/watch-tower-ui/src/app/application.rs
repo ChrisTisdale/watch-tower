@@ -2344,7 +2344,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let (_app, cx) = open_tabs(cx, tmp.path(), &["api.log", "db.log", "web.log"]);
         click(cx, "tab-list");
-        cx.update(|window, cx| window.input("db", cx));
+        cx.update(|window, cx| window.input("db.log", cx));
         cx.run_until_parked();
         let rows = cx.update(|window, cx| {
             window.render_frame(cx);
