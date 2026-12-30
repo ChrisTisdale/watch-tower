@@ -22,6 +22,8 @@
 //! byte offset per range, and is read on a background thread with a limit on
 //! how much text it may return.
 
+use crate::decoding_reader::DecodingReader;
+use crate::encoding::TextEncoding;
 use crate::file_index::read_line_capped;
 use crate::source::LogSource;
 use snafu::{ResultExt as _, Snafu};
@@ -42,6 +44,7 @@ pub(super) struct LineSpan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineCopy {
     pub(super) source: LogSource,
+    pub(super) encoding: TextEncoding,
     pub(super) spans: Vec<LineSpan>,
 }
 
@@ -77,7 +80,7 @@ impl LineCopy {
     }
 
     /// Reads each range's lines joined by `\n`, one string per range. Lines
-    /// are whole (not cut for display) and decoded lossily as UTF-8.
+    /// are whole (not cut for display) and decoded lossily.
     ///
     /// # Errors
     /// [`LineCopyError::TooLarge`] once the text would pass `limit` bytes, or
@@ -97,7 +100,11 @@ impl LineCopy {
             file.seek(SeekFrom::Start(span.page_start))
                 .context(IoSnafu)?;
 
-            let mut reader = BufReader::new(&mut file);
+            let mut reader = BufReader::new(DecodingReader::new(
+                &mut file,
+                self.encoding,
+                span.page_start,
+            ));
             for _ in 0..span.skip {
                 raw.clear();
                 if read_line_capped(&mut reader, &mut raw, Some(0))

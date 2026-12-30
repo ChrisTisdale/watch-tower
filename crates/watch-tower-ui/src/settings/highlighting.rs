@@ -17,11 +17,11 @@
  */
 
 use super::SettingsView;
-use super::menu_button::MenuButton;
 use super::number_stepper::NumberStepper;
 use super::widgets::{PREVIEW_SAMPLES, PageBuilder, PageGroup, render_preview};
 use crate::controls::{readable, toggle_button};
 use crate::highlight_engine::{CompiledHighlightRule, PatternError};
+use crate::menu_button::MenuButton;
 use crate::notice::{Notice, NoticeTimeout};
 use crate::press_focus::focus_on_press;
 use crate::rule_color::{HighlightPalette, RuleColor, ThemeColorToken, parse_hex_hsla, parse_rule_color};

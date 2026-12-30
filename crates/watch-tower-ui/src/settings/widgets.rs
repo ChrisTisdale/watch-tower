@@ -17,11 +17,11 @@
  */
 
 use super::choice::Choice;
-use super::menu_button::MenuButton;
 use super::page_header_style;
 use super::reveal::revealed_text;
 use crate::controls::readable;
 use crate::highlight_engine::CompiledHighlightRule;
+use crate::menu_button::{MenuButton, choice_item};
 use crate::session::line_gutter::gutter_width;
 use crate::session::log_row::{HorizontalScroll, RowContext, RowSpec, render_row};
 use crate::state::{AppState, Changed};
@@ -29,7 +29,7 @@ use crate::style::{CONTROL_WIDTH, ContentMetrics};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
@@ -43,17 +43,6 @@ pub(super) fn choice_menu(menu: PopupMenu) -> PopupMenu {
     menu.min_w(CONTROL_WIDTH)
         .max_w(CONTROL_WIDTH)
         .scrollable(true)
-}
-
-pub(super) fn choice_item(label: impl Into<SharedString>, current: bool) -> PopupMenuItem {
-    // Not `checked`: on macOS that gives the item a yes or no value, and
-    // `VoiceOver` stops at it.
-    let item = PopupMenuItem::new(label);
-    if current {
-        item.icon(IconName::Check)
-    } else {
-        item
-    }
 }
 
 pub(super) const PREVIEW_BEFORE: &str = "2026-12-04T09:00:30Z INFO  [api] GET /health 200 2ms";

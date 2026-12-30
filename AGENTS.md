@@ -66,7 +66,9 @@ Never edit these by hand. CI fails if they are out of date.
 | `text.log` | Colors, tabs, Unicode and line endings |
 | `hostile.log` | Control characters and invalid UTF-8 |
 | `long-lines.log`, `many-matches.log` | The line length and search result limits |
-| `empty.log`, `utf16.log` | An empty file and an unsupported encoding |
+| `empty.log` | An empty file |
+| `utf16.log`, `utf16-be.log`, `utf32.log`, `utf32-be.log` | Encodings detected from the byte order mark |
+| `utf16-no-mark.log`, `windows-1252.log`, `shift-jis.log` | Encodings that have to be chosen |
 | `large.log` | Speed and memory. Add `--include-large`, with a size if 1 GB is too much, such as `--include-large 500MB` |
 
 Existing files are kept. After changing the generator, pass `--existing replace`.
@@ -134,6 +136,7 @@ Logs can be larger than memory, grow quickly, and sit on network shares that sto
 - `configuration.md` for settings
 - `command-line.md` for command line options
 - `shortcuts.md` for keyboard shortcuts
+- `text-encodings.md` for the encodings logs can be read in
 - `getting-started.md` for setup, building and running
 
 ## Git

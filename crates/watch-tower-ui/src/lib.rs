@@ -28,6 +28,7 @@ mod commands;
 mod controls;
 mod highlight_engine;
 mod locale;
+mod menu_button;
 mod natural_sort;
 mod notice;
 mod pointer_exit;

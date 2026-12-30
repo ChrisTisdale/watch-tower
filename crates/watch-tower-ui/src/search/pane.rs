@@ -21,7 +21,9 @@ use crate::commands::registry::SEARCH_PANE_CONTEXT;
 use crate::controls::{display_file_name, toggle_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
 use crate::search::bar::{self, NewMatches, QueryField, SearchScope};
-use crate::search::file_search::{FileChangeAction, RunningSearch, SearchCursor, SearchResume, file_change_action};
+use crate::search::file_search::{
+    Contents, FileChangeAction, RunningSearch, SearchCursor, SearchResume, file_change_action,
+};
 use crate::search::results::{OpenResult, ResultFile, SearchResultsView};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::{LogOutputView, SearchMatcher};
@@ -41,7 +43,7 @@ use tracing::{debug, trace, warn};
 use watch_tower_config::{MatchOptions, Toggle, error_field};
 use watch_tower_localization::{isolate, translate};
 use watch_tower_search::{MAX_SEARCH_RESULTS, SearchError, SearchProgress, SearchStart, search_file_from};
-use watch_tower_tail::LogSource;
+use watch_tower_tail::{EncodingChoice, LogSource};
 
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
@@ -582,6 +584,14 @@ impl SearchPane {
             .map_or(0, |buffer| buffer.read(cx).content_generation())
     }
 
+    fn encoding(&self, cx: &App) -> EncodingChoice {
+        self.buffer
+            .upgrade()
+            .map_or(EncodingChoice::Detect, |buffer| {
+                buffer.read(cx).scanned_encoding_choice()
+            })
+    }
+
     fn file_len(&self, cx: &App) -> Option<u64> {
         self.buffer
             .upgrade()
@@ -594,6 +604,7 @@ impl SearchPane {
             self.has_query(cx),
             self.running.is_some(),
             self.cursor.as_ref(),
+            self.encoding(cx),
             self.content_generation(cx),
             self.file_len(cx),
         );
@@ -678,8 +689,12 @@ impl SearchPane {
 
         let source = self.source.clone();
         let options = self.options.clone();
-        let content_generation = self.content_generation(cx);
-        let file_len = self.file_len(cx);
+        let searched = Contents {
+            encoding: self.encoding(cx),
+            generation: self.content_generation(cx),
+            len: self.file_len(cx),
+        };
+
         let appending = resume.is_some();
         let SearchResume { start, match_count } = resume.unwrap_or(SearchResume {
             start: SearchStart::BEGINNING,
@@ -707,6 +722,7 @@ impl SearchPane {
                 .spawn(async move {
                     search_file_from(
                         &source,
+                        searched.encoding,
                         &search_query,
                         &options,
                         &start,
@@ -723,14 +739,7 @@ impl SearchPane {
                 }
 
                 pane.running = None;
-                pane.apply_outcome(
-                    outcome,
-                    &query,
-                    appending,
-                    (content_generation, file_len),
-                    match_count,
-                    cx,
-                );
+                pane.apply_outcome(outcome, &query, appending, searched, match_count, cx);
 
                 // With live search off this only checks whether the file
                 // changed while searching; it never starts another search.
@@ -763,7 +772,7 @@ impl SearchPane {
         outcome: Result<SearchProgress, SearchError>,
         query: &str,
         appending: bool,
-        (content_generation, file_len): (u64, Option<u64>),
+        searched: Contents,
         previous_count: usize,
         cx: &mut Context<Self>,
     ) {
@@ -783,12 +792,13 @@ impl SearchPane {
                 self.error = None;
                 self.searched_query = Some(query.to_owned());
                 self.cursor = Some(SearchCursor {
-                    content_generation,
+                    encoding: searched.encoding,
+                    content_generation: searched.generation,
                     end_byte: progress.end_byte,
                     end_line: progress.end_line,
                     match_count: previous_count + progress.matches.len(),
                     limit_reached: progress.limit_reached,
-                    file_len,
+                    file_len: searched.len,
                 });
 
                 let file = self.buffer.entity_id();
@@ -989,9 +999,11 @@ mod tests {
     use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{Bounds, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
     use std::io::Write as _;
+    use watch_tower_tail::TextEncoding;
 
     fn cursor(generation: u64, len: u64, limit_reached: bool) -> SearchCursor {
         SearchCursor {
+            encoding: EncodingChoice::Detect,
             content_generation: generation,
             end_byte: len,
             end_line: 10,
@@ -1501,15 +1513,39 @@ mod tests {
     fn live_search_extends_results_when_lines_arrive() {
         let c = cursor(1, 100, false);
         assert_eq!(
-            file_change_action(Toggle::On, true, false, Some(&c), 1, Some(150)),
+            file_change_action(
+                Toggle::On,
+                true,
+                false,
+                Some(&c),
+                EncodingChoice::Detect,
+                1,
+                Some(150)
+            ),
             FileChangeAction::Extend
         );
         assert_eq!(
-            file_change_action(Toggle::On, true, true, Some(&c), 1, Some(150)),
+            file_change_action(
+                Toggle::On,
+                true,
+                true,
+                Some(&c),
+                EncodingChoice::Detect,
+                1,
+                Some(150)
+            ),
             FileChangeAction::Defer
         );
         assert_eq!(
-            file_change_action(Toggle::On, true, false, Some(&c), 2, Some(10)),
+            file_change_action(
+                Toggle::On,
+                true,
+                false,
+                Some(&c),
+                EncodingChoice::Detect,
+                2,
+                Some(10)
+            ),
             FileChangeAction::Rerun
         );
         assert_eq!(
@@ -1518,34 +1554,92 @@ mod tests {
                 true,
                 false,
                 Some(&cursor(1, 100, true)),
+                EncodingChoice::Detect,
                 1,
                 Some(150)
             ),
             FileChangeAction::Nothing
         );
         assert_eq!(
-            file_change_action(Toggle::On, false, false, Some(&c), 1, Some(150)),
+            file_change_action(
+                Toggle::On,
+                false,
+                false,
+                Some(&c),
+                EncodingChoice::Detect,
+                1,
+                Some(150)
+            ),
             FileChangeAction::Nothing
         );
+    }
+
+    #[test]
+    fn choosing_an_encoding_searches_again_even_with_live_search_off() {
+        let c = cursor(1, 100, false);
+        let chosen = EncodingChoice::Use(TextEncoding::Utf16Le);
+        for live in [Toggle::On, Toggle::Off] {
+            assert_eq!(
+                file_change_action(live, true, false, Some(&c), chosen, 2, Some(100)),
+                FileChangeAction::Rerun
+            );
+            assert_ne!(
+                file_change_action(live, true, false, Some(&c), chosen, 1, Some(100)),
+                FileChangeAction::Rerun,
+                "the text is the same"
+            );
+        }
     }
 
     #[test]
     fn with_live_search_off_results_stay_and_are_marked_out_of_date() {
         let c = cursor(1, 100, false);
         assert_eq!(
-            file_change_action(Toggle::Off, true, false, Some(&c), 1, Some(100)),
+            file_change_action(
+                Toggle::Off,
+                true,
+                false,
+                Some(&c),
+                EncodingChoice::Detect,
+                1,
+                Some(100)
+            ),
             FileChangeAction::Nothing
         );
         assert_eq!(
-            file_change_action(Toggle::Off, true, false, Some(&c), 1, Some(150)),
+            file_change_action(
+                Toggle::Off,
+                true,
+                false,
+                Some(&c),
+                EncodingChoice::Detect,
+                1,
+                Some(150)
+            ),
             FileChangeAction::MarkOutOfDate
         );
         assert_eq!(
-            file_change_action(Toggle::Off, true, false, Some(&c), 2, Some(10)),
+            file_change_action(
+                Toggle::Off,
+                true,
+                false,
+                Some(&c),
+                EncodingChoice::Detect,
+                2,
+                Some(10)
+            ),
             FileChangeAction::MarkOutOfDate
         );
         assert_eq!(
-            file_change_action(Toggle::Off, true, true, Some(&c), 1, Some(150)),
+            file_change_action(
+                Toggle::Off,
+                true,
+                true,
+                Some(&c),
+                EncodingChoice::Detect,
+                1,
+                Some(150)
+            ),
             FileChangeAction::Nothing
         );
 
@@ -1555,7 +1649,15 @@ mod tests {
         };
 
         assert_eq!(
-            file_change_action(Toggle::Off, true, false, Some(&read_ahead), 1, Some(100)),
+            file_change_action(
+                Toggle::Off,
+                true,
+                false,
+                Some(&read_ahead),
+                EncodingChoice::Detect,
+                1,
+                Some(100)
+            ),
             FileChangeAction::Nothing
         );
     }
@@ -1573,7 +1675,15 @@ mod tests {
                 };
 
                 assert_eq!(
-                    file_change_action(live, true, false, Some(&c), 1, Some(150)),
+                    file_change_action(
+                        live,
+                        true,
+                        false,
+                        Some(&c),
+                        EncodingChoice::Detect,
+                        1,
+                        Some(150)
+                    ),
                     expected,
                     "follow={follow}"
                 );

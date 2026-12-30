@@ -21,6 +21,7 @@
 //! It can be tested and used without GPUI. The UI's `FileBufferModel` runs the work this state asks
 //! for on GPUI's background executor and feeds the results back.
 
+use crate::encoding::{EncodingChoice, TextEncoding};
 use crate::error_field;
 use crate::file_index::{PageLoad, PageRequest, ScanCursor, ScanDelta};
 use crate::source::{LogSource, SourceFacts};
@@ -30,6 +31,8 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use tracing::{debug, info, trace, warn};
 
@@ -42,10 +45,14 @@ const STALLED_AFTER: Duration = Duration::from_secs(20);
 /// rows than a tall window shows, even when the last page has only one line.
 const SCAN_TAIL_PAGES: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum ScanState {
     Idle,
-    Running { since: Instant, rescan: bool },
+    Running {
+        since: Instant,
+        rescan: bool,
+        cancel: Arc<AtomicBool>,
+    },
 }
 
 /// What finishing a scan means for the caller.
@@ -68,6 +75,7 @@ pub struct ScanJob {
     id: u64,
     cursor: ScanCursor,
     tail_pages: usize,
+    cancel: Arc<AtomicBool>,
 }
 
 impl ScanJob {
@@ -75,7 +83,7 @@ impl ScanJob {
     /// pages the scan changed, so they go into the cache with it.
     #[must_use]
     pub fn run(self) -> ScanRun {
-        let result = PagedFileIndex::scan(&self.cursor);
+        let result = PagedFileIndex::scan(&self.cursor, &self.cancel);
         let pages = result.as_ref().ok().and_then(|delta| {
             let request = delta.changed_pages(self.cursor.source(), self.tail_pages)?;
             Some(request.read(&mut None))
@@ -179,6 +187,53 @@ impl TailState {
         }
     }
 
+    /// Reads the log in `choice` from the start, instead of what its byte
+    /// order mark tells.
+    #[must_use]
+    pub fn with_encoding(mut self, choice: EncodingChoice) -> Self {
+        self.index = self.index.with_encoding(choice);
+        self
+    }
+
+    /// Chooses the encoding to read the log in, giving up a running scan.
+    /// Returns whether to start a scan, which reads the log again. Its lines
+    /// stay as they are until that scan has finished.
+    pub fn set_encoding(&mut self, choice: EncodingChoice) -> bool {
+        if self.index.encoding_choice() == choice {
+            return false;
+        }
+
+        debug!(path = %self.path().display(), ?choice, "Choosing the encoding");
+        self.index.set_encoding(choice);
+        if let ScanState::Running { cancel, .. } = &self.scan {
+            cancel.store(true, Ordering::Relaxed);
+            self.scan = ScanState::Idle;
+        }
+
+        self.indexing = true;
+        self.created = Instant::now();
+        true
+    }
+
+    /// The encoding the lines were read in.
+    #[must_use]
+    pub const fn encoding(&self) -> TextEncoding {
+        self.index.encoding()
+    }
+
+    /// The encoding chosen for the log.
+    #[must_use]
+    pub const fn encoding_choice(&self) -> EncodingChoice {
+        self.index.encoding_choice()
+    }
+
+    /// The choice the lines were read with; see
+    /// [`PagedFileIndex::scanned_encoding_choice`].
+    #[must_use]
+    pub const fn scanned_encoding_choice(&self) -> EncodingChoice {
+        self.index.scanned_encoding_choice()
+    }
+
     fn set_facts(&mut self, facts: Option<SourceFacts>) {
         self.file_len = facts.map(|facts| facts.len);
         self.modified = facts.and_then(|facts| facts.modified);
@@ -232,7 +287,7 @@ impl TailState {
         self.len() == 0
     }
 
-    /// True until the first scan has finished.
+    /// True until the first scan has finished, also after the encoding was changed.
     #[must_use]
     pub const fn is_indexing(&self) -> bool {
         self.indexing
@@ -277,7 +332,12 @@ impl TailState {
     }
 
     fn begin_scan_at(&mut self, now: Instant) -> Option<ScanJob> {
-        if let ScanState::Running { since, rescan } = &mut self.scan {
+        if let ScanState::Running {
+            since,
+            rescan,
+            cancel,
+        } = &mut self.scan
+        {
             let elapsed = now.saturating_duration_since(*since);
             if elapsed < STALLED_AFTER {
                 *rescan = true;
@@ -289,13 +349,17 @@ impl TailState {
                 ?elapsed,
                 "A scan of the file has not finished; starting another"
             );
+
+            cancel.store(true, Ordering::Relaxed);
         }
 
         trace!(path = %self.path().display(), "Checking disk for appended bytes");
         self.scan_id += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
         self.scan = ScanState::Running {
             since: now,
             rescan: false,
+            cancel: Arc::clone(&cancel),
         };
 
         let tail_shown = self
@@ -306,6 +370,7 @@ impl TailState {
             id: self.scan_id,
             cursor: self.index.scan_cursor(),
             tail_pages: if tail_shown { SCAN_TAIL_PAGES } else { 0 },
+            cancel,
         })
     }
 
@@ -324,7 +389,7 @@ impl TailState {
 
         if id != self.scan_id {
             // It started from a cursor the index may since have moved past.
-            debug!(path = %self.path().display(), "A scan given up as stalled finished; ignoring it");
+            debug!(path = %self.path().display(), "A scan that was given up finished; ignoring it");
             return ScanFinish::default();
         }
 
@@ -519,6 +584,56 @@ mod tests {
             .into_iter()
             .map(|line| line.expect("cached").text)
             .collect()
+    }
+
+    #[test]
+    fn choosing_an_encoding_gives_up_the_running_scan() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        let raw: Vec<u8> = "one\ntwo\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+
+        std::fs::write(&path, raw).expect("write file");
+        let mut state = TailState::new(path);
+        let given_up = state.begin_scan().expect("no scan running");
+        let choice = EncodingChoice::Use(TextEncoding::Utf16Le);
+        assert!(state.set_encoding(choice));
+        assert!(!state.set_encoding(choice), "chosen already");
+        let next = state.begin_scan().expect("the first scan was given up");
+
+        let given_up = given_up.run();
+        assert!(given_up.result.is_err(), "it was cancelled");
+        assert_eq!(state.finish_scan(given_up), ScanFinish::default());
+        assert!(state.is_indexing());
+        assert_eq!(state.last_error(), None);
+
+        assert!(state.finish_scan(next.run()).changed);
+        assert!(!state.is_indexing());
+        assert_eq!(state.encoding(), TextEncoding::Utf16Le);
+        assert_eq!(lines(&mut state, 0..2), ["one", "two"]);
+    }
+
+    #[test]
+    fn the_lines_stay_until_the_log_was_read_in_the_new_encoding() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, b"\xe9t\xe9\n").expect("write file");
+        let mut state = TailState::new(path);
+        assert!(scan(&mut state).changed);
+        assert_eq!(lines(&mut state, 0..1), ["\u{fffd}t\u{fffd}"]);
+
+        let western = TextEncoding::from_name("windows-1252").expect("known");
+        let choice = EncodingChoice::Use(western);
+        assert!(state.set_encoding(choice));
+        assert_eq!(state.scanned_encoding_choice(), EncodingChoice::Detect);
+        assert_eq!(lines(&mut state, 0..1), ["\u{fffd}t\u{fffd}"]);
+
+        assert!(scan(&mut state).changed);
+        assert_eq!(state.scanned_encoding_choice(), choice);
+        assert_eq!(state.content_generation(), 1);
+        assert_eq!(lines(&mut state, 0..1), ["été"]);
     }
 
     fn append(path: &Path, text: &str) {

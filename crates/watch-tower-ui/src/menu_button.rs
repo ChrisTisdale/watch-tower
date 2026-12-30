@@ -17,22 +17,36 @@
  */
 
 use crate::press_focus::{button_focus, focus_on_press};
+use gpui_kit::component::IconName;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, App, Window};
+use gpui_kit::{Anchor, App, FocusHandle, SharedString, Window};
 
 type MenuBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
+#[must_use]
+pub fn choice_item(label: impl Into<SharedString>, current: bool) -> PopupMenuItem {
+    // Not `checked`: on macOS that gives the item a yes or no value, and
+    // `VoiceOver` stops at it.
+    let item = PopupMenuItem::new(label);
+    if current {
+        item.icon(IconName::Check)
+    } else {
+        item
+    }
+}
+
 #[derive(IntoElement)]
-pub(super) struct MenuButton {
+pub struct MenuButton {
     button: Button,
     anchor: Anchor,
     menu: MenuBuilder,
+    focus: Option<FocusHandle>,
 }
 
 impl MenuButton {
-    pub(super) fn new(
+    pub fn new(
         button: Button,
         anchor: Anchor,
         menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
@@ -41,13 +55,24 @@ impl MenuButton {
             button,
             anchor,
             menu: Box::new(menu),
+            focus: None,
         }
+    }
+
+    /// Uses `focus` for the button, so that it can be focused from elsewhere.
+    #[must_use]
+    pub fn with_focus(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
     }
 }
 
 impl RenderOnce for MenuButton {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus_handle = button_focus(&mut self.button, window, cx);
+        let focus_handle = self
+            .focus
+            .unwrap_or_else(|| button_focus(&mut self.button, window, cx));
+
         let button = self.button.track_focus(&focus_handle);
         focus_on_press(focus_handle).child(button.dropdown_menu_with_anchor(self.anchor, self.menu))
     }
@@ -56,8 +81,7 @@ impl RenderOnce for MenuButton {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::component::menu::PopupMenuItem;
-    use gpui_kit::{FocusHandle, Modifiers, TestAppContext, div, point, px};
+    use gpui_kit::{Modifiers, TestAppContext, div, point, px};
     use std::cell::Cell;
     use std::rc::Rc;
 

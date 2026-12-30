@@ -59,7 +59,7 @@ pub fn cap_line(raw: &[u8]) -> CappedLine<'_> {
     }
 }
 
-/// A line as the viewer shows it: its bytes decoded lossily as UTF-8, cut
+/// A line as the viewer shows it: decoded lossily, cut
 /// at 16 KiB. The UI marks a `truncated` line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DisplayLine {
@@ -70,7 +70,7 @@ pub struct DisplayLine {
 }
 
 impl DisplayLine {
-    /// The line for `raw` bytes that were already cut, if `truncated`.
+    /// The line for the UTF-8 bytes `raw`, which were already cut if `truncated`.
     #[must_use]
     pub fn decode(raw: &[u8], truncated: bool) -> Self {
         Self {

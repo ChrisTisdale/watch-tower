@@ -48,6 +48,7 @@ use std::time::{Duration, SystemTime};
 use tracing::{debug, trace};
 use watch_tower_config::{MatchOptions, Toggle};
 use watch_tower_localization::translate;
+use watch_tower_tail::{EncodingChoice, TextEncoding};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchPaneResized(pub Pixels);
@@ -78,6 +79,18 @@ pub struct SavedTab {
     pub search_set_aside: bool,
     pub follow_tail: bool,
     pub search: SavedSearch,
+    /// The name of the encoding chosen for the file, if one was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+}
+
+impl SavedTab {
+    fn encoding_choice(&self) -> EncodingChoice {
+        self.encoding
+            .as_deref()
+            .and_then(TextEncoding::from_name)
+            .map_or(EncodingChoice::Detect, EncodingChoice::Use)
+    }
 }
 
 pub fn register_panel(cx: &mut App) {
@@ -94,7 +107,11 @@ pub fn register_panel(cx: &mut App) {
 
         let path = PathBuf::from(path);
         let height = search_pane_height(SessionStore::global(cx).read(cx).state().search_pane_height);
-        let panel = cx.new(|cx| FileSessionPanel::new(path, height, window, cx));
+        let encoding = saved
+            .as_ref()
+            .map_or(EncodingChoice::Detect, SavedTab::encoding_choice);
+
+        let panel = cx.new(|cx| FileSessionPanel::new_in(path, encoding, height, window, cx));
         if let Some(saved) = saved.filter(|_| AppState::config(cx).startup.restore_search.is_on()) {
             panel.update(cx, |panel, cx| panel.restore(saved, window, cx));
         }
@@ -132,8 +149,18 @@ fn has_unseen_lines(seen: &mut Option<usize>, lines: usize, displayed: bool) -> 
 
 impl FileSessionPanel {
     pub fn new(path: PathBuf, search_pane_height: Pixels, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_in(path, EncodingChoice::Detect, search_pane_height, window, cx)
+    }
+
+    fn new_in(
+        path: PathBuf,
+        encoding: EncodingChoice,
+        search_pane_height: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         debug!(path = %path.display(), "Creating a tab");
-        let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
+        let buffer = cx.new(|cx| FileBufferModel::open_in(path.clone(), encoding, cx));
         let log_view = cx.new(|cx| LogOutputView::new(buffer.clone(), cx));
         Self::with_log(path, buffer, log_view, search_pane_height, window, cx)
     }
@@ -315,6 +342,10 @@ impl FileSessionPanel {
             search_set_aside: self.search_set_aside,
             follow_tail: self.log_view.read(cx).is_following(),
             search: self.search_pane.read(cx).saved(cx),
+            encoding: match self.buffer.read(cx).encoding_choice() {
+                EncodingChoice::Detect => None,
+                EncodingChoice::Use(encoding) => Some(encoding.name().to_owned()),
+            },
         }
     }
 

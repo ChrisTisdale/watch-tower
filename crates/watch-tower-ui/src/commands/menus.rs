@@ -220,6 +220,7 @@ mod tests {
                 &[
                     "menu-toggle-search",
                     "menu-toggle-tailing",
+                    "menu-text-encoding",
                     "-",
                     "menu-zoom-in",
                     "menu-zoom-out",

@@ -84,7 +84,7 @@ cargo xtask generate-sample-logs
 cargo run --bin watch-tower -- target/sample-logs
 ```
 
-They cover log levels, colors, unusual text, very long lines and more matches than a search shows. Add `--include-large` for a 1 GB log as well, or give it a size, as in `--include-large 500MB`. Files that are already there are kept; `--existing replace` writes them again.
+They cover log levels, colors, unusual text, [other encodings](text-encodings.md), very long lines and more matches than a search shows. Add `--include-large` for a 1 GB log as well, or give it a size, as in `--include-large 500MB`. Files that are already there are kept; `--existing replace` writes them again.
 
 To watch Watch Tower follow a log, write to one while it is open. This needs Python 3:
 

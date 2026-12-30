@@ -23,7 +23,9 @@
 //! finishes first. While the files grow, each is searched and marked on its
 //! own, as a tab's search is.
 
-use crate::search::file_search::{FileChangeAction, RunningSearch, SearchCursor, SearchResume, file_change_action};
+use crate::search::file_search::{
+    Contents, FileChangeAction, RunningSearch, SearchCursor, SearchResume, file_change_action,
+};
 use crate::search::results::{ResultFile, SearchResultsView};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::SearchMatcher;
@@ -38,6 +40,7 @@ use watch_tower_search::{
     MAX_SEARCH_RESULTS, SearchError, SearchMatch, SearchProgress, SearchStart, build_matcher, matches_per_file,
     search_file_from,
 };
+use watch_tower_tail::EncodingChoice;
 
 /// The most files searched at once. More would only compete for the disk.
 const MAX_PARALLEL: usize = 4;
@@ -62,13 +65,6 @@ enum Progress {
     Running {
         _search: RunningSearch,
     },
-}
-
-/// What identifies a file's contents when it was searched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Contents {
-    generation: u64,
-    len: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -375,6 +371,7 @@ impl FileSearches {
                 true,
                 busy,
                 search.cursor.as_ref(),
+                now.encoding,
                 now.generation,
                 now.len,
             )
@@ -484,6 +481,7 @@ impl FileSearches {
 
                 search.failed = None;
                 search.cursor = Some(SearchCursor {
+                    encoding: searched.encoding,
                     content_generation: searched.generation,
                     end_byte: progress.end_byte,
                     end_line: progress.end_line,
@@ -608,12 +606,14 @@ impl EventEmitter<MatchesAdded> for FileSearches {}
 fn contents(file: &ResultFile, cx: &gpui_kit::App) -> Contents {
     file.buffer.upgrade().map_or(
         Contents {
+            encoding: EncodingChoice::Detect,
             generation: 0,
             len: None,
         },
         |buffer| {
             let buffer = buffer.read(cx);
             Contents {
+                encoding: buffer.scanned_encoding_choice(),
                 generation: buffer.content_generation(),
                 len: buffer.file_len(),
             }
@@ -640,7 +640,17 @@ fn start_search(
     let task = cx.spawn(async move |this, cx| {
         let outcome = cx
             .background_executor()
-            .spawn(async move { search_file_from(&source, &query, &options, &start, limit, &task_cancel) })
+            .spawn(async move {
+                search_file_from(
+                    &source,
+                    searched.encoding,
+                    &query,
+                    &options,
+                    &start,
+                    limit,
+                    &task_cancel,
+                )
+            })
             .await;
 
         let updated = this.update(cx, |this, cx| {
