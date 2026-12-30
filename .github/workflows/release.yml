@@ -65,10 +65,24 @@ jobs:
       contents: write
       id-token: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
+          # Not signed-rpm, which CI signs with a key made for the test.
+          pattern: "{linux-packages,windows-installer}"
           path: files
           merge-multiple: true
+      - name: Install the RPM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
+      - name: Sign the RPM package
+        env:
+          GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
+          GPG_SIGNING_PASSPHRASE: ${{ secrets.GPG_SIGNING_PASSPHRASE }}
+        run: resources/linux/sign-rpm.sh resources/watch-tower.asc files/*.rpm
       - name: Prepare the files
         working-directory: files
         run: |
@@ -76,6 +90,7 @@ jobs:
           for file in *~*; do
             if [ -e "$file" ]; then mv "$file" "${file//\~/-}"; fi
           done
+          cp ../resources/watch-tower.asc .
           sha256sum -- * > SHA256SUMS
       - name: Attest where the files were built
         uses: actions/attest@v4

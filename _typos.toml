@@ -4,6 +4,7 @@ extend-exclude = [
     "crates/watch-tower-localization/locales/*.ftl",
     "!crates/watch-tower-localization/locales/en.ftl",
     "themes/",
+    "*.asc",
     "*.icns",
     "*.ico",
     "*.png",
@@ -12,3 +13,7 @@ extend-exclude = [
     "resources/third-party-licenses.md",
     "xtask/licenses/",
 ]
+
+[default.extend-words]
+# The fingerprint field in GPG's output.
+fpr = "fpr"

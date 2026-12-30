@@ -16,12 +16,16 @@ Install the package for your distribution. It also adds the `watch-tower` comman
 # Debian, Ubuntu
 sudo apt install ./watch-tower_<version>_amd64.deb
 # Fedora
+sudo rpm --import https://raw.githubusercontent.com/ChrisTisdale/watch-tower/main/resources/watch-tower.asc
 sudo dnf install ./watch-tower-<version>-1.x86_64.rpm
 # openSUSE
-sudo zypper install --allow-unsigned-rpm ./watch-tower-<version>-1.x86_64.rpm
+sudo rpm --import https://raw.githubusercontent.com/ChrisTisdale/watch-tower/main/resources/watch-tower.asc
+sudo zypper install ./watch-tower-<version>-1.x86_64.rpm
 # Arch
 sudo pacman -U ./watch-tower-<version>-1-x86_64.pkg.tar.zst
 ```
+
+`rpm --import` adds the key that the Fedora and openSUSE packages are signed with. You only need it the first time. The key's fingerprint is `374D F56F F2D3 73A6 252C 136F E3B4 F63E AC7A 8589`.
 
 ### Other distributions
 

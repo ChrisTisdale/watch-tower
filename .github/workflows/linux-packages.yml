@@ -68,10 +68,6 @@ jobs:
             install: apt-get update && apt-get install -y ./*.deb
           - image: ubuntu:latest
             install: apt-get update && apt-get install -y ./*.deb
-          - image: fedora:latest
-            install: dnf install -y ./*.rpm
-          - image: opensuse/tumbleweed:latest
-            install: zypper --non-interactive install --allow-unsigned-rpm ./*.rpm
           - image: archlinux:latest
             install: pacman -Syu --noconfirm && pacman -U --noconfirm ./*.pkg.tar.zst
     runs-on: ubuntu-latest
@@ -80,6 +76,60 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: linux-packages
+      - run: ${{ matrix.install }}
+      - run: watch-tower --version
+
+  sign:
+    name: Sign the RPM with a test key
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+          path: packages
+      - name: Install the RPM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
+      - name: Sign with a key made for this run
+        run: |
+          mkdir signed
+          cp packages/*.rpm signed
+          export GPG_SIGNING_PASSPHRASE=test
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          gpg() { command gpg --batch --pinentry-mode loopback --passphrase "$GPG_SIGNING_PASSPHRASE" "$@"; }
+          gpg --quick-generate-key "Watch Tower Test" rsa4096 sign 1d
+          gpg --armor --export > signed/test-key.asc
+          GPG_SIGNING_KEY=$(gpg --armor --export-secret-keys)
+          export GPG_SIGNING_KEY
+          resources/linux/sign-rpm.sh signed/test-key.asc signed/*.rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-rpm
+          path: signed
+          if-no-files-found: error
+
+  install-rpm:
+    name: Install (${{ matrix.image }})
+    needs: sign
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fedora:latest
+            install: dnf install -y --setopt=localpkg_gpgcheck=1 ./*.rpm
+          - image: opensuse/tumbleweed:latest
+            install: zypper --non-interactive install ./*.rpm
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed-rpm
+      - run: rpm --import test-key.asc
       - run: ${{ matrix.install }}
       - run: watch-tower --version
 
