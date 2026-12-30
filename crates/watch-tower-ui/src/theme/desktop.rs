@@ -21,7 +21,6 @@
 
 use crate::state::AppState;
 use crate::style::{installed_font_families, match_installed_font};
-use crate::theme::mono_font::MONO_FONT_FAMILY;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 use gpui_kit::{App, Hsla};
 use serde_json::json;
@@ -103,7 +102,7 @@ pub fn reset_shared_settings(cx: &mut App) {
     let theme = Theme::global_mut(cx);
     let defaults = Theme::default();
     theme.font_family = defaults.font_family;
-    theme.mono_font_family = MONO_FONT_FAMILY.into();
+    super::use_bundled_font(theme);
     theme.radius = defaults.radius;
     theme.radius_lg = defaults.radius_lg;
     theme.shadow = defaults.shadow;

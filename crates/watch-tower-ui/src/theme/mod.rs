@@ -54,7 +54,16 @@ fn source_custom_themes_dir() -> Option<PathBuf> {
     }
 }
 
-/// Starts GPUI Kit with Watch Tower's own monospace font.
+/// Sets the bundled font wherever GPUI's default may not be installed: for
+/// monospace text, and on Linux for the rest of the interface too.
+fn use_bundled_font(theme: &mut Theme) {
+    theme.mono_font_family = MONO_FONT_FAMILY.into();
+    if cfg!(target_os = "linux") {
+        theme.font_family = MONO_FONT_FAMILY.into();
+    }
+}
+
+/// Starts GPUI Kit with Watch Tower's own font.
 ///
 /// The font is set first because GPUI Kit checks, as it starts, whether its
 /// default font is installed, by looking up one that can't exist. GPUI logs
@@ -67,7 +76,7 @@ pub fn init_gpui_kit(cx: &mut App) {
     }
 
     let mut theme = Theme::default();
-    theme.mono_font_family = MONO_FONT_FAMILY.into();
+    use_bundled_font(&mut theme);
     cx.set_global(theme);
     gpui_kit::init(cx);
 
@@ -306,6 +315,8 @@ mod tests {
             let registry = ThemeRegistry::global(cx);
             let theme = Theme::global(cx);
             assert_eq!(theme.mono_font_family, MONO_FONT_FAMILY);
+            #[cfg(target_os = "linux")]
+            assert_eq!(theme.font_family, MONO_FONT_FAMILY);
             assert!(Rc::ptr_eq(
                 &theme.light_theme,
                 registry.default_light_theme()
