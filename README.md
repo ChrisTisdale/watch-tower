@@ -4,7 +4,9 @@ A desktop viewer for tailing and searching log files written in rust using GPUI.
 
 ## Setup
 
-See [Getting started](docs/getting-started.md) for what you need to install and how to build and run Watch Tower.
+See [Installation](docs/installation.md) for how to install Watch Tower.
+
+To work on the code, see [Getting started](docs/getting-started.md) for what you need and how to build and run it.
 
 ## Configuration
 

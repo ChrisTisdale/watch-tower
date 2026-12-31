@@ -12,6 +12,21 @@ license = { workspace = true }
 repository = { workspace = true }
 edition = { workspace = true }
 
+# For the macOS application.
+[package.metadata.packager]
+product-name = "Watch Tower"
+identifier = "io.github.christisdale.WatchTower"
+publisher = "Chris Tisdale"
+homepage = "https://github.com/ChrisTisdale/watch-tower"
+category = "DeveloperTool"
+icons = [
+    "../resources/icons/watch-tower.icns",
+    "../resources/icons/watch-tower.png",
+]
+
+[package.metadata.packager.macos]
+minimum-system-version = "15.0"
+
 [lints]
 workspace = true
 

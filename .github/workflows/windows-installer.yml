@@ -1,0 +1,107 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - .github/workflows/windows-installer.yml
+      - resources/windows/**
+
+permissions:
+  contents: read
+
+concurrency:
+  # Not github.workflow, which is the caller's name when release.yml calls this.
+  group: windows-installer-${{ github.ref }}
+  # A run started by hand must not cancel a release's.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  package:
+    name: Package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Not the setup-rust action, which makes release builds less optimized.
+      - run: rustup toolchain install
+      - run: cargo build --locked --release --package watch-tower
+      - name: Install Inno Setup
+        env:
+          VERSION: 7.1.1
+          SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
+        run: |
+          $setup = "$env:RUNNER_TEMP\innosetup.exe"
+          $tag = 'is-' + $env:VERSION.Replace('.', '_')
+          Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/$tag/innosetup-$env:VERSION-x64.exe" -OutFile $setup
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $env:SHA256) { throw "Inno Setup's hash is wrong" }
+          $options = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$env:RUNNER_TEMP\inno-setup`""
+          $process = Start-Process $setup -ArgumentList $options -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installing Inno Setup failed: $($process.ExitCode)" }
+      - name: Build the installer
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'watch-tower').version
+          & "$env:RUNNER_TEMP\inno-setup\ISCC.exe" "--define=AppVersion=$version" resources\windows\watch-tower.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: target/release/*-setup.exe
+          if-no-files-found: error
+
+  install:
+    name: Install
+    needs: package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-installer
+      - name: Set a long PATH with a variable in it
+        run: |
+          $path = (@('%USERPROFILE%\bin') + (1..200 | ForEach-Object { "C:\Tools\Folder $_" })) -join ';'
+          Set-ItemProperty HKCU:\Environment Path $path -Type ExpandString
+          "ORIGINAL_PATH=$path" >> $env:GITHUB_ENV
+      - name: Install, then install again as an update does
+        run: |
+          $setup = Get-Item *-setup.exe
+          foreach ($run in 1..2) {
+            $process = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "The installer failed: $($process.ExitCode)" }
+            $key = Get-Item HKCU:\Environment
+            $path = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+            if ($path -cne "$env:ORIGINAL_PATH;$env:LOCALAPPDATA\Programs\Watch Tower\bin") { throw "PATH is wrong after install ${run}: $path" }
+            if ($key.GetValueKind('Path') -ne 'ExpandString') { throw 'PATH has the wrong type' }
+          }
+      - name: Run the command from the user's PATH
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $command = Get-Command watch-tower -ErrorAction Stop
+          & $command.Source --version
+          if ($LASTEXITCODE -ne 0) { throw "watch-tower failed: $LASTEXITCODE" }
+      - name: Run the command from Git Bash
+        shell: bash
+        run: |
+          PATH="$(cygpath "$LOCALAPPDATA")/Programs/Watch Tower/bin:$PATH"
+          version=$(watch-tower --version)
+          echo "$version"
+          [ -n "$version" ]
+          status=0
+          watch-tower --no-such-option || status=$?
+          [ "$status" -eq 2 ]
+      - name: Uninstall
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Watch Tower"
+          $process = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "The uninstaller failed: $($process.ExitCode)" }
+          $key = Get-Item HKCU:\Environment
+          $path = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          if ($path -cne $env:ORIGINAL_PATH) { throw "PATH is wrong after uninstalling: $path" }
+          if ($key.GetValueKind('Path') -ne 'ExpandString') { throw 'PATH has the wrong type' }
+          if (Test-Path "$app\watch-tower.exe") { throw 'watch-tower.exe is still there' }
+          if (Test-Path "$app\bin") { throw 'The bin folder is still there' }

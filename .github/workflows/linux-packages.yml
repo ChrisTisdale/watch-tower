@@ -1,0 +1,191 @@
+name: Linux packages
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - .github/workflows/linux-packages.yml
+      - resources/linux/**
+
+permissions:
+  contents: read
+
+concurrency:
+  # Not github.workflow, which is the caller's name when release.yml calls this.
+  group: linux-packages-${{ github.ref }}
+  # A run started by hand must not cancel a release's.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  package:
+    name: Package
+    # The packages need the glibc of the system they are built on, or later, so
+    # this isn't ubuntu-latest: its glibc is newer than the one in Debian 13.
+    runs-on: ubuntu-24.04
+    env:
+      NFPM_VERSION: 2.49.2
+      NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+    steps:
+      - uses: actions/checkout@v7
+      # Not the setup-rust action, which makes release builds less optimized.
+      - run: rustup toolchain install
+      - name: Install Linux GPUI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+            libfontconfig-dev libfreetype-dev
+      - name: Install nfpm
+        run: |
+          archive="$RUNNER_TEMP/nfpm.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          echo "$NFPM_SHA256  $archive" | sha256sum --check
+          sudo tar -xzf "$archive" -C /usr/local/bin nfpm
+      - run: cargo build --locked --release --package watch-tower
+      - name: Package
+        shell: bash # Fails if the script does, which the default shell hides.
+        run: resources/linux/package.sh | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-packages
+          path: target/packages
+          if-no-files-found: error
+
+  install:
+    name: Install (${{ matrix.image }})
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:latest
+            install: apt-get update && apt-get install -y ./*.deb
+          - image: ubuntu:latest
+            install: apt-get update && apt-get install -y ./*.deb
+          - image: archlinux:latest
+            install: pacman -Syu --noconfirm && pacman -U --noconfirm ./*.pkg.tar.zst
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+      - run: ${{ matrix.install }}
+      - run: watch-tower --version
+
+  sign:
+    name: Sign the RPM with a test key
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+          path: packages
+      - name: Install the RPM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
+      - name: Sign with a key made for this run
+        run: |
+          mkdir signed
+          cp packages/*.rpm signed
+          export GPG_SIGNING_PASSPHRASE=test
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          gpg() { command gpg --batch --pinentry-mode loopback --passphrase "$GPG_SIGNING_PASSPHRASE" "$@"; }
+          gpg --quick-generate-key "Watch Tower Test" rsa4096 sign 1d
+          gpg --armor --export > signed/test-key.asc
+          GPG_SIGNING_KEY=$(gpg --armor --export-secret-keys)
+          export GPG_SIGNING_KEY
+          resources/linux/sign-rpm.sh signed/test-key.asc signed/*.rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-rpm
+          path: signed
+          if-no-files-found: error
+
+  install-rpm:
+    name: Install (${{ matrix.image }})
+    needs: sign
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fedora:latest
+            install: dnf install -y --setopt=localpkg_gpgcheck=1 ./*.rpm
+          - image: opensuse/tumbleweed:latest
+            install: zypper --non-interactive install ./*.rpm
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed-rpm
+      - run: rpm --import test-key.asc
+      - run: ${{ matrix.install }}
+      - run: watch-tower --version
+
+  install-archive:
+    name: Install (archive)
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+      - name: Install the libraries and desktop tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxcb1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libfreetype6 \
+            desktop-file-utils fish
+      - run: tar -xzf ./*.tar.gz --strip-components=1 --one-top-level=archive
+      - name: Install for the current user
+        run: |
+          archive/install.sh
+          ~/.local/bin/watch-tower --version
+          desktop-file-validate "${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.christisdale.WatchTower.desktop"
+      - name: Install for all users
+        run: |
+          sudo archive/install.sh --prefix /usr/local
+          /usr/local/bin/watch-tower --version
+      - name: Install with fish
+        run: |
+          fish archive/install.fish --prefix "$RUNNER_TEMP/fish"
+          "$RUNNER_TEMP/fish/bin/watch-tower" --version
+      - name: Uninstall
+        run: |
+          archive/install.sh --uninstall
+          sudo archive/install.sh --prefix /usr/local --uninstall
+          fish archive/install.fish --prefix "$RUNNER_TEMP/fish" --uninstall
+          # Not the folder of the app's state, which stays.
+          left=$(find ~/.local/bin "${XDG_DATA_HOME:-$HOME/.local/share}" /usr/local "$RUNNER_TEMP/fish" \( -name '*watch-tower*' -o -name '*WatchTower*' \) 2>/dev/null || true)
+          if [ -n "$left" ]; then
+            echo "::error::Left behind: $left"
+            exit 1
+          fi
+      - name: Install and uninstall with another data folder
+        env:
+          XDG_DATA_HOME: ${{ runner.temp }}/data
+        run: |
+          desktop=applications/io.github.christisdale.WatchTower.desktop
+          archive/install.sh
+          desktop-file-validate "$XDG_DATA_HOME/$desktop"
+          if [ -e ~/.local/share/"$desktop" ]; then
+            echo "::error::Installed in ~/.local/share, not XDG_DATA_HOME"
+            exit 1
+          fi
+          archive/install.sh --uninstall
+          left=$(find ~/.local/bin "$XDG_DATA_HOME" \( -name '*watch-tower*' -o -name '*WatchTower*' \) 2>/dev/null || true)
+          if [ -n "$left" ]; then
+            echo "::error::Left behind: $left"
+            exit 1
+          fi

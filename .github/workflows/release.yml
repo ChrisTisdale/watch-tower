@@ -1,0 +1,127 @@
+name: Release
+
+# Releases the version in Cargo.toml, and tags it once everything has passed.
+# A dry run builds and signs the same files, but only uploads them to the run.
+on:
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Build and sign everything, but don't publish it
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  check:
+    name: Check the version and CI
+    # The release environment only accepts main too, but not until publishing.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ -n "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .ref")" ]; then
+            echo "::error::$tag exists already; change the version in Cargo.toml first"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Check that CI passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
+            --event push --commit "$GITHUB_SHA" --limit 1 --json conclusion --jq '.[0].conclusion')
+          if [ "$result" != success ]; then
+            echo "::error::CI hasn't passed for $GITHUB_SHA (${result:-no result yet}); release once it has"
+            exit 1
+          fi
+
+  linux:
+    name: Linux
+    needs: check
+    uses: ./.github/workflows/linux-packages.yml
+
+  windows:
+    name: Windows
+    needs: check
+    uses: ./.github/workflows/windows-installer.yml
+
+  publish:
+    name: Publish
+    needs: [check, linux, windows]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          # Not signed-rpm, which CI signs with a key made for the test.
+          pattern: "{linux-packages,windows-installer}"
+          path: files
+          merge-multiple: true
+      - name: Install the RPM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
+      - name: Sign the RPM package
+        env:
+          GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
+          GPG_SIGNING_PASSPHRASE: ${{ secrets.GPG_SIGNING_PASSPHRASE }}
+        run: resources/linux/sign-rpm.sh resources/watch-tower.asc files/*.rpm
+      - name: Prepare the files
+        working-directory: files
+        run: |
+          # GitHub changes a ~ in a file's name, which pre-release packages have.
+          for file in *~*; do
+            if [ -e "$file" ]; then mv "$file" "${file//\~/-}"; fi
+          done
+          cp ../resources/watch-tower.asc .
+          sha256sum -- * > SHA256SUMS
+      - name: Upload the files of a dry run
+        if: ${{ inputs.dry-run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: files
+          if-no-files-found: error
+      - name: Attest where the files were built
+        if: ${{ !inputs.dry-run }}
+        uses: actions/attest@v4
+        with:
+          subject-checksums: files/SHA256SUMS
+      - name: Tag and publish the release
+        if: ${{ !inputs.dry-run }}
+        working-directory: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          glibc=$(dpkg-deb --field ./*.deb Depends | sed -n 's/.*libc6 (>= \([0-9.]*\)).*/\1/p')
+          options=()
+          case "$TAG" in
+            *-*) options+=(--prerelease) ;;
+          esac
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Watch Tower ${TAG#v}" \
+            --notes "The Linux packages need glibc $glibc or later." --generate-notes "${options[@]}" -- *
