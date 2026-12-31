@@ -1,8 +1,14 @@
 name: Release
 
 # Releases the version in Cargo.toml, and tags it once everything has passed.
+# A dry run builds and signs the same files, but only uploads them to the run.
 on:
   workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Build and sign everything, but don't publish it
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -92,11 +98,20 @@ jobs:
           done
           cp ../resources/watch-tower.asc .
           sha256sum -- * > SHA256SUMS
+      - name: Upload the files of a dry run
+        if: ${{ inputs.dry-run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: files
+          if-no-files-found: error
       - name: Attest where the files were built
+        if: ${{ !inputs.dry-run }}
         uses: actions/attest@v4
         with:
           subject-checksums: files/SHA256SUMS
       - name: Tag and publish the release
+        if: ${{ !inputs.dry-run }}
         working-directory: files
         env:
           GH_TOKEN: ${{ github.token }}
