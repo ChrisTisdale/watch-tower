@@ -152,7 +152,7 @@ jobs:
         run: |
           archive/install.sh
           ~/.local/bin/watch-tower --version
-          desktop-file-validate ~/.local/share/applications/io.github.christisdale.WatchTower.desktop
+          desktop-file-validate "${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.christisdale.WatchTower.desktop"
       - name: Install for all users
         run: |
           sudo archive/install.sh --prefix /usr/local
@@ -166,7 +166,25 @@ jobs:
           archive/install.sh --uninstall
           sudo archive/install.sh --prefix /usr/local --uninstall
           fish archive/install.fish --prefix "$RUNNER_TEMP/fish" --uninstall
-          left=$(find ~/.local /usr/local "$RUNNER_TEMP/fish" \( -name '*watch-tower*' -o -name '*WatchTower*' \) 2>/dev/null || true)
+          # Not the folder of the app's state, which stays.
+          left=$(find ~/.local/bin "${XDG_DATA_HOME:-$HOME/.local/share}" /usr/local "$RUNNER_TEMP/fish" \( -name '*watch-tower*' -o -name '*WatchTower*' \) 2>/dev/null || true)
+          if [ -n "$left" ]; then
+            echo "::error::Left behind: $left"
+            exit 1
+          fi
+      - name: Install and uninstall with another data folder
+        env:
+          XDG_DATA_HOME: ${{ runner.temp }}/data
+        run: |
+          desktop=applications/io.github.christisdale.WatchTower.desktop
+          archive/install.sh
+          desktop-file-validate "$XDG_DATA_HOME/$desktop"
+          if [ -e ~/.local/share/"$desktop" ]; then
+            echo "::error::Installed in ~/.local/share, not XDG_DATA_HOME"
+            exit 1
+          fi
+          archive/install.sh --uninstall
+          left=$(find ~/.local/bin "$XDG_DATA_HOME" \( -name '*watch-tower*' -o -name '*WatchTower*' \) 2>/dev/null || true)
           if [ -n "$left" ]; then
             echo "::error::Left behind: $left"
             exit 1
