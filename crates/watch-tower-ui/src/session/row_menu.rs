@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -54,25 +54,44 @@ pub fn menu_command<V: 'static>(
         .on_click(move |_, window, cx| view.update(cx, |view, cx| run(view, window, cx)))
 }
 
-/// Where a menu opened from the keyboard goes: under the selection if its end
-/// is in view, else under the cursor's row, as far along as the pointer. With
-/// neither in view, it goes at the pointer. `first_row` is the row the list's
-/// first one is.
-pub fn keyboard_menu_position(
-    selection: &RowSelection,
-    list: &UniformListScrollHandle,
-    first_row: usize,
-    columns: &HorizontalScroll,
-    row_height: Pixels,
-    pointer: Point<Pixels>,
-) -> Point<Pixels> {
-    let (rows, scrolled) = {
+/// Where the rows of a list are in the window.
+pub struct RowPlaces<'a> {
+    pub view: Bounds<Pixels>,
+    /// The bottom of a row, or `None` if the list doesn't have it.
+    pub bottom: Box<dyn Fn(usize) -> Option<Pixels> + 'a>,
+}
+
+/// The rows of a `uniform_list`, whose first one is `first_row`.
+pub fn uniform_rows(list: &UniformListScrollHandle, first_row: usize, row_height: Pixels) -> RowPlaces<'static> {
+    let (view, scrolled) = {
         let state = list.0.borrow();
         (state.base_handle.bounds(), state.base_handle.offset().y)
     };
 
+    RowPlaces {
+        view,
+        bottom: Box::new(move |row| {
+            let row = row.checked_sub(first_row)?;
+            Some(view.top() + scrolled + (row + 1) * row_height)
+        }),
+    }
+}
+
+/// Where a menu opened from the keyboard goes: under the selection if its end
+/// is in view, else under the cursor's row, as far along as the pointer. With
+/// neither in view, it goes at the pointer.
+pub fn keyboard_menu_position(
+    selection: &RowSelection,
+    rows: &RowPlaces<'_>,
+    columns: &HorizontalScroll,
+    pointer: Point<Pixels>,
+) -> Point<Pixels> {
     let text = columns.viewport_bounds();
-    let area = Bounds::from_corners(point(text.left(), rows.top()), rows.bottom_right());
+    let area = Bounds::from_corners(
+        point(text.left(), rows.view.top()),
+        rows.view.bottom_right(),
+    );
+
     let end = selection
         .rows()
         .ranges()
@@ -85,16 +104,15 @@ pub fn keyboard_menu_position(
         area.left()
     };
 
-    // A pixel up, so that it is still in the row.
-    let below = |row: usize| area.top() + scrolled + (row + 1) * row_height - px(1.0);
     [end, selection.cursor]
         .into_iter()
         .flatten()
-        .filter_map(|row| row.checked_sub(first_row))
-        .map(|row| point(along, below(row)))
+        .filter_map(|row| (rows.bottom)(row))
+        // A pixel up, so that it is still in the row.
+        .map(|bottom| point(along, bottom - px(1.0)))
         .find(|position| area.contains(position))
         .unwrap_or_else(|| {
-            if rows.contains(&pointer) {
+            if rows.view.contains(&pointer) {
                 pointer
             } else {
                 area.origin

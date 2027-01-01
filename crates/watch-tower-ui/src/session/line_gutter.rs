@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -88,7 +88,7 @@ pub fn gutter_cell(
         .w(width)
         .flex_shrink_0()
         .flex()
-        .items_center()
+        .items_start()
         .justify_end()
         .pr_2()
         .bg(colors.background)
@@ -112,7 +112,13 @@ pub fn gutter_cell(
                     .bg(colors.selected_bar),
             )
         })
-        .child(format_line_number(line_number))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .h(metrics.row_height)
+                .child(format_line_number(line_number)),
+        )
 }
 
 #[cfg(test)]

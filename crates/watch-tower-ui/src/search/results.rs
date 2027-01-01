@@ -36,7 +36,7 @@ use crate::session::log_row::{
     HorizontalScroll, ROW_GROUP, RestrictScrollAxis as _, RowAccess, RowContext, RowSpec, is_measure_pass, list_option,
     render_row,
 };
-use crate::session::row_menu::{RowMenu, keyboard_menu_position, menu_command, open_menu_at};
+use crate::session::row_menu::{RowMenu, keyboard_menu_position, menu_command, open_menu_at, uniform_rows};
 use crate::session::row_selection::{Movement, RowMove, RowSelection, moved_row};
 use crate::session::text_editor;
 use crate::state::AppState;
@@ -645,10 +645,12 @@ impl SearchResultsView {
     fn show_menu_from_keyboard(&mut self, window: &Window, cx: &mut Context<Self>) {
         let position = keyboard_menu_position(
             &self.selection,
-            &self.scroll_handle,
-            0,
+            &uniform_rows(
+                &self.scroll_handle,
+                0,
+                ContentMetrics::current(window, cx).row_height,
+            ),
             &self.h_scroll,
-            ContentMetrics::current(window, cx).row_height,
             window.mouse_position(),
         );
 
@@ -873,6 +875,7 @@ impl SearchResultsView {
                             flash: None,
                             search,
                             current_search: current.then_some(0),
+                            wrapped: None,
                         };
 
                         let selected = spec.selected;

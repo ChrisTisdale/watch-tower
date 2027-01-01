@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -24,9 +24,11 @@
 //! tabs expanded and the same characters escaped.
 
 mod line;
+mod wrapped;
 
 pub use line::{AnsiColor, AnsiMode, AnsiStyle, LineOptions, PreparedLine, is_wide, prepare_line, strip_ansi};
 use std::borrow::Cow;
+pub use wrapped::{RowPosition, WrappedLog};
 
 const fn needs_escape(c: char) -> bool {
     matches!(c,

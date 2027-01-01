@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -284,6 +284,20 @@ pub fn build_highlights(
     highlights
 }
 
+/// The parts of `highlights` in `range`, counted from its start.
+#[must_use]
+pub fn highlights_in(
+    highlights: &[(Range<usize>, HighlightStyle)],
+    range: &Range<usize>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    highlights
+        .iter()
+        .map(|(part, style)| (part.start.max(range.start)..part.end.min(range.end), *style))
+        .filter(|(part, _)| part.start < part.end)
+        .map(|(part, style)| (part.start - range.start..part.end - range.start, style))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +317,22 @@ mod tests {
         assert!((red.r - 1.0).abs() < 0.01 && red.g < 0.01 && red.b < 0.01);
         let gray: Rgba = palette.resolve(&AnsiColor::Indexed(244)).into();
         assert!((gray.r - 128.0 / 255.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn highlights_are_split_between_the_rows_of_a_line() {
+        let style = HighlightStyle::default();
+        let highlights = [(2..5, style), (8..14, style), (15..16, style)];
+        let in_row = |range| {
+            highlights_in(&highlights, &range)
+                .into_iter()
+                .map(|(part, _)| part)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(in_row(0..10), [2..5, 8..10]);
+        assert_eq!(in_row(10..20), [0..4, 5..6]);
+        assert_eq!(in_row(20..30), Vec::<Range<usize>>::new());
     }
 
     #[test]

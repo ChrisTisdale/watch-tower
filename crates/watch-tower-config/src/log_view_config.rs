@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -78,6 +78,8 @@ pub struct LogViewConfig {
     pub ansi: AnsiMode,
     /// Mark tabs in file content with an arrow.
     pub show_whitespace: Toggle,
+    /// Wrap long lines at the width of the log view instead of scrolling sideways.
+    pub wrap_lines: Toggle,
 }
 
 impl Default for LogViewConfig {
@@ -90,6 +92,7 @@ impl Default for LogViewConfig {
             tab_width: DEFAULT_TAB_WIDTH,
             ansi: AnsiMode::default(),
             show_whitespace: Toggle::Off,
+            wrap_lines: Toggle::Off,
         }
     }
 }
@@ -125,6 +128,7 @@ mod tests {
         assert_eq!(default.ansi, AnsiMode::Render);
         assert_eq!(default.font_family, None);
         assert!(default.show_whitespace.is_off());
+        assert!(default.wrap_lines.is_off());
         let parsed: LogViewConfig =
             toml::from_str("font_size = 100\ntab_width = 0\nrow_density = 'compact'\nansi = 'strip'").unwrap();
 
@@ -154,6 +158,7 @@ mod tests {
             follow_tail: flag.into(),
             font_family: flag.then(|| "Menlo".to_owned()),
             show_whitespace: flag.into(),
+            wrap_lines: flag.into(),
             ..LogViewConfig::default()
         };
 

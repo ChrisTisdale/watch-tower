@@ -25,8 +25,8 @@ use crate::commands::actions::{
     MoveTabRight, MoveTabToNewWindow, NewWindow, NextMatch, NextTab, OpenFile, OpenInTextEditor, OpenSelectedResult,
     OpenSettings, PreviousMatch, PreviousTab, Quit, ResetZoom, ScrollLeft, ScrollRight, SearchAllFiles, SelectAllRows,
     SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow, ShowRowMenu,
-    ToggleCaseSensitive, ToggleFullScreen, ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow, ZoomIn,
-    ZoomOut, ZoomWindow,
+    ToggleCaseSensitive, ToggleFullScreen, ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow,
+    ToggleWrapLines, ZoomIn, ZoomOut, ZoomWindow,
 };
 use crate::commands::conflicts::{self, Verdict};
 use crate::commands::placement::{EmptySlot, MenuName, MenuSlot};
@@ -566,6 +566,16 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         menu: &[MenuSlot::new(MenuName::View, 15, "menu-text-encoding")],
         ..shortcut!("log.encoding", ChooseEncoding, Global, Log, All(&[]))
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::View, 20, "menu-toggle-wrap-lines")],
+        ..shortcut!(
+            "log.toggle_wrap",
+            ToggleWrapLines,
+            Global,
+            Log,
+            MacOther(&["Mod+Alt+Z"], &["Alt+Z"])
+        )
     },
     shortcut!(
         "rows.previous",

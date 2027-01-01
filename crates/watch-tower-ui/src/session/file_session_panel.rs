@@ -193,8 +193,7 @@ impl FileSessionPanel {
 
         this.set_all_files_matcher(None, cx);
         this.set_all_files_toggle(Toggle::Off, cx);
-        this.log_view
-            .update(cx, |view, cx| view.moved_to_window(cx));
+        this.log_view.update(cx, LogOutputView::moved_to_window);
 
         this
     }

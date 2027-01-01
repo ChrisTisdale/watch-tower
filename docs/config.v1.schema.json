@@ -76,7 +76,8 @@
         "font_size": 13,
         "row_density": "normal",
         "show_whitespace": false,
-        "tab_width": 4
+        "tab_width": 4,
+        "wrap_lines": false
       }
     },
     "logging": {
@@ -398,6 +399,11 @@
           "default": 4,
           "maximum": 16,
           "minimum": 1
+        },
+        "wrap_lines": {
+          "description": "Wrap long lines at the width of the log view instead of scrolling sideways.",
+          "$ref": "#/$defs/Toggle",
+          "default": false
         }
       },
       "additionalProperties": false

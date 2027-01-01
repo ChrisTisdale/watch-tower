@@ -62,6 +62,7 @@ Right-click a log line, a search result or a tab for the commands that apply to 
 | `log.jump_bottom` | Jump to Bottom | `Cmd+Down` | Yes |
 | `log.go_to_line` | Go to Line | `Cmd+L` | Yes |
 | `log.encoding` | Choose Text Encoding | None | Yes |
+| `log.toggle_wrap` | Toggle Line Wrapping | `Cmd+Option+Z` | Yes |
 | `rows.previous` | Previous Row | `Up` | Yes |
 | `rows.next` | Next Row | `Down` | Yes |
 | `rows.page_up` | Page Up | `PageUp` | Yes |
@@ -121,6 +122,7 @@ Right-click a log line, a search result or a tab for the commands that apply to 
 | `log.jump_bottom` | Jump to Bottom | `Ctrl+End` | Yes |
 | `log.go_to_line` | Go to Line | `Ctrl+L` | Yes |
 | `log.encoding` | Choose Text Encoding | None | Yes |
+| `log.toggle_wrap` | Toggle Line Wrapping | `Alt+Z` | Yes |
 | `rows.previous` | Previous Row | `Up` | Yes |
 | `rows.next` | Next Row | `Down` | Yes |
 | `rows.page_up` | Page Up | `PageUp` | Yes |
@@ -180,6 +182,7 @@ Right-click a log line, a search result or a tab for the commands that apply to 
 | `log.jump_bottom` | Jump to Bottom | `Ctrl+End` | Yes |
 | `log.go_to_line` | Go to Line | `Ctrl+L` | Yes |
 | `log.encoding` | Choose Text Encoding | None | Yes |
+| `log.toggle_wrap` | Toggle Line Wrapping | `Alt+Z` | Yes |
 | `rows.previous` | Previous Row | `Up` | Yes |
 | `rows.next` | Next Row | `Down` | Yes |
 | `rows.page_up` | Page Up | `PageUp` | Yes |

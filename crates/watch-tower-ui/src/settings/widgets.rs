@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -420,6 +420,7 @@ pub(super) fn render_preview(
                     flash: None,
                     search: Vec::new(),
                     current_search: None,
+                    wrapped: None,
                 },
                 &row_cx,
             )

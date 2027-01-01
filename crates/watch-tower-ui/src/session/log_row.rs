@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -19,14 +19,15 @@
 use crate::highlight_engine::{CompiledHighlightRule, MIN_TEXT_CONTRAST, RowStyle, ensure_contrast, resolve_row_style};
 use crate::rule_color::HighlightPalette;
 use crate::session::line_gutter::{GutterColors, gutter_cell};
-use crate::session::line_render::{AnsiPalette, RunColors, TokenColors, build_highlights};
+use crate::session::line_render::{AnsiPalette, RunColors, TokenColors, build_highlights, highlights_in};
+use crate::session::wrapped_scroll::RowStarts;
 use crate::style::{ContentMetrics, LEVEL_STRIPE_WIDTH};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AccessibleAction, App, Bounds, Div, ElementId, Hsla, Pixels, Point, Role, ScrollEvent, Size, Stateful, StyledText,
-    Window, canvas, div, linear_color_stop, linear_gradient, point, px, size,
+    AccessibleAction, App, Bounds, Div, ElementId, HighlightStyle, Hsla, Pixels, Point, Role, ScrollEvent, Size,
+    Stateful, StyledText, Window, canvas, div, linear_color_stop, linear_gradient, point, px, size,
 };
 use std::cell::Cell;
 use std::ops::Range;
@@ -34,7 +35,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use watch_tower_text::{PreparedLine, prepare_line};
 
-const TEXT_PADDING: f32 = 8.0;
+pub const TEXT_PADDING: f32 = 8.0;
 const CLIP_FADE_WIDTH: f32 = 12.0;
 const END_PADDING: f32 = 24.0;
 const KEY_SCROLL_COLUMNS: f32 = 8.0;
@@ -239,6 +240,14 @@ pub struct RowSpec {
     pub flash: Option<f32>,
     pub search: Vec<Range<usize>>,
     pub current_search: Option<usize>,
+    pub wrapped: Option<WrappedRows>,
+}
+
+/// The rows of a wrapped line, and which of them to draw.
+#[derive(Debug)]
+pub struct WrappedRows {
+    pub starts: RowStarts,
+    pub shown: Range<usize>,
 }
 
 #[derive(Debug)]
@@ -293,16 +302,41 @@ fn level_stripe(color: Hsla) -> Div {
         .bg(color)
 }
 
-fn text_layer(text: StyledText, left: Pixels) -> Div {
+fn text_layer(text: StyledText, left: Pixels, row: usize, row_height: Pixels) -> Div {
     div()
         .absolute()
-        .top_0()
-        .h_full()
+        .top(row_height * row)
+        .h(row_height)
         .left(left)
         .flex()
         .items_center()
         .whitespace_nowrap()
         .child(text)
+}
+
+fn text_layers(
+    text: String,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    wrapped: Option<&WrappedRows>,
+    left: Pixels,
+    row_height: Pixels,
+) -> Vec<Div> {
+    let Some(rows) = wrapped else {
+        let text = StyledText::new(text).with_highlights(highlights);
+        return vec![text_layer(text, left, 0, row_height)];
+    };
+
+    rows.shown
+        .clone()
+        .filter_map(|row| {
+            let start = *rows.starts.get(row)?;
+            let end = rows.starts.get(row + 1).copied().unwrap_or(text.len());
+            let shown = StyledText::new(text.get(start..end)?.to_owned())
+                .with_highlights(highlights_in(&highlights, &(start..end)));
+
+            Some(text_layer(shown, left, row, row_height))
+        })
+        .collect()
 }
 
 /// Drawn over the row, as a border of its own would move the text.
@@ -324,20 +358,7 @@ fn clip_fade(background: Hsla) -> Div {
         ))
 }
 
-#[must_use]
-pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
-    let RowSpec {
-        id,
-        line_number,
-        line,
-        style,
-        selected,
-        cursor,
-        flash,
-        search,
-        current_search,
-    } = spec;
-
+fn row_background(style: &RowStyle, flash: Option<f32>, selected: bool, cx_row: &RowContext) -> Hsla {
     let tint = style
         .background
         .filter(|_| cx_row.show_tint && !style.matched_only);
@@ -351,6 +372,25 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
         background = background.blend(cx_row.selection);
     }
 
+    background
+}
+
+#[must_use]
+pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
+    let RowSpec {
+        id,
+        line_number,
+        line,
+        style,
+        selected,
+        cursor,
+        flash,
+        search,
+        current_search,
+        wrapped,
+    } = spec;
+
+    let background = row_background(&style, flash, selected, cx_row);
     let row_text = style.foreground.filter(|_| !style.matched_only);
     let foreground = ensure_contrast(
         row_text.unwrap_or(cx_row.foreground),
@@ -376,17 +416,22 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
     );
 
     let text_width = cx_row.text_width(&line);
-    let clipped = text_width - cx_row.scroll_offset > cx_row.viewport_width && cx_row.viewport_width > px(0.0);
+    let overflows = text_width - cx_row.scroll_offset > cx_row.viewport_width && cx_row.viewport_width > px(0.0);
+    let clipped = wrapped.is_none() && overflows;
     let full_text = line.text.clone();
     let font_family = cx_row.metrics.font_family.clone();
     let font_size = cx_row.metrics.font_size;
     let hover = cx_row.hover;
+    let row_height = cx_row.metrics.row_height;
+    let height = row_height * wrapped.as_ref().map_or(1, |rows| rows.starts.len());
+    let left = px(TEXT_PADDING) - cx_row.scroll_offset;
+    let layers = text_layers(line.text, highlights, wrapped.as_ref(), left, row_height);
 
     h_flex()
         .id(id.clone())
         .group(ROW_GROUP)
         .w_full()
-        .h(cx_row.metrics.row_height)
+        .h(height)
         .font_family(cx_row.metrics.font_family.clone())
         .text_size(cx_row.metrics.font_size)
         .child(gutter_cell(
@@ -410,10 +455,7 @@ pub fn render_row(spec: RowSpec, cx_row: &RowContext) -> Stateful<Div> {
                     cell.group_hover(ROW_GROUP, move |s| s.bg(hover))
                 })
                 .text_color(foreground)
-                .child(text_layer(
-                    StyledText::new(line.text).with_highlights(highlights),
-                    px(TEXT_PADDING) - cx_row.scroll_offset,
-                ))
+                .children(layers)
                 .when_some(style.stripe, |cell, stripe| {
                     cell.child(level_stripe(stripe))
                 })

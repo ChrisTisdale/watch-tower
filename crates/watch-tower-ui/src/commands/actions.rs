@@ -77,6 +77,7 @@ unit_actions![
     ToggleLiveSearch,
     CopyAllResults,
     ToggleTailFollow,
+    ToggleWrapLines,
     JumpToTop,
     JumpToBottom,
     GoToLine,
@@ -247,6 +248,14 @@ fn zoom(delta: i8, cx: &mut App) {
     });
 }
 
+fn toggle_wrap_lines_action(_: &ToggleWrapLines, cx: &mut App) {
+    AppState::update(cx, Changed::empty(), |config| {
+        let wrap_lines = &mut config.log_view.wrap_lines;
+        *wrap_lines = !*wrap_lines;
+        debug!(%wrap_lines, "Toggled wrapping long lines");
+    });
+}
+
 pub fn register_global_actions(cx: &mut App) {
     trace!("Registering application-level action handlers");
     cx.on_action(quit_action);
@@ -264,6 +273,7 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|_: &ZoomIn, cx| zoom(1, cx));
     cx.on_action(|_: &ZoomOut, cx| zoom(-1, cx));
     cx.on_action(|_: &ResetZoom, cx| zoom(0, cx));
+    cx.on_action(toggle_wrap_lines_action);
     cx.on_action(|_: &OpenSettings, cx| settings::open_window(cx));
     #[cfg(target_os = "macos")]
     cx.on_action(install_command_action);
