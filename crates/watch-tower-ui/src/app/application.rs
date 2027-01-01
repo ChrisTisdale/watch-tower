@@ -657,8 +657,8 @@ impl WatchTower {
         let geometry = geometry.remembered(self.geometry.take(), fallback);
         self.geometry = Some(geometry.clone());
         let key = self.key;
-        self.session.update(cx, |session, _| {
-            session.set_geometry(key, geometry, display);
+        self.session.update(cx, |session, cx| {
+            session.set_geometry(key, geometry, display, cx);
         });
     }
 
@@ -734,8 +734,8 @@ impl WatchTower {
             .map(|search| search.read(cx).saved(cx));
 
         let key = self.key;
-        self.session.update(cx, |session, _| {
-            session.set_layout(key, layout, all_files);
+        self.session.update(cx, |session, cx| {
+            session.set_layout(key, layout, all_files, cx);
         });
     }
 
@@ -899,8 +899,9 @@ impl WatchTower {
         .detach();
 
         cx.subscribe(&session, |this, _, event: &SearchPaneResized, cx| {
-            this.session
-                .update(cx, |session, _| session.set_search_pane_height(event.0));
+            this.session.update(cx, |session, cx| {
+                session.set_search_pane_height(event.0, cx);
+            });
         })
         .detach();
 
@@ -1546,7 +1547,7 @@ impl WatchTower {
         cx.subscribe(&split, |this, split, _: &ResizablePanelEvent, cx| {
             if let Some(&height) = split.read(cx).sizes().get(1) {
                 this.session
-                    .update(cx, |session, _| session.set_search_pane_height(height));
+                    .update(cx, |session, cx| session.set_search_pane_height(height, cx));
             }
         })
         .detach();
@@ -2343,7 +2344,9 @@ mod tests {
 
         let mut app = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let key = SessionStore::global(cx).update(cx, |session, _| session.add_window(SavedWindow::default()));
+            let key = SessionStore::global(cx).update(cx, |session, cx| {
+                session.add_window(SavedWindow::default(), cx)
+            });
             let view = cx.new(|cx| WatchTower::new(key, window, cx));
             app = Some(view.clone());
             Root::new(view, window, cx)
@@ -2398,7 +2401,9 @@ mod tests {
 
         let mut app = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let key = SessionStore::global(cx).update(cx, |session, _| session.add_window(SavedWindow::default()));
+            let key = SessionStore::global(cx).update(cx, |session, cx| {
+                session.add_window(SavedWindow::default(), cx)
+            });
             let view = cx.new(|cx| WatchTower::new(key, window, cx));
             app = Some(view.clone());
             Root::new(view, window, cx)
