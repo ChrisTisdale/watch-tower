@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -47,6 +47,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tracing::{debug, trace};
 use watch_tower_config::{MatchOptions, Toggle};
+use watch_tower_ipc::{from_text, to_text};
 use watch_tower_localization::translate;
 use watch_tower_tail::{EncodingChoice, TextEncoding};
 
@@ -105,7 +106,7 @@ pub fn register_panel(cx: &mut App) {
             _ => ("", None),
         };
 
-        let path = PathBuf::from(path);
+        let path = from_text(path);
         let height = search_pane_height(SessionStore::global(cx).read(cx).state().search_pane_height);
         let encoding = saved
             .as_ref()
@@ -598,7 +599,7 @@ impl BasePanel for FileSessionPanel {
     fn dump(&self, cx: &App) -> PanelState {
         let tab = serde_json::to_value(self.saved(cx)).unwrap_or_default();
         PanelState {
-            info: PanelInfo::panel(serde_json::json!({ "path": self.path.to_string_lossy(), "tab": tab })),
+            info: PanelInfo::panel(serde_json::json!({ "path": to_text(&self.path), "tab": tab })),
             ..PanelState::new(PANEL_NAME)
         }
     }
