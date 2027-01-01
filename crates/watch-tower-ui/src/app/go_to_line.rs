@@ -19,17 +19,18 @@
 use crate::controls::readable;
 use crate::pointer_exit::RestingPointer;
 use crate::session::file_session_panel::FileSessionPanel;
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::live_region::LiveRegion;
-use gpui_kit::component::{ActiveTheme as _, WindowExt, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Entity, Window, div, px, text};
+use gpui_kit::{App, Entity, Rems, TestSupportExt as _, Window, div, rems, text};
 use tracing::debug;
 use watch_tower_localization::{parse_line_number, translate};
 
-const DIALOG_WIDTH: f32 = 380.0;
+/// In text sizes, so the messages fit whatever the size is.
+const DIALOG_WIDTH: Rems = rems(20.0);
 const EXAMPLE_LINE: u32 = 48_210;
 
 struct LinePrompt {
@@ -83,7 +84,13 @@ impl LinePrompt {
     fn message(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let session = self.session.read(cx);
-        let line = div().text_sm();
+        let line = div()
+            .id("go-to-line-message")
+            .test_support()
+            .self_start()
+            .text_xs()
+            .whitespace_nowrap();
+
         if self.invalid {
             let message = translate!("go-to-line-invalid", { "example" => EXAMPLE_LINE });
             return line
@@ -107,11 +114,25 @@ impl Render for LinePrompt {
         let danger = cx.theme().danger;
         v_flex()
             .w_full()
-            .gap_2()
+            .gap_1()
             .child(
-                Input::new(&self.input)
-                    .aria_label(translate!("go-to-line-field"))
-                    .when(self.invalid, |input| input.border_color(danger)),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Input::new(&self.input)
+                            .small()
+                            .aria_label(translate!("go-to-line-field"))
+                            .when(self.invalid, |input| input.border_color(danger)),
+                    )
+                    .child(
+                        Button::new("go-to-line-confirm")
+                            .small()
+                            .primary()
+                            .label(translate!("go-to-line-confirm"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+                            }),
+                    ),
             )
             .child(self.message(cx))
     }
@@ -121,40 +142,16 @@ pub fn open(session: &Entity<FileSessionPanel>, pointer: &RestingPointer, window
     debug!("Asking for a line to go to");
     let prompt = cx.new(|cx| LinePrompt::new(session.clone(), window, cx));
     let pointer = pointer.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
-        let closed = pointer.clone();
-        let cancelled = pointer.clone();
-        let confirmed = pointer.clone();
-        let entered = prompt.clone();
-        let clicked = prompt.clone();
+    window.open_dialog(cx, move |dialog, window, _| {
+        let prompt = prompt.clone();
+        let pointer = pointer.clone();
         dialog
-            .w(px(DIALOG_WIDTH))
+            .w(DIALOG_WIDTH.to_pixels(window.rem_size()))
+            .p_3()
             .title(translate!("go-to-line-title"))
             .child(prompt.clone())
-            .on_ok(move |_, window, cx| entered.update(cx, |prompt, cx| prompt.submit(window, cx)))
-            .on_close(move |_, window, cx| closed.rest(window, cx))
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("go-to-line-cancel")
-                            .label(translate!("go-to-line-cancel"))
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                cancelled.rest(window, cx);
-                            }),
-                    )
-                    .child(
-                        Button::new("go-to-line-confirm")
-                            .primary()
-                            .label(translate!("go-to-line-confirm"))
-                            .on_click(move |_, window, cx| {
-                                if clicked.update(cx, |prompt, cx| prompt.submit(window, cx)) {
-                                    window.close_dialog(cx);
-                                    confirmed.rest(window, cx);
-                                }
-                            }),
-                    ),
-            )
+            .on_ok(move |_, window, cx| prompt.update(cx, |prompt, cx| prompt.submit(window, cx)))
+            .on_close(move |_, window, cx| pointer.rest(window, cx))
     });
 }
 
@@ -164,9 +161,9 @@ mod tests {
     use crate::log_read::held;
     use crate::style::SEARCH_PANE_HEIGHT;
     use crate::test_support::{app_state, assert_controls_are_named, settle};
-    use gpui_kit::component::Root;
+    use gpui_kit::component::{Root, Theme};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
-    use gpui_kit::{Focusable as _, Role, TestAppContext, VisualTestContext};
+    use gpui_kit::{Bounds, Focusable as _, Pixels, Role, TestAppContext, VisualTestContext, px};
     use std::path::Path;
 
     const LINES: usize = 1_500;
@@ -299,6 +296,61 @@ mod tests {
         assert_eq!(selected(&panel, cx), [6]);
     }
 
+    fn message_in_dialog(cx: &mut VisualTestContext) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            (
+                window.find("go-to-line-message").bounds(),
+                window.find("surface").bounds(),
+            )
+        })
+    }
+
+    fn check_messages_fit(cx: &mut TestAppContext, text_size: Pixels) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "line\n".repeat(LINES)).expect("write the log");
+        held::stop_responding(&path);
+        let (panel, cx) = show_log(cx, &path);
+        cx.update(|_, cx| Theme::global_mut(cx).font_size = text_size);
+        ask(&panel, cx);
+        assert!(says(cx, &translate!("go-to-line-indexing")));
+        let indexing = message_in_dialog(cx);
+
+        enter(cx, "0");
+        let invalid = message_in_dialog(cx);
+
+        held::respond(&path);
+        settle(cx);
+        cx.simulate_keystrokes("backspace");
+        draw(cx);
+        assert!(says(
+            cx,
+            &translate!("go-to-line-range", { "last" => LINES })
+        ));
+        let range = message_in_dialog(cx);
+
+        for (message, dialog) in [indexing, invalid, range] {
+            assert_eq!(dialog, range.1);
+            assert!(message.size.width > px(0.0));
+            assert!(
+                message.right() < dialog.right() - text_size * 0.75,
+                "{message:?}"
+            );
+            assert!(message.bottom() < dialog.bottom(), "{message:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn every_message_fits_without_resizing_the_dialog(cx: &mut TestAppContext) {
+        check_messages_fit(cx, px(16.0));
+    }
+
+    #[gpui_kit::test]
+    fn every_message_fits_at_a_large_text_size(cx: &mut TestAppContext) {
+        check_messages_fit(cx, px(24.0));
+    }
+
     #[gpui_kit::test]
     fn the_buttons_are_named_and_work(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");
@@ -313,7 +365,7 @@ mod tests {
         assert!(says(cx, &translate!("go-to-line-field")));
 
         cx.update(|window, cx| window.input("20", cx));
-        cx.update(|window, cx| window.click("go-to-line-cancel", cx));
+        cx.update(|window, cx| window.within("surface").click("close", cx));
         draw(cx);
         assert!(!is_open(cx));
         assert_eq!(selected(&panel, cx), Vec::<usize>::new());

@@ -3581,12 +3581,7 @@ mod tests {
                 + point(px(20.0), px(50.0))
         });
 
-        for button in [
-            Some("go-to-line-cancel"),
-            Some("go-to-line-confirm"),
-            Some("close"),
-            None,
-        ] {
+        for button in [Some("go-to-line-confirm"), Some("close"), None] {
             cx.simulate_keystrokes("secondary-l");
             settle(cx);
             cx.simulate_keystrokes("2 0");

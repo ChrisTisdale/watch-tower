@@ -110,14 +110,13 @@ jump-bottom-tooltip = Jump to the bottom and follow new lines
 go-to-line-title = Go to Line
 go-to-line-field = Line number
 go-to-line-confirm = Go
-go-to-line-cancel = Cancel
 go-to-line-range = { $last ->
     [0] This log has no lines yet.
     [one] This log has { $last } line.
-   *[other] Enter a line number from 1 to { $last }.
+   *[other] Enter a number from 1 to { $last }.
 }
-go-to-line-indexing = Still reading the log. The line is shown once it's found.
-go-to-line-invalid = That isn't a line number. Enter one such as { $example }.
+go-to-line-indexing = The line is shown once the log is read.
+go-to-line-invalid = Enter a line number such as { $example }.
 log-view-label = Log
 follow-on = Following the end of the file
 follow-off = No longer following the end of the file
