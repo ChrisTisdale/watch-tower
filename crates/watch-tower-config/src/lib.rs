@@ -86,6 +86,9 @@ pub const GLOBAL_CONFIG_FILE: &str = "config.toml";
 /// The name of the alternative configuration file, used when the folder has no `config.toml`.
 pub const DEFAULT_CONFIG_FILE: &str = ".watch-tower.toml";
 
+/// The most links followed from the configuration file, as on Linux.
+const MAX_LINKS: usize = 40;
+
 /// The contents of a configuration file.
 #[derive(Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -539,16 +542,36 @@ impl Config {
         .context(SerializeSnafu)?;
 
         let content = format!("#:schema {}\n\n{settings}", self.version.schema_url());
-        Self::write_atomically(file_path, content.as_bytes()).with_context(|_| WriteSnafu { path: file_path })?;
+        follow_links(file_path)
+            .and_then(|target| Self::write_atomically(&target, content.as_bytes()))
+            .with_context(|_| WriteSnafu { path: file_path })?;
         debug!(path = %file_path.display(), bytes = content.len(), "Saved the configuration");
         Ok(())
     }
 }
 
+/// The file that `path` leads to if it is a link, even if nothing is there, so
+/// that saving replaces that file and not the link.
+fn follow_links(path: &Path) -> std::io::Result<PathBuf> {
+    let mut target = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        let Ok(next) = fs::read_link(&target) else {
+            return Ok(target);
+        };
+
+        target = target
+            .parent()
+            .map_or_else(|| next.clone(), |parent| parent.join(&next));
+    }
+
+    Err(std::io::Error::other("too many links"))
+}
+
 impl Config {
     /// Writes `content` to a temporary file beside `file_path`, flushes it to
     /// disk, then renames it over `file_path`, so an interrupted save leaves
-    /// either the old file or the new one, never a partial file.
+    /// either the old file or the new one, never a partial file. On Unix the new
+    /// file gets the permissions of the old one.
     fn write_atomically(file_path: &Path, content: &[u8]) -> std::io::Result<()> {
         use std::io::Write as _;
         let mut tmp_name = file_path.file_name().unwrap_or_default().to_os_string();
@@ -556,6 +579,11 @@ impl Config {
         let tmp_path = file_path.with_file_name(tmp_name);
         let result = (|| {
             let mut file = fs::File::create(&tmp_path)?;
+            #[cfg(unix)]
+            if let Ok(replaced) = fs::metadata(file_path) {
+                file.set_permissions(replaced.permissions())?;
+            }
+
             file.write_all(content)?;
             file.sync_all()?;
             fs::rename(&tmp_path, file_path)
@@ -714,6 +742,54 @@ mod tests {
             .config;
         assert_eq!(reloaded.locale.locale.as_deref(), Some("de"));
         assert_eq!(reloaded.logging.level, LoggingLevel::Debug);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_links_and_permissions() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let directories = test_directories(tmp.path());
+        let link = write_config(&directories, "");
+        let dotfiles = tmp.path().join("dotfiles");
+        let real = dotfiles.join("real.toml");
+        fs::create_dir(&dotfiles).unwrap();
+        fs::write(&real, "[log_view]\ntab_width = 8\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink("real.toml", dotfiles.join("config.toml")).unwrap();
+        symlink("../dotfiles/config.toml", &link).unwrap();
+
+        let mut app = AppConfig::load_or_default_in(&directories);
+        app.config_mut().log_view.tab_width = 2;
+        app.save_config_in(&directories).expect("save");
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(!fs::symlink_metadata(&real).unwrap().is_symlink());
+        assert_eq!(read(&real).log_view.tab_width, 2);
+        let mode = fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+
+        fs::remove_file(&real).unwrap();
+        app.save_config_in(&directories)
+            .expect("save through a link to nothing");
+
+        assert_eq!(read(&real).log_view.tab_width, 2);
+        let names: Vec<_> = fs::read_dir(&dotfiles)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+
+        assert_eq!(names.len(), 2, "no temporary file is left: {names:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_that_lead_in_a_circle_are_an_error() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let file = tmp.path().join("config.toml");
+        std::os::unix::fs::symlink("config.toml", &file).unwrap();
+        assert!(Config::default().save_to_path(&file).is_err());
     }
 
     #[test]
