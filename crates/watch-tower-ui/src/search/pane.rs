@@ -20,10 +20,9 @@ use crate::commands::actions::{DismissSearch, NextMatch, PreviousMatch};
 use crate::commands::registry::SEARCH_PANE_CONTEXT;
 use crate::controls::{display_file_name, toggle_button};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
+use crate::log_read::LogSearch;
 use crate::search::bar::{self, NewMatches, QueryField, SearchScope};
-use crate::search::file_search::{
-    Contents, FileChangeAction, RunningSearch, SearchCursor, SearchResume, file_change_action,
-};
+use crate::search::file_search::{Contents, FileChangeAction, SearchCursor, SearchResume, file_change_action};
 use crate::search::results::{Appended, OpenResult, ResultFile, SearchResultsView};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::{LogOutputView, SearchMatcher};
@@ -34,17 +33,14 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Entity, EventEmitter, Focusable as _, SharedString, WeakEntity, Window, div};
+use gpui_kit::{App, Entity, EventEmitter, Focusable as _, SharedString, Task, WeakEntity, Window, div};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tracing::{debug, trace, warn};
 use watch_tower_config::{MatchOptions, Toggle, error_field};
 use watch_tower_localization::{isolate, translate};
-use watch_tower_search::{
-    MAX_SEARCH_RESULTS, MAX_SEARCHED_LINE_BYTES, SearchError, SearchProgress, SearchStart, search_file_from,
-};
+use watch_tower_search::{MAX_SEARCH_RESULTS, MAX_SEARCHED_LINE_BYTES, SearchError, SearchProgress, SearchStart};
 use watch_tower_tail::{EncodingChoice, LogSource};
 
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -218,6 +214,7 @@ impl Freshness {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatusLine {
     Error(String),
+    NotResponding,
     OutOfDate,
     LiveOff,
     SkippedText,
@@ -275,7 +272,10 @@ pub struct SearchPane {
     searched_query: Option<String>,
     results_view: Entity<SearchResultsView>,
     search_generation: u64,
-    running: Option<RunningSearch>,
+    /// The search under way. Dropping it cancels the search.
+    running: Option<Task<()>>,
+    /// The last search got stuck, and none has read anything since.
+    unresponsive: bool,
     cursor: Option<SearchCursor>,
     refresh_pending: bool,
     freshness: Freshness,
@@ -360,6 +360,7 @@ impl SearchPane {
             results_view,
             search_generation: 0,
             running: None,
+            unresponsive: false,
             cursor: None,
             refresh_pending: false,
             freshness: if defaults.live.is_on() {
@@ -675,11 +676,11 @@ impl SearchPane {
         self.launched_query.clone_from(&query);
         self.search_generation += 1;
         let generation = self.search_generation;
-        // Dropping the previous search cancels it.
         self.running = None;
 
         if query.is_empty() {
             self.error = None;
+            self.unresponsive = false;
             self.searched_query = None;
             self.results_view
                 .update(cx, |view, cx| view.set_matches([], None, cx));
@@ -697,8 +698,6 @@ impl SearchPane {
             return;
         }
 
-        let source = self.source.clone();
-        let options = self.options.clone();
         let searched = Contents {
             encoding: self.encoding(cx),
             generation: self.content_generation(cx),
@@ -710,33 +709,35 @@ impl SearchPane {
             .map_or(SearchStart::BEGINNING, |resume| resume.start.clone());
 
         let limit = MAX_SEARCH_RESULTS.saturating_sub(resume.as_ref().map_or(0, |resume| resume.match_count));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let task_cancel = Arc::clone(&cancel);
+        let search = LogSearch {
+            source: self.source.clone(),
+            encoding: searched.encoding,
+            query: query.clone(),
+            options: self.options.clone(),
+            start,
+            limit,
+        };
 
         if resume.is_some() {
-            trace!(path = %source.path().display(), generation, start.byte, "Searching the new lines");
+            trace!(path = %search.source.path().display(), generation, search.start.byte, "Searching the new lines");
         } else {
-            debug!(path = %source.path().display(), %options, generation, "Starting a search");
+            debug!(path = %search.source.path().display(), options = %search.options, generation, "Starting a search");
         }
 
-        let task = cx.spawn(async move |this, cx| {
+        self.running = Some(cx.spawn(async move |this, cx| {
             if let Some(delay) = delay {
                 cx.background_executor().timer(delay).await;
             }
 
-            let search_query = query.clone();
-            let outcome = cx
-                .background_executor()
-                .spawn(async move {
-                    search_file_from(
-                        &source,
-                        searched.encoding,
-                        &search_query,
-                        &options,
-                        &start,
-                        limit,
-                        &task_cancel,
-                    )
+            let responding = this.clone();
+            let async_cx = cx.clone();
+            let outcome = search
+                .run(cx.background_executor().clone(), move |responds| {
+                    responding
+                        .update(&mut async_cx.clone(), |pane, cx| {
+                            pane.set_unresponsive(!responds, cx);
+                        })
+                        .ok();
                 })
                 .await;
 
@@ -747,6 +748,7 @@ impl SearchPane {
                 }
 
                 pane.running = None;
+                pane.unresponsive = false;
                 pane.apply_outcome(outcome, &query, resume.as_ref(), searched, cx);
 
                 // With live search off this only checks whether the file
@@ -761,10 +763,26 @@ impl SearchPane {
             if updated.is_err() {
                 trace!("Search pane closed before its search finished");
             }
-        });
+        }));
 
-        self.running = Some(RunningSearch::new(cancel, task));
         cx.notify();
+    }
+
+    fn set_unresponsive(&mut self, unresponsive: bool, cx: &mut Context<Self>) {
+        if self.unresponsive != unresponsive {
+            self.unresponsive = unresponsive;
+            cx.notify();
+        }
+    }
+
+    /// Whether the search waits for a log that doesn't respond.
+    fn is_stuck(&self, cx: &App) -> bool {
+        self.running.is_some()
+            && (self.unresponsive
+                || self
+                    .buffer
+                    .upgrade()
+                    .is_some_and(|buffer| buffer.read(cx).is_unresponsive()))
     }
 
     /// Keeps the last good results, dimmed.
@@ -940,29 +958,32 @@ impl SearchPane {
         let muted = ensure_contrast(theme.muted_foreground, theme.tab_bar, MIN_TEXT_CONTRAST);
         let results = self.results_view.read(cx);
         let has_matches = !results.is_empty();
-        let status = StatusLine::new(
-            self.error_text(),
-            self.searched_query.as_deref(),
-            self.freshness,
-            self.running.is_none(),
-            results.len(),
-            self.cursor.as_ref().is_some_and(|c| c.limit_reached),
-            self.skipped_text(),
-        );
+        let warning = ensure_contrast(theme.warning, theme.tab_bar, MIN_TEXT_CONTRAST);
+        let status = if self.is_stuck(cx) {
+            StatusLine::NotResponding
+        } else {
+            StatusLine::new(
+                self.error_text(),
+                self.searched_query.as_deref(),
+                self.freshness,
+                self.running.is_none(),
+                results.len(),
+                self.cursor.as_ref().is_some_and(|c| c.limit_reached),
+                self.skipped_text(),
+            )
+        };
 
         let (text, color) = match status {
             StatusLine::Error(error) => (
                 error,
                 ensure_contrast(theme.danger, theme.tab_bar, MIN_TEXT_CONTRAST),
             ),
-            StatusLine::OutOfDate => (
-                translate!("search-out-of-date"),
-                ensure_contrast(theme.warning, theme.tab_bar, MIN_TEXT_CONTRAST),
+            StatusLine::NotResponding => (
+                translate!("search-not-responding", { "file" => isolate(&self.file_name) }),
+                warning,
             ),
-            StatusLine::SkippedText => (
-                skipped_text_note(),
-                ensure_contrast(theme.warning, theme.tab_bar, MIN_TEXT_CONTRAST),
-            ),
+            StatusLine::OutOfDate => (translate!("search-out-of-date"), warning),
+            StatusLine::SkippedText => (skipped_text_note(), warning),
             StatusLine::LiveOff => (translate!("search-live-off"), muted),
             StatusLine::NoMatches(query) => (translate!("search-no-matches", { "query" => query }), muted),
             StatusLine::Limit(count) => (translate!("search-limit-note", { "count" => count }), muted),
@@ -1014,11 +1035,14 @@ impl Render for SearchPane {
 mod tests {
     use super::*;
 
+    use crate::log_read::held;
     use crate::session::log_output_view::follow_target;
+    use crate::test_support::{outlast_stall, settle};
     use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{Bounds, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
     use std::io::Write as _;
     use watch_tower_tail::TextEncoding;
+    use watch_tower_tail::log_reads::READS_PER_KIND;
 
     fn cursor(generation: u64, len: u64, limit_reached: bool) -> SearchCursor {
         SearchCursor {
@@ -1931,5 +1955,50 @@ mod tests {
             CountLabel::new(true, false, 183, Some(2), false),
             CountLabel::None
         );
+    }
+
+    #[gpui_kit::test]
+    fn searches_of_a_log_that_does_not_respond_are_limited_and_explained(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "a\nab\nabc\nabcd\n").expect("write file");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(tmp.path()));
+        });
+
+        let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
+        let (pane, cx) =
+            cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+
+        settle(cx);
+        buffer.update(cx, |buffer, cx| buffer.set_tailing(false, cx));
+        settle(cx);
+        held::stop_responding(&path);
+        for query in ["a", "ab", "abc", "abcd"] {
+            pane.update_in(cx, |pane, window, cx| {
+                pane.query_input
+                    .update(cx, |input, cx| input.set_value(query, window, cx));
+
+                pane.start_search(None, cx);
+            });
+
+            settle(cx);
+        }
+
+        assert_eq!(held::stuck(&path), READS_PER_KIND);
+        assert!(!pane.read_with(cx, SearchPane::is_stuck));
+        outlast_stall(cx);
+        assert!(pane.read_with(cx, SearchPane::is_stuck));
+        assert_eq!(held::stuck(&path), READS_PER_KIND);
+
+        held::respond(&path);
+        settle(cx);
+        pane.read_with(cx, |pane, cx| {
+            assert!(!pane.is_stuck(cx));
+            assert!(pane.running.is_none());
+            assert_eq!(pane.searched_query.as_deref(), Some("abcd"));
+            assert_eq!(pane.results_view.read(cx).len(), 1);
+        });
     }
 }

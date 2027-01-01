@@ -18,9 +18,6 @@
 
 //! What a search of one file keeps, and what it does when the file changes.
 
-use gpui_kit::Task;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use watch_tower_config::Toggle;
 use watch_tower_search::SearchStart;
 use watch_tower_tail::EncodingChoice;
@@ -115,28 +112,5 @@ pub fn file_change_action(
         }
         Some(_) => FileChangeAction::Rerun,
         None => FileChangeAction::Nothing,
-    }
-}
-
-/// A search under way, which is cancelled when this is dropped.
-#[derive(Debug)]
-pub struct RunningSearch {
-    cancel: Arc<AtomicBool>,
-    _task: Task<()>,
-}
-
-impl RunningSearch {
-    #[must_use]
-    pub const fn new(cancel: Arc<AtomicBool>, task: Task<()>) -> Self {
-        Self {
-            cancel,
-            _task: task,
-        }
-    }
-}
-
-impl Drop for RunningSearch {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
     }
 }

@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -25,10 +25,10 @@
 //! request is then started, and its window chosen, in one turn of the main
 //! thread.
 
-use crate::app::application::{ResolvedFile, STARTUP_RESOLVE_TIMEOUT, resolve_files};
+use crate::app::application::{ResolvedFile, STARTUP_RESOLVE_TIMEOUT, resolve_files_within};
 use crate::app::main_windows;
 use crate::natural_sort;
-use gpui_kit::{App, FutureExt as _};
+use gpui_kit::App;
 use tracing::{debug, info};
 use watch_tower_ipc::server::{PendingRequest, Requests, Server, Start};
 
@@ -72,22 +72,9 @@ fn receive(request: PendingRequest, cx: &mut App) {
     main_windows::request_received(cx);
     let mut paths = request.paths.clone();
     paths.sort_by(|a, b| natural_sort::natural_path_cmp(a, b));
-    let resolving = resolve_files(paths.clone(), cx);
+    let resolving = resolve_files_within(paths, STARTUP_RESOLVE_TIMEOUT, cx);
     cx.spawn(async move |cx| {
-        let executor = cx.background_executor().clone();
-        let files = resolving
-            .with_timeout(STARTUP_RESOLVE_TIMEOUT, &executor)
-            .await
-            .unwrap_or_else(|_| {
-                info!(
-                    files = paths.len(),
-                    timeout = ?STARTUP_RESOLVE_TIMEOUT,
-                    "Files are slow to resolve; opening them by the paths given"
-                );
-
-                ResolvedFile::unresolved(paths)
-            });
-
+        let files = resolving.await;
         cx.update(|cx| {
             carry_out(request, files, cx);
             main_windows::request_done(cx);

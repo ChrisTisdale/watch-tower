@@ -23,22 +23,20 @@
 //! finishes first. While the files grow, each is searched and marked on its
 //! own, as a tab's search is.
 
-use crate::search::file_search::{
-    Contents, FileChangeAction, RunningSearch, SearchCursor, SearchResume, file_change_action,
-};
+use crate::log_read::LogSearch;
+use crate::search::file_search::{Contents, FileChangeAction, SearchCursor, SearchResume, file_change_action};
 use crate::search::results::{ResultFile, SearchResultsView};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::SearchMatcher;
 use gpui_kit::prelude::*;
 use gpui_kit::{Entity, EntityId, EventEmitter, SharedString, Subscription, Task};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tracing::{debug, trace, warn};
 use watch_tower_config::{MatchOptions, Toggle};
 use watch_tower_search::{
     MAX_MATCH_TEXT_BYTES, MAX_SEARCH_RESULTS, SearchError, SearchMatch, SearchProgress, SearchStart, build_matcher,
-    matches_per_file, search_file_from, share_match_text,
+    matches_per_file, share_match_text,
 };
 use watch_tower_tail::EncodingChoice;
 
@@ -62,8 +60,9 @@ enum Progress {
     Idle,
     /// Waiting for a turn, to search the whole file or what was added to it.
     Queued(Option<SearchResume>),
+    /// Dropping the task cancels the search.
     Running {
-        _search: RunningSearch,
+        _search: Task<()>,
     },
 }
 
@@ -76,7 +75,23 @@ struct FileSearch {
     out_of_date: bool,
     /// The contents the last search couldn't read.
     failed: Option<Contents>,
+    /// The log has stopped responding, and nothing was read from it since.
+    /// Its search goes on, but the others don't wait for it.
+    unresponsive: bool,
     _subscription: Subscription,
+}
+
+impl FileSearch {
+    const fn is_idle(&self) -> bool {
+        matches!(self.progress, Progress::Idle)
+    }
+
+    fn is_log_unresponsive(&self, cx: &gpui_kit::App) -> bool {
+        self.file
+            .buffer
+            .upgrade()
+            .is_some_and(|buffer| buffer.read(cx).is_unresponsive())
+    }
 }
 
 /// Matches found but not shown yet.
@@ -108,7 +123,6 @@ pub struct FileSearches {
 
 impl FileSearches {
     pub fn new(results: Entity<SearchResultsView>, live: Toggle) -> Self {
-        // Reading and indexing the files share the background threads.
         let spare = std::thread::available_parallelism().map_or(1, |cpus| cpus.get().saturating_sub(1));
         Self {
             files: Vec::new(),
@@ -141,13 +155,24 @@ impl FileSearches {
         self.problem.as_ref()
     }
 
+    /// Whether results are still to come from logs that respond.
     #[must_use]
     pub fn is_searching(&self) -> bool {
         self.waiting.is_some()
             || self
                 .files
                 .iter()
-                .any(|search| !matches!(search.progress, Progress::Idle))
+                .any(|search| !search.is_idle() && !search.unresponsive)
+    }
+
+    /// The files whose search waits for them to respond.
+    #[must_use]
+    pub fn unresponsive_files(&self) -> Vec<SharedString> {
+        self.files
+            .iter()
+            .filter(|search| !search.is_idle() && search.unresponsive)
+            .map(|search| search.file.label.clone())
+            .collect()
     }
 
     #[must_use]
@@ -256,6 +281,7 @@ impl FileSearches {
             refresh_pending: false,
             out_of_date: false,
             failed: None,
+            unresponsive: false,
             _subscription: cx.observe(buffer, move |this, _, cx| this.on_file_changed(id, cx)),
         }
     }
@@ -360,8 +386,16 @@ impl FileSearches {
             return;
         };
 
+        if !search.is_idle() && !search.unresponsive && search.is_log_unresponsive(cx) {
+            self.set_unresponsive(id, true, cx);
+        }
+
+        let Some(search) = self.file_mut(id) else {
+            return;
+        };
+
         let now = contents(&search.file, cx);
-        let busy = !matches!(search.progress, Progress::Idle);
+        let busy = !search.is_idle();
         let action = if let Some(failed) = search.failed {
             match (failed == now, live.is_on()) {
                 (true, _) => FileChangeAction::Nothing,
@@ -414,28 +448,41 @@ impl FileSearches {
         cx.notify();
     }
 
+    fn set_unresponsive(&mut self, id: EntityId, unresponsive: bool, cx: &mut Context<Self>) {
+        if let Some(search) = self.file_mut(id)
+            && search.unresponsive != unresponsive
+        {
+            search.unresponsive = unresponsive;
+            self.pump(cx);
+            cx.notify();
+        }
+    }
+
     /// Starts as many waiting searches as may run, and shows what was found
-    /// once none is left.
+    /// once none is left. A log that doesn't respond takes no other's turn.
     fn pump(&mut self, cx: &mut Context<Self>) {
         let running = self
             .files
             .iter()
-            .filter(|search| matches!(search.progress, Progress::Running { .. }))
+            .filter(|search| matches!(search.progress, Progress::Running { .. }) && !search.unresponsive)
             .count();
 
-        for _ in running..self.parallel {
-            let next = self.files.iter_mut().find_map(|search| {
-                let Progress::Queued(resume) = &mut search.progress else {
-                    return None;
-                };
-
-                let resume = resume.take();
-                Some((search, resume))
-            });
-
-            let Some((search, resume)) = next else {
-                break;
+        let mut turns = self.parallel.saturating_sub(running);
+        for search in &mut self.files {
+            let Progress::Queued(resume) = &mut search.progress else {
+                continue;
             };
+
+            let resume = resume.take();
+            search.unresponsive |= search.is_log_unresponsive(cx);
+            if !search.unresponsive {
+                if turns == 0 {
+                    search.progress = Progress::Queued(resume);
+                    continue;
+                }
+
+                turns -= 1;
+            }
 
             search.progress = Progress::Running {
                 _search: start_search(
@@ -474,6 +521,7 @@ impl FileSearches {
         };
 
         search.progress = Progress::Idle;
+        search.unresponsive = false;
         let skipped_before = resume.is_some()
             && search
                 .cursor
@@ -650,31 +698,34 @@ fn start_search(
     query: String,
     options: MatchOptions,
     cx: &Context<FileSearches>,
-) -> RunningSearch {
+) -> Task<()> {
     let id = file.id;
-    let source = file.source.clone();
     let searched = contents(file, cx);
     let start = resume
         .as_ref()
         .map_or(SearchStart::BEGINNING, |resume| resume.start.clone());
 
     let limit = MAX_SEARCH_RESULTS.saturating_sub(resume.as_ref().map_or(0, |resume| resume.match_count));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let task_cancel = Arc::clone(&cancel);
-    trace!(path = %source.path().display(), start.byte, "Searching a file");
-    let task = cx.spawn(async move |this, cx| {
-        let outcome = cx
-            .background_executor()
-            .spawn(async move {
-                search_file_from(
-                    &source,
-                    searched.encoding,
-                    &query,
-                    &options,
-                    &start,
-                    limit,
-                    &task_cancel,
-                )
+    trace!(path = %file.source.path().display(), start.byte, "Searching a file");
+    let search = LogSearch {
+        source: file.source.clone(),
+        encoding: searched.encoding,
+        query,
+        options,
+        start,
+        limit,
+    };
+
+    cx.spawn(async move |this, cx| {
+        let responding = this.clone();
+        let async_cx = cx.clone();
+        let outcome = search
+            .run(cx.background_executor().clone(), move |responds| {
+                responding
+                    .update(&mut async_cx.clone(), |this, cx| {
+                        this.set_unresponsive(id, !responds, cx);
+                    })
+                    .ok();
             })
             .await;
 
@@ -685,7 +736,5 @@ fn start_search(
         if updated.is_err() {
             trace!("The search across files closed before a file was searched");
         }
-    });
-
-    RunningSearch::new(cancel, task)
+    })
 }

@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -28,6 +28,7 @@ mod commands;
 mod controls;
 mod highlight_engine;
 mod locale;
+mod log_read;
 mod menu_button;
 mod natural_sort;
 mod notice;

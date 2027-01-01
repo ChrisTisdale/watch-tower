@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -405,7 +405,7 @@ mod tests {
     use rstest::rstest;
     use watch_tower_config::default_highlight_rules;
     use watch_tower_search::{Matcher as _, build_matcher};
-    use watch_tower_tail::{EncodingChoice, MAX_COPY_BYTES, PagedFileIndex, TextEncoding};
+    use watch_tower_tail::{EncodingChoice, MAX_COPY_BYTES, PagedFileIndex, ReadControl, TextEncoding};
 
     fn written(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Vec<u8> {
         let mut out = Vec::new();
@@ -558,7 +558,7 @@ mod tests {
         assert_eq!(index.encoding().name(), encoding);
         let lines = index
             .line_copy([0..1, index.len() - 1..index.len()])
-            .read(MAX_COPY_BYTES)
+            .read(MAX_COPY_BYTES, &ReadControl::default())
             .unwrap();
 
         assert_eq!(lines, ["INFO first line", last_line]);

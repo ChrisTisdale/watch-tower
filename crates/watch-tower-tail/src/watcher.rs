@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -19,6 +19,7 @@
 //! Watches a file for changes with `notify`.
 
 use crate::error_field;
+use crate::log_reads::{self, ReadSlot};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -134,6 +135,52 @@ pub fn start_watcher(
 
     debug!(path = %path.display(), watch_dirs = ?watch_dirs, "Watching the file for changes");
     Some(watcher)
+}
+
+/// A log being watched for changes.
+///
+/// It holds the log's slot as long as the watch exists, also while it starts
+/// and stops. Both can block on a network share, so dropping it stops the
+/// watch on a thread of its own.
+#[derive(Debug)]
+pub struct LogWatcher {
+    running: Option<(RecommendedWatcher, ReadSlot)>,
+}
+
+impl LogWatcher {
+    /// Starts watching as [`start_watcher`] does, which can block.
+    pub fn start(
+        path: &Path,
+        dirty: &Arc<AtomicBool>,
+        failed: &Arc<AtomicBool>,
+        retry: bool,
+        slot: ReadSlot,
+    ) -> Option<Self> {
+        start_watcher(path, dirty, failed, retry).map(|watcher| Self {
+            running: Some((watcher, slot)),
+        })
+    }
+
+    /// Stops watching on this thread, which can block, and returns the slot.
+    #[must_use]
+    pub fn stop(mut self) -> Option<ReadSlot> {
+        let (watcher, slot) = self.running.take()?;
+        drop(watcher);
+        Some(slot)
+    }
+}
+
+impl Drop for LogWatcher {
+    fn drop(&mut self) {
+        let Some(running) = self.running.take() else {
+            return;
+        };
+
+        if let Err(stop) = log_reads::start("stop-watch", &Arc::default(), move || drop(running)) {
+            // Stopping here could block the UI for good; a watch left over does no harm.
+            std::mem::forget(stop);
+        }
+    }
 }
 
 fn is_not_found(err: &notify::Error) -> bool {

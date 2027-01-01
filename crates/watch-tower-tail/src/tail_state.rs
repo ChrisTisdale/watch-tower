@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -19,27 +19,23 @@
 //! The state of a tailed file, kept apart from GPUI.
 //!
 //! It can be tested and used without GPUI. The UI's `FileBufferModel` runs the work this state asks
-//! for on GPUI's background executor and feeds the results back.
+//! for on threads of the log's own and feeds the results back.
 
 use crate::encoding::{EncodingChoice, TextEncoding};
 use crate::error_field;
-use crate::file_index::{PageLoad, PageRequest, ScanControl, ScanCursor, ScanDelta};
+use crate::file_index::{PageLoad, PageRequest, ScanCursor, ScanDelta};
+use crate::log_reads::{LogReads, ReadControl, ReadGuard, ReadKind, ReadProgress, ReadSlot, StallWatch};
 use crate::source::{LogSource, SourceFacts};
 use crate::{DisplayLine, LineCopy, PagedFileIndex, ReadProblem};
-use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 use tracing::{debug, info, trace, warn};
 
 const PREFETCH_PAGES: usize = 1;
-
-/// How long a scan may go without reading anything, and a page read may take.
-/// A read from a network share that has gone away can block for minutes, or for good.
-const STALLED_AFTER: Duration = Duration::from_secs(20);
 
 /// The most pages a scan reads back after it, the last ones it changed: more
 /// rows than a tall window shows, even when the last page has only one line.
@@ -49,11 +45,37 @@ const SCAN_TAIL_PAGES: usize = 4;
 enum ScanState {
     Idle,
     Running {
-        progress_at: Instant,
-        bytes_read: u64,
+        watch: StallWatch,
         rescan: bool,
-        control: Arc<ScanControl>,
+        read: ReadGuard,
     },
+}
+
+#[derive(Debug)]
+struct RunningPageLoad {
+    id: u64,
+    pages: HashSet<usize>,
+    watch: StallWatch,
+    read: ReadGuard,
+}
+
+/// Which kinds of read something is true of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Reads {
+    scan: bool,
+    pages: bool,
+}
+
+/// What [`TailState::check_reads`] found.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[must_use]
+pub struct ReadCheck {
+    /// Draw again: whether the log responds changed, or missing lines can be
+    /// asked for again.
+    pub changed: bool,
+    /// A scan is stuck or couldn't start, so try to start one, also when the
+    /// log isn't followed.
+    pub rescan: bool,
 }
 
 /// What finishing a scan means for the caller.
@@ -76,10 +98,17 @@ pub struct ScanJob {
     id: u64,
     cursor: ScanCursor,
     tail_pages: usize,
-    control: Arc<ScanControl>,
+    control: Arc<ReadControl>,
+    _slot: ReadSlot,
 }
 
 impl ScanJob {
+    /// What cancels the scan, for the thread it runs on.
+    #[must_use]
+    pub const fn control(&self) -> &Arc<ReadControl> {
+        &self.control
+    }
+
     /// Scans the bytes appended since the last scan, then reads the last
     /// pages the scan changed, so they go into the cache with it.
     #[must_use]
@@ -87,7 +116,7 @@ impl ScanJob {
         let result = PagedFileIndex::scan(&self.cursor, &self.control);
         let pages = result.as_ref().ok().and_then(|delta| {
             let request = delta.changed_pages(self.cursor.source(), self.tail_pages)?;
-            Some(request.read(&mut None))
+            Some(request.read(&mut None, &self.control))
         });
 
         let facts = self.cursor.source().facts();
@@ -112,8 +141,11 @@ pub struct ScanRun {
 /// Display pages to read off the UI thread with [`PageJob::read`].
 #[derive(Debug)]
 pub struct PageJob {
+    id: u64,
     request: PageRequest,
     pages: HashSet<usize>,
+    control: Arc<ReadControl>,
+    _slot: ReadSlot,
 }
 
 impl PageJob {
@@ -123,13 +155,18 @@ impl PageJob {
         &self.pages
     }
 
+    /// What cancels the read, for the thread it runs on.
+    #[must_use]
+    pub const fn control(&self) -> &Arc<ReadControl> {
+        &self.control
+    }
+
     /// Opens the file, reads the pages and closes it again.
     #[must_use]
     pub fn read(self) -> PagesRead {
-        let result = self.request.read(&mut None);
         PagesRead {
-            pages: self.pages,
-            result,
+            id: self.id,
+            result: self.request.read(&mut None, &self.control),
         }
     }
 }
@@ -139,14 +176,16 @@ impl PageJob {
 pub struct DisplayLines {
     /// The display lines that are cached, `None` for the rest.
     pub lines: Vec<Option<DisplayLine>>,
-    /// A job reading the pages still missing, when any are not being read.
+    /// A job reading the pages still missing, when any are not being read and
+    /// the log has a slot for it. Without one, [`TailState::finish_page_load`]
+    /// asks for another draw once there is.
     pub job: Option<PageJob>,
 }
 
 /// The outcome of a [`PageJob`], for [`TailState::finish_page_load`].
 #[derive(Debug)]
 pub struct PagesRead {
-    pages: HashSet<usize>,
+    id: u64,
     result: io::Result<PageLoad>,
 }
 
@@ -154,6 +193,7 @@ pub struct PagesRead {
 /// reads are running.
 #[derive(Debug)]
 pub struct TailState {
+    reads: LogReads,
     index: PagedFileIndex,
     last_error: Option<String>,
     last_problem: Option<ReadProblem>,
@@ -165,14 +205,22 @@ pub struct TailState {
     scan_id: u64,
     indexing: bool,
     created: Instant,
-    loading_pages: HashMap<usize, Instant>,
+    page_loads: Vec<RunningPageLoad>,
+    page_load_id: u64,
+    /// The reads refused because the log had no slot for them.
+    refused: Reads,
+    /// The reads that stopped reading, until one of the kind goes on.
+    stalled: Reads,
+    shown_as_unresponsive: bool,
 }
 
 impl TailState {
     /// The state of `source` before its first scan.
     #[must_use]
     pub fn new(source: impl Into<LogSource>) -> Self {
+        let source = source.into();
         Self {
+            reads: LogReads::of(source.path()),
             index: PagedFileIndex::new(source),
             last_error: None,
             last_problem: None,
@@ -184,7 +232,11 @@ impl TailState {
             scan_id: 0,
             indexing: true,
             created: Instant::now(),
-            loading_pages: HashMap::new(),
+            page_loads: Vec::new(),
+            page_load_id: 0,
+            refused: Reads::default(),
+            stalled: Reads::default(),
+            shown_as_unresponsive: false,
         }
     }
 
@@ -206,11 +258,8 @@ impl TailState {
 
         debug!(path = %self.path().display(), ?choice, "Choosing the encoding");
         self.index.set_encoding(choice);
-        if let ScanState::Running { control, .. } = &self.scan {
-            control.cancel();
-            self.scan = ScanState::Idle;
-        }
-
+        // Dropping a running scan cancels it.
+        self.scan = ScanState::Idle;
         self.indexing = true;
         self.created = Instant::now();
         true
@@ -250,6 +299,19 @@ impl TailState {
     #[must_use]
     pub const fn source(&self) -> &LogSource {
         self.index.source()
+    }
+
+    /// The slots for reading the log.
+    #[must_use]
+    pub const fn reads(&self) -> &LogReads {
+        &self.reads
+    }
+
+    /// Whether a scan or a page read has stopped reading, as it does when a
+    /// network share goes away, and none has gone on since.
+    #[must_use]
+    pub const fn is_unresponsive(&self) -> bool {
+        self.stalled.scan || self.stalled.pages
     }
 
     /// The file's size at the last scan, if it could be read.
@@ -318,57 +380,107 @@ impl TailState {
         matches!(self.scan, ScanState::Running { .. })
     }
 
+    /// Looks for reads that have stopped reading, and gives up page reads that
+    /// have. Call it about every second, whether or not the log is followed.
+    pub fn check_reads(&mut self, now: Instant) -> ReadCheck {
+        let scan_stuck = matches!(self.check_scan(now), Some(ReadProgress::Stalled(_)));
+        let gave_up = self.give_up_stalled_pages(now);
+        let can_read_pages = self.refused.pages && self.reads.has_slot(ReadKind::Pages);
+        ReadCheck {
+            changed: self.take_response_change() || gave_up || can_read_pages,
+            rescan: scan_stuck || self.refused.scan,
+        }
+    }
+
+    fn check_scan(&mut self, now: Instant) -> Option<ReadProgress> {
+        let ScanState::Running { watch, read, .. } = &mut self.scan else {
+            return None;
+        };
+
+        let progress = watch.check(read.control(), now);
+        match progress {
+            ReadProgress::Advanced => self.stalled.scan = false,
+            ReadProgress::Waiting => {}
+            ReadProgress::Stalled(_) => self.stalled.scan = true,
+        }
+
+        Some(progress)
+    }
+
+    fn give_up_stalled_pages(&mut self, now: Instant) -> bool {
+        let before = self.page_loads.len();
+        let (path, stalled) = (self.index.path(), &mut self.stalled.pages);
+        self.page_loads
+            .retain_mut(|load| match load.watch.check(load.read.control(), now) {
+                ReadProgress::Advanced => {
+                    *stalled = false;
+                    true
+                }
+                ReadProgress::Waiting => true,
+                ReadProgress::Stalled(elapsed) => {
+                    warn!(path = %path.display(), ?elapsed, "Reading display pages has stopped; giving it up");
+                    *stalled = true;
+                    false
+                }
+            });
+
+        self.page_loads.len() < before
+    }
+
+    const fn take_response_change(&mut self) -> bool {
+        let unresponsive = self.is_unresponsive();
+        std::mem::replace(&mut self.shown_as_unresponsive, unresponsive) != unresponsive
+    }
+
     /// Starts a scan for appended bytes, returning the job to run with
     /// [`ScanJob::run`]. While one is running it returns `None` and asks for
     /// another scan once that one finishes, unless the running one has
     /// stopped reading: then it is given up, its result ignored, and a new one starts.
+    /// If too many scans of the log are stuck already, none starts, and
+    /// [`Self::check_reads`] asks for it again.
     ///
     /// When the last page is cached, someone has been looking at the end of
     /// the file, so the job also reads the last pages the scan changes. They
     /// replace the cached pages in the same update that adds the lines;
     /// otherwise rows at the tail would draw empty until a page read after
     /// the scan arrives, every time the file grows.
-    pub fn begin_scan(&mut self) -> Option<ScanJob> {
-        self.begin_scan_at(Instant::now())
-    }
+    pub fn begin_scan(&mut self, now: Instant) -> Option<ScanJob> {
+        let progress = self.check_scan(now);
+        if let ScanState::Running { rescan, .. } = &mut self.scan {
+            *rescan = true;
+        }
 
-    fn begin_scan_at(&mut self, now: Instant) -> Option<ScanJob> {
-        if let ScanState::Running {
-            progress_at,
-            bytes_read,
-            rescan,
-            control,
-        } = &mut self.scan
-        {
-            let read = control.bytes_read();
-            if read != *bytes_read {
-                *bytes_read = read;
-                *progress_at = now;
-            }
+        if matches!(
+            progress,
+            Some(ReadProgress::Advanced | ReadProgress::Waiting)
+        ) {
+            return None;
+        }
 
-            let elapsed = now.saturating_duration_since(*progress_at);
-            if elapsed < STALLED_AFTER {
-                *rescan = true;
-                return None;
-            }
+        // Without a slot, a stuck scan stays: its result still counts if it goes on.
+        let Some(slot) = self.reads.try_slot(ReadKind::Scan) else {
+            self.refused.scan = true;
+            return None;
+        };
 
+        self.refused.scan = false;
+        if let Some(ReadProgress::Stalled(elapsed)) = progress {
             warn!(
                 path = %self.index.path().display(),
                 ?elapsed,
                 "A scan of the file has stopped reading; starting another"
             );
-
-            control.cancel();
         }
 
         trace!(path = %self.path().display(), "Checking disk for appended bytes");
         self.scan_id += 1;
-        let control = Arc::new(ScanControl::default());
+        let read = ReadGuard::default();
+        let control = Arc::clone(read.control());
+        // Dropping a stuck scan cancels it.
         self.scan = ScanState::Running {
-            progress_at: now,
-            bytes_read: 0,
+            watch: StallWatch::new(now),
             rescan: false,
-            control: Arc::clone(&control),
+            read,
         };
 
         let tail_shown = self
@@ -380,6 +492,7 @@ impl TailState {
             cursor: self.index.scan_cursor(),
             tail_pages: if tail_shown { SCAN_TAIL_PAGES } else { 0 },
             control,
+            _slot: slot,
         })
     }
 
@@ -393,16 +506,17 @@ impl TailState {
         } = run;
 
         let ScanState::Running { rescan, .. } = self.scan else {
-            return ScanFinish::default();
+            return self.ignored_scan();
         };
 
         if id != self.scan_id {
             // It started from a cursor the index may since have moved past.
             debug!(path = %self.path().display(), "A scan that was given up finished; ignoring it");
-            return ScanFinish::default();
+            return self.ignored_scan();
         }
 
         self.scan = ScanState::Idle;
+        self.stalled.scan = false;
         let was_indexing = std::mem::replace(&mut self.indexing, false);
         let generation = self.index.generation();
         self.set_facts(facts);
@@ -443,7 +557,7 @@ impl TailState {
 
         if self.index.generation() != generation {
             // Reads in flight are of the replaced file and will be dropped.
-            self.loading_pages.clear();
+            self.page_loads.clear();
         }
 
         match pages {
@@ -473,20 +587,30 @@ impl TailState {
             trace!(path = %self.path().display(), lines = self.len(), "Buffer contents changed");
         }
 
+        if self.last_error.is_none() && self.page_loads.is_empty() && !self.refused.pages {
+            // No page read is left to tell, and the log can be read.
+            self.stalled.pages = false;
+        }
+
         ScanFinish {
-            changed: changed || was_indexing,
+            changed: self.take_response_change() || changed || was_indexing,
             rescan,
+        }
+    }
+
+    /// A scan that was given up has returned, so there may be a slot again.
+    const fn ignored_scan(&self) -> ScanFinish {
+        ScanFinish {
+            changed: false,
+            rescan: self.refused.scan,
         }
     }
 
     /// The display lines of `range` that are cached, `None` for the rest,
     /// and a job reading the missing pages and `PREFETCH_PAGES` on each
     /// side that are not already being read.
-    pub fn display_lines(&mut self, range: Range<usize>) -> DisplayLines {
-        self.display_lines_at(range, Instant::now())
-    }
-
-    fn display_lines_at(&mut self, range: Range<usize>, now: Instant) -> DisplayLines {
+    pub fn display_lines(&mut self, range: Range<usize>, now: Instant) -> DisplayLines {
+        self.give_up_stalled_pages(now);
         let mut cached = self.index.cached_range(range.clone());
         let first = PagedFileIndex::page_of(range.start).saturating_sub(PREFETCH_PAGES);
         let last = PagedFileIndex::page_of(range.end.saturating_sub(1)) + PREFETCH_PAGES;
@@ -499,16 +623,11 @@ impl TailState {
             .missing_pages
             .into_iter()
             .filter(|&page_ix| page_ix < page_count)
-            .filter(|&page_ix| match self.loading_pages.entry(page_ix) {
-                Entry::Vacant(entry) => {
-                    entry.insert(now);
-                    true
-                }
-                Entry::Occupied(mut entry) if now.saturating_duration_since(*entry.get()) >= STALLED_AFTER => {
-                    entry.insert(now);
-                    true
-                }
-                Entry::Occupied(_) => false,
+            .filter(|page_ix| {
+                !self
+                    .page_loads
+                    .iter()
+                    .any(|load| load.pages.contains(page_ix))
             })
             .collect();
 
@@ -519,11 +638,32 @@ impl TailState {
             };
         }
 
-        trace!(path = %self.path().display(), pages = ?pages, "Loading display pages");
-        let job = PageJob {
-            request: self.index.page_request(pages.iter().copied()),
-            pages,
+        let Some(slot) = self.reads.try_slot(ReadKind::Pages) else {
+            self.refused.pages = true;
+            return DisplayLines {
+                lines: cached.lines,
+                job: None,
+            };
         };
+
+        self.refused.pages = false;
+        trace!(path = %self.path().display(), pages = ?pages, "Loading display pages");
+        self.page_load_id += 1;
+        let read = ReadGuard::default();
+        let job = PageJob {
+            id: self.page_load_id,
+            request: self.index.page_request(pages.iter().copied()),
+            pages: pages.clone(),
+            control: Arc::clone(read.control()),
+            _slot: slot,
+        };
+
+        self.page_loads.push(RunningPageLoad {
+            id: self.page_load_id,
+            pages,
+            watch: StallWatch::new(now),
+            read,
+        });
 
         DisplayLines {
             lines: cached.lines,
@@ -532,16 +672,26 @@ impl TailState {
     }
 
     /// Puts pages read by a [`PageJob`] in the cache. Returns whether to draw
-    /// again; even stale pages are worth a redraw, which asks for them again.
+    /// again; even stale pages are worth a redraw, which asks for them again,
+    /// as are pages refused while the log had no slot for them.
     pub fn finish_page_load(&mut self, read: PagesRead) -> bool {
-        self.loading_pages
-            .retain(|page_ix, _| !read.pages.contains(page_ix));
+        let refused = std::mem::take(&mut self.refused.pages);
+        let running = self.page_loads.iter().position(|load| load.id == read.id);
+        if let Some(ix) = running {
+            self.page_loads.swap_remove(ix);
+            self.stalled.pages = false;
+        }
 
+        let draw = self.take_response_change() || refused;
         match read.result {
             Ok(load) => {
                 self.last_page_error = None;
                 self.index.insert_pages(load);
                 true
+            }
+            Err(err) if running.is_none() => {
+                trace!(path = %self.path().display(), error = error_field(&err), "A page read that was given up ended");
+                draw
             }
             Err(err) => {
                 let message = err.to_string();
@@ -557,7 +707,7 @@ impl TailState {
                 }
 
                 self.last_page_error = Some(message);
-                false
+                draw
             }
         }
     }
@@ -573,20 +723,21 @@ impl TailState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log_reads::{READS_PER_KIND, STALLED_AFTER};
     use std::fmt::Write as _;
     use std::io::Write as _;
 
     fn scan(state: &mut TailState) -> ScanFinish {
-        let job = state.begin_scan().expect("no scan running");
+        let job = state.begin_scan(Instant::now()).expect("no scan running");
         state.finish_scan(job.run())
     }
 
     fn lines(state: &mut TailState, range: Range<usize>) -> Vec<String> {
-        if let Some(job) = state.display_lines(range.clone()).job {
+        if let Some(job) = state.display_lines(range.clone(), Instant::now()).job {
             assert!(state.finish_page_load(job.read()));
         }
 
-        let display = state.display_lines(range);
+        let display = state.display_lines(range, Instant::now());
         assert!(display.job.is_none(), "the pages are cached");
         display
             .lines
@@ -606,11 +757,13 @@ mod tests {
 
         std::fs::write(&path, raw).expect("write file");
         let mut state = TailState::new(path);
-        let given_up = state.begin_scan().expect("no scan running");
+        let given_up = state.begin_scan(Instant::now()).expect("no scan running");
         let choice = EncodingChoice::Use(TextEncoding::Utf16Le);
         assert!(state.set_encoding(choice));
         assert!(!state.set_encoding(choice), "chosen already");
-        let next = state.begin_scan().expect("the first scan was given up");
+        let next = state
+            .begin_scan(Instant::now())
+            .expect("the first scan was given up");
 
         let given_up = given_up.run();
         assert!(given_up.result.is_err(), "it was cancelled");
@@ -688,7 +841,7 @@ mod tests {
 
         assert_eq!(state.len(), expected.len());
         let shown = tail(&state);
-        let display = state.display_lines(shown.clone());
+        let display = state.display_lines(shown.clone(), Instant::now());
         let cached: Vec<String> = display
             .lines
             .into_iter()
@@ -714,7 +867,7 @@ mod tests {
         assert!(scan(&mut state).changed);
         append(&path, &numbered(10..20));
         assert!(scan(&mut state).changed);
-        let display = state.display_lines(15..20);
+        let display = state.display_lines(15..20, Instant::now());
         assert!(display.lines.iter().all(Option::is_none));
         assert!(display.job.is_some());
     }
@@ -733,7 +886,7 @@ mod tests {
         assert!(scan(&mut state).changed);
         assert_ne!(state.content_generation(), generation);
         let cached: Vec<_> = state
-            .display_lines(0..2)
+            .display_lines(0..2, Instant::now())
             .lines
             .into_iter()
             .map(|line| line.map(|line| line.text))
@@ -772,8 +925,11 @@ mod tests {
         let path = tmp.path().join("app.log");
         std::fs::write(&path, "one\n").expect("write file");
         let mut state = TailState::new(path);
-        let job = state.begin_scan().expect("first scan starts");
-        assert!(state.begin_scan().is_none(), "one scan at a time");
+        let job = state.begin_scan(Instant::now()).expect("first scan starts");
+        assert!(
+            state.begin_scan(Instant::now()).is_none(),
+            "one scan at a time"
+        );
         let finish = state.finish_scan(job.run());
         assert!(finish.rescan);
         assert!(!scan(&mut state).rescan);
@@ -951,15 +1107,15 @@ mod tests {
         std::fs::write(&path, "one\n").expect("write file");
         let mut state = TailState::new(path.clone());
         let start = Instant::now();
-        let stalled = state.begin_scan_at(start).expect("first scan starts");
+        let stalled = state.begin_scan(start).expect("first scan starts");
         assert!(state.is_scanning());
         assert!(
-            state.begin_scan_at(start + STALLED_AFTER / 2).is_none(),
+            state.begin_scan(start + STALLED_AFTER / 2).is_none(),
             "still running"
         );
 
         let retry = state
-            .begin_scan_at(start + STALLED_AFTER)
+            .begin_scan(start + STALLED_AFTER)
             .expect("a stalled scan is given up");
 
         assert!(state.finish_scan(retry.run()).changed);
@@ -980,12 +1136,12 @@ mod tests {
         std::fs::write(&path, "one\n").expect("write file");
         let mut state = TailState::new(path);
         let start = Instant::now();
-        let slow = state.begin_scan_at(start).expect("first scan starts");
+        let slow = state.begin_scan(start).expect("first scan starts");
         let control = Arc::clone(&slow.control);
         for check in 1..10 {
             control.add_read(1);
             assert!(
-                state.begin_scan_at(start + STALLED_AFTER * check).is_none(),
+                state.begin_scan(start + STALLED_AFTER * check).is_none(),
                 "it has read more since the last check"
             );
         }
@@ -1001,12 +1157,12 @@ mod tests {
         std::fs::write(&path, "one\n").expect("write file");
         let mut state = TailState::new(path);
         let start = Instant::now();
-        let stuck = state.begin_scan_at(start).expect("first scan starts");
+        let stuck = state.begin_scan(start).expect("first scan starts");
         stuck.control.add_read(1);
         let last_read = start + STALLED_AFTER;
-        assert!(state.begin_scan_at(last_read).is_none());
-        assert!(state.begin_scan_at(last_read + STALLED_AFTER / 2).is_none());
-        assert!(state.begin_scan_at(last_read + STALLED_AFTER).is_some());
+        assert!(state.begin_scan(last_read).is_none());
+        assert!(state.begin_scan(last_read + STALLED_AFTER / 2).is_none());
+        assert!(state.begin_scan(last_read + STALLED_AFTER).is_some());
         assert!(stuck.run().result.is_err(), "it was cancelled");
     }
 
@@ -1016,7 +1172,7 @@ mod tests {
         let path = tmp.path().join("app.log");
         std::fs::write(&path, "one\ntwo\n").expect("write file");
         let mut state = TailState::new(path);
-        let job = state.begin_scan().expect("no scan running");
+        let job = state.begin_scan(Instant::now()).expect("no scan running");
         let control = Arc::clone(&job.control);
         assert!(state.finish_scan(job.run()).changed);
         assert_eq!(control.bytes_read(), 8);
@@ -1031,27 +1187,198 @@ mod tests {
         assert!(scan(&mut state).changed);
         let start = Instant::now();
         let stalled = state
-            .display_lines_at(0..1, start)
+            .display_lines(0..1, start)
             .job
             .expect("page 0 is read");
 
         assert!(
             state
-                .display_lines_at(0..1, start + STALLED_AFTER / 2)
+                .display_lines(0..1, start + STALLED_AFTER / 2)
                 .job
                 .is_none()
         );
 
         let retry = state
-            .display_lines_at(0..1, start + STALLED_AFTER)
+            .display_lines(0..1, start + STALLED_AFTER)
             .job
             .expect("a stalled read is given up");
 
         assert!(state.finish_page_load(retry.read()));
         assert!(
-            state.finish_page_load(stalled.read()),
-            "a late read is still valid"
+            !state.finish_page_load(stalled.read()),
+            "it was cancelled, and the retry has its pages"
         );
+        assert_eq!(lines(&mut state, 0..1), ["one"]);
+    }
+
+    fn check(changed: bool, rescan: bool) -> ReadCheck {
+        ReadCheck { changed, rescan }
+    }
+
+    #[test]
+    fn no_more_scans_start_than_the_log_has_slots_for() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write file");
+        let mut state = TailState::new(path);
+        let start = Instant::now();
+        let mut stuck = Vec::new();
+        let mut now = start;
+        for _ in 0..READS_PER_KIND {
+            stuck.push(state.begin_scan(now).expect("a slot is free"));
+            now += STALLED_AFTER;
+        }
+
+        for _ in 0..3 {
+            assert!(state.begin_scan(now).is_none(), "all are stuck");
+            now += STALLED_AFTER;
+        }
+
+        let last = stuck.pop().expect("the last scan");
+        drop(stuck);
+        assert!(state.check_reads(now).rescan);
+        assert!(state.begin_scan(now).is_some(), "one returned");
+        assert!(last.control.is_cancelled());
+    }
+
+    #[test]
+    fn the_last_scan_still_counts_while_there_is_no_slot_for_another() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write file");
+        let mut state = TailState::new(path);
+        let start = Instant::now();
+        let _stuck = state.begin_scan(start).expect("first scan starts");
+        let last = state
+            .begin_scan(start + STALLED_AFTER)
+            .expect("the retry starts");
+
+        assert!(state.begin_scan(start + STALLED_AFTER * 2).is_none());
+        assert!(state.is_unresponsive());
+        assert!(state.finish_scan(last.run()).changed);
+        assert!(!state.is_unresponsive());
+        assert_eq!(state.len(), 1);
+    }
+
+    #[test]
+    fn a_closed_log_opened_again_still_counts_its_stuck_scans() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write file");
+        let now = Instant::now();
+        let mut stuck = Vec::new();
+        for _ in 0..READS_PER_KIND {
+            let mut closed = TailState::new(path.clone());
+            stuck.push(closed.begin_scan(now).expect("a slot is free"));
+        }
+
+        assert!(stuck.iter().all(|job| job.control.is_cancelled()));
+        let mut state = TailState::new(path);
+        assert!(state.begin_scan(now).is_none());
+        assert_eq!(state.check_reads(now), check(false, true));
+        drop(stuck);
+        assert!(state.begin_scan(now).is_some());
+        assert_eq!(state.check_reads(now), check(false, false));
+    }
+
+    #[test]
+    fn a_log_is_unresponsive_from_a_stall_until_it_is_read() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write file");
+        let mut state = TailState::new(path);
+        state.set_tailing(false);
+        let start = Instant::now();
+        let _stuck = state.begin_scan(start).expect("first scan starts");
+        assert_eq!(
+            state.check_reads(start + STALLED_AFTER / 2),
+            check(false, false)
+        );
+        assert!(!state.is_unresponsive());
+        assert_eq!(state.check_reads(start + STALLED_AFTER), check(true, true));
+        assert!(state.is_unresponsive());
+
+        let retry = state
+            .begin_scan(start + STALLED_AFTER)
+            .expect("a stalled scan is given up");
+
+        assert_eq!(
+            state.check_reads(start + STALLED_AFTER),
+            check(false, false)
+        );
+        assert!(state.is_unresponsive(), "the retry hasn't read anything");
+        retry.control.add_read(1);
+        assert_eq!(state.check_reads(start + STALLED_AFTER), check(true, false));
+        assert!(!state.is_unresponsive(), "it reads again");
+    }
+
+    #[test]
+    fn refused_pages_are_drawn_once_a_read_returns() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write file");
+        let mut state = TailState::new(path);
+        assert!(scan(&mut state).changed);
+        let mut now = Instant::now();
+        let mut stuck = Vec::new();
+        for _ in 0..READS_PER_KIND {
+            let job = state.display_lines(0..1, now).job;
+            stuck.push(job.expect("a slot is free"));
+            now += STALLED_AFTER;
+            assert!(state.check_reads(now).changed, "to ask for the page again");
+        }
+
+        assert!(state.is_unresponsive());
+        assert!(state.display_lines(0..1, now).job.is_none());
+        assert_eq!(state.check_reads(now), check(false, false));
+        let returned = stuck.pop().expect("a stuck read").read();
+        assert!(returned.result.is_err(), "it was cancelled");
+        assert!(state.finish_page_load(returned), "draw again");
+        let retry = state.display_lines(0..1, now).job.expect("a slot is free");
+        assert!(state.finish_page_load(retry.read()));
+        assert!(!state.is_unresponsive());
+        assert_eq!(lines(&mut state, 0..1), ["one"]);
+    }
+
+    #[test]
+    fn pages_refused_for_reads_of_another_tab_are_drawn_later() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write file");
+        let mut state = TailState::new(path);
+        assert!(scan(&mut state).changed);
+        let others: Vec<_> = (0..READS_PER_KIND)
+            .map(|_| state.reads().try_slot(ReadKind::Pages).expect("free"))
+            .collect();
+
+        let now = Instant::now();
+        assert!(state.display_lines(0..1, now).job.is_none());
+        assert_eq!(state.check_reads(now), check(false, false));
+        drop(others);
+        assert_eq!(state.check_reads(now), check(true, false));
+    }
+
+    #[test]
+    fn a_slow_page_read_that_keeps_reading_is_not_given_up() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write file");
+        let mut state = TailState::new(path);
+        assert!(scan(&mut state).changed);
+        let start = Instant::now();
+        let slow = state
+            .display_lines(0..1, start)
+            .job
+            .expect("page 0 is read");
+        for tick in 1..5 {
+            slow.control.add_read(1);
+            assert_eq!(
+                state.check_reads(start + STALLED_AFTER * tick),
+                check(false, false)
+            );
+        }
+
+        assert!(state.finish_page_load(slow.read()));
         assert_eq!(lines(&mut state, 0..1), ["one"]);
     }
 
@@ -1062,12 +1389,12 @@ mod tests {
         std::fs::write(&path, "one\n").expect("write file");
         let mut state = TailState::new(path);
         assert!(scan(&mut state).changed);
-        let display = state.display_lines(0..1);
+        let display = state.display_lines(0..1, Instant::now());
         assert_eq!(display.lines, [None]);
         let job = display.job.expect("page 0 is read");
         assert_eq!(job.pages(), &HashSet::from([0]));
         assert!(
-            state.display_lines(0..1).job.is_none(),
+            state.display_lines(0..1, Instant::now()).job.is_none(),
             "already being read"
         );
         assert!(state.finish_page_load(job.read()));

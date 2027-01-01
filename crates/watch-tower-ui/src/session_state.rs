@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+use crate::log_read::is_file;
 use crate::search::pane::SavedSearch;
 use crate::state::AppState;
 use gpui_kit::component::dock::DockAreaState;
@@ -413,15 +414,22 @@ impl SessionStore {
             return;
         }
 
-        let checking = cx.background_executor().spawn(async move {
-            paths
-                .into_iter()
-                .filter(|path| !path.is_file())
-                .collect::<Vec<_>>()
-        });
+        // One at a time would have a dead network share hold up the rest.
+        let checks: Vec<_> = paths
+            .into_iter()
+            .map(|path| {
+                let executor = cx.background_executor().clone();
+                cx.background_executor()
+                    .spawn(async move { (is_file(&path, &executor).await == Ok(false)).then_some(path) })
+            })
+            .collect();
 
         cx.spawn(async move |cx| {
-            let missing = checking.await;
+            let mut missing = Vec::new();
+            for check in checks {
+                missing.extend(check.await);
+            }
+
             if missing.is_empty() {
                 return;
             }
