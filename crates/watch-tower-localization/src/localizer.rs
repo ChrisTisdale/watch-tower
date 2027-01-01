@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -354,6 +354,58 @@ pub fn format_line_number(value: usize) -> String {
     }
 }
 
+fn parse_in(locale: &icu::locale::Locale, text: &str) -> Option<usize> {
+    let native_digits = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|digit| format_in(locale, digit));
+    let digit_of = |typed: char| {
+        typed
+            .to_digit(10)
+            .and_then(|digit| usize::try_from(digit).ok())
+            .or_else(|| {
+                native_digits
+                    .iter()
+                    .position(|digit| digit.chars().eq([typed]))
+            })
+    };
+
+    let is_apostrophe = |separator: char| matches!(separator, '\'' | '\u{2019}');
+    let same_separator = |typed: char, shown: char| {
+        typed == shown
+            || (typed.is_whitespace() && shown.is_whitespace())
+            || (is_apostrophe(typed) && is_apostrophe(shown))
+    };
+
+    let grouped = format_in(locale, i64::MAX);
+    let mut number: Option<usize> = None;
+    for typed in text.trim().chars() {
+        if let Some(digit) = digit_of(typed) {
+            number = Some(
+                number
+                    .unwrap_or_default()
+                    .saturating_mul(10)
+                    .saturating_add(digit),
+            );
+        } else if number.is_none() || !grouped.chars().any(|shown| same_separator(typed, shown)) {
+            return None;
+        }
+    }
+
+    number.filter(|&number| number > 0)
+}
+
+/// Reads a 1-based line number written as the application shows numbers:
+/// plain, or with the digits and the grouping of the number locale. A number
+/// too large for `usize` becomes the largest one.
+#[must_use]
+pub fn parse_line_number(text: &str) -> Option<usize> {
+    let locale = NUMBERS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .locale
+        .clone();
+
+    parse_in(&locale, text)
+}
+
 static LOCALIZATION: LazyLock<RwLock<Localization>> = LazyLock::new(|| {
     RwLock::new(Localization::new(effective_locale(
         None,
@@ -595,6 +647,50 @@ mod tests {
             format_in(&NumberSettings::new(locale, false).locale, value),
             expected
         );
+    }
+
+    #[rstest]
+    #[case::plain("en-US", "48210", Some(48_210))]
+    #[case::grouped("en-US", "48,210", Some(48_210))]
+    #[case::surrounding_spaces("en-US", " 48,210 ", Some(48_210))]
+    #[case::indian_groups("en-IN", "12,34,567", Some(1_234_567))]
+    #[case::points("de-DE", "48.210", Some(48_210))]
+    #[case::apostrophe("de-CH", "48’210", Some(48_210))]
+    #[case::typed_apostrophe("de-CH", "48'210", Some(48_210))]
+    #[case::typed_space("fr-FR", "48 210", Some(48_210))]
+    #[case::native_digits("ar-EG", "٤٨٬٢١٠", Some(48_210))]
+    #[case::too_large("en-US", "99999999999999999999999", Some(usize::MAX))]
+    #[case::zero("en-US", "0", None)]
+    #[case::empty("en-US", "", None)]
+    #[case::negative("en-US", "-5", None)]
+    #[case::fraction("en-US", "1.5", None)]
+    #[case::other_separator("de-DE", "48,210", None)]
+    #[case::only_a_separator("en-US", ",", None)]
+    #[case::text("en-US", "line 5", None)]
+    fn reads_line_numbers_as_the_locale_shows_them(
+        #[case] locale: &str,
+        #[case] text: &str,
+        #[case] expected: Option<usize>,
+    ) {
+        assert_eq!(
+            parse_in(&NumberSettings::new(locale, false).locale, text),
+            expected
+        );
+    }
+
+    #[test]
+    fn every_number_format_reads_back_what_it_shows() {
+        for (id, _) in NUMBER_FORMATS {
+            let locale = NumberSettings::new(id, false).locale;
+            for number in [7, 1_234, 48_210, 1_234_567_890] {
+                let shown = format_in(&locale, number);
+                assert_eq!(
+                    parse_in(&locale, &shown),
+                    usize::try_from(number).ok(),
+                    "{id}: {shown}"
+                );
+            }
+        }
     }
 
     #[rstest]

@@ -1,5 +1,5 @@
 # watch-tower
-# Copyright (C) 2026 Chris Tisdale
+# Copyright (C) 2026-2027 Chris Tisdale
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -107,6 +107,17 @@ monitoring-pause-tooltip = Pause: stop reading new lines from the file
 monitoring-resume-tooltip = Resume: read the lines added while paused, and keep reading new ones
 jump-bottom = Bottom
 jump-bottom-tooltip = Jump to the bottom and follow new lines
+go-to-line-title = Go to Line
+go-to-line-field = Line number
+go-to-line-confirm = Go
+go-to-line-cancel = Cancel
+go-to-line-range = { $last ->
+    [0] This log has no lines yet.
+    [one] This log has { $last } line.
+   *[other] Enter a line number from 1 to { $last }.
+}
+go-to-line-indexing = Still reading the log. The line is shown once it's found.
+go-to-line-invalid = That isn't a line number. Enter one such as { $example }.
 log-view-label = Log
 follow-on = Following the end of the file
 follow-off = No longer following the end of the file
@@ -143,6 +154,7 @@ menu-text-encoding = Text Encoding…
 menu-go = Go
 menu-jump-top = Jump to Top
 menu-jump-bottom = Jump to Bottom
+menu-go-to-line = Go to Line…
 # macOS lists the open windows in this menu only if it is named "Window";
 # under any other name the application lists them itself.
 menu-window = Window
@@ -432,6 +444,7 @@ shortcut-follow-toggle = Toggle Follow Tail
 shortcut-follow-toggle-in-log = Toggle Follow Tail in the Log
 shortcut-log-jump-top = Jump to Top
 shortcut-log-jump-bottom = Jump to Bottom
+shortcut-log-go-to-line = Go to Line
 shortcut-log-encoding = Choose Text Encoding
 shortcut-rows-previous = Previous Row
 shortcut-rows-next = Next Row

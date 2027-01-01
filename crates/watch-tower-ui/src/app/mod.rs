@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -22,6 +22,7 @@ pub mod drag_out;
 pub mod drop_target;
 pub mod empty_state;
 pub mod encoding_menu;
+pub mod go_to_line;
 #[cfg(target_os = "macos")]
 pub mod install_command;
 pub mod license_dialog;

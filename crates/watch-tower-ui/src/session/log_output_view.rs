@@ -297,9 +297,10 @@ impl LogOutputView {
                 .paused_at
                 .map(|paused_at| paused_baseline(paused_at, len, first_index_done));
 
-            let just_indexed = !first_index_done && !buf.read(cx).is_indexing();
-            this.first_index_done |= !buf.read(cx).is_indexing();
-            let pending_jump = this.pending_jump.take_if(|_| just_indexed);
+            let indexing = buf.read(cx).is_indexing();
+            let just_indexed = !first_index_done && !indexing;
+            this.first_index_done |= !indexing;
+            let pending_jump = this.pending_jump.take_if(|_| !indexing);
             let target = follow_target(
                 this.follow_tail || (just_indexed && pending_jump.is_none()),
                 len,
@@ -483,17 +484,17 @@ impl LogOutputView {
     pub fn jump_to_line(&mut self, line_index: usize, cx: &mut Context<Self>) {
         debug!(line_index, "Jumping to a line");
         self.set_follow_tail(follows_after_jump(Jump::Line), cx);
-        if self.first_index_done {
-            self.show_line(line_index, cx);
-        } else {
+        if self.buffer.read(cx).is_indexing() {
             // The line may not be known yet, and the end of indexing scrolls
-            // to the end of the file.
+            // to the end of the file or clears the selection.
             trace!(
                 line_index,
                 "Still reading the file; jumping once it is read"
             );
 
             self.pending_jump = Some(PendingJump::Line(line_index));
+        } else {
+            self.show_line(line_index, cx);
         }
 
         cx.notify();
@@ -1254,6 +1255,25 @@ mod tests {
         view.read_with(cx, |view, _| {
             assert_eq!(view.selection.cursor, None);
             assert_eq!(scroll_target(view), Some(299));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_jump_while_the_file_is_read_in_another_encoding_is_made_after_it(cx: &mut TestAppContext) {
+        let (_tmp, view) = open_unread(cx, 300);
+        cx.run_until_parked();
+        let western = watch_tower_tail::TextEncoding::from_name("windows-1252").expect("known");
+        let buffer = view.read_with(cx, |view, _| view.buffer.clone());
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_encoding(watch_tower_tail::EncodingChoice::Use(western), cx);
+        });
+
+        view.update(cx, |view, cx| view.jump_to_line(120, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.selection.cursor, Some(120));
+            assert_eq!(scroll_target(view), Some(120));
+            assert_eq!(view.pending_jump, None);
         });
     }
 

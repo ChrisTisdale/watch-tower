@@ -20,14 +20,15 @@ use crate::app::drag_out::{DragOut, DraggedTab};
 use crate::app::drop_target::{self, Targeting};
 use crate::app::empty_state::EmptyStateView;
 use crate::app::encoding_menu::open_encoding_menu;
+use crate::app::go_to_line;
 use crate::app::main_windows::{self, Released};
 use crate::app::menu_bar::MenuBar;
 use crate::app::pending_drop::{self, Proposal};
 use crate::app::status_bar::{render_status_bar, updated_label};
 use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
-    ActivateTab7, ActivateTab8, ChooseEncoding, ClearRecentFiles, CloseActiveTab, JumpToBottom, JumpToTop, MoveTabLeft,
-    MoveTabRight, MoveTabToNewWindow, NextTab, OpenFile, OpenInTextEditor, OpenRecentFile, PreviousTab,
+    ActivateTab7, ActivateTab8, ChooseEncoding, ClearRecentFiles, CloseActiveTab, GoToLine, JumpToBottom, JumpToTop,
+    MoveTabLeft, MoveTabRight, MoveTabToNewWindow, NextTab, OpenFile, OpenInTextEditor, OpenRecentFile, PreviousTab,
     RemoveRecentFile, SearchAllFiles, ToggleTailFollow,
 };
 use crate::controls::{display_file_name, display_path};
@@ -2080,6 +2081,11 @@ impl Render for WatchTower {
             .on_action(cx.listener(|this, _: &ChooseEncoding, window, cx| {
                 open_encoding_menu(&this.encoding_focus, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &GoToLine, window, cx| {
+                if let Some(session) = this.active_session() {
+                    go_to_line::open(session, window, cx);
+                }
+            }))
         });
 
         let root = Self::on_tab_drags(root, cx);
@@ -3510,6 +3516,33 @@ mod tests {
         assert_eq!((encoding, lines), (TextEncoding::Utf16Le, 2));
         assert_eq!(results(cx), 1, "searched again with live search off");
         cx.update(assert_controls_are_named);
+    }
+
+    #[gpui_kit::test]
+    fn go_to_line_asks_about_the_active_tab_once(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log", "b.log"]);
+        std::fs::write(tmp.path().join("b.log"), "line\n".repeat(50)).expect("write the log");
+        settle(cx);
+        cx.update(|_, cx| crate::commands::shortcuts::apply(cx));
+        let open = |cx: &mut gpui_kit::VisualTestContext| cx.update(gpui_kit::component::WindowExt::has_active_dialog);
+        cx.simulate_keystrokes("secondary-l");
+        settle(cx);
+        assert!(open(cx));
+
+        cx.simulate_keystrokes("secondary-l");
+        settle(cx);
+        cx.simulate_keystrokes("2 0 enter");
+        settle(cx);
+        assert!(!open(cx), "the second press opened no other prompt");
+        let selected = app.read_with(cx, |app, cx| {
+            app.open_sessions
+                .iter()
+                .map(|session| session.read(cx).log_view().read(cx).position().1)
+                .collect::<Vec<_>>()
+        });
+
+        assert_eq!(selected, [vec![], vec![19]]);
     }
 
     fn notifications(cx: &mut gpui_kit::VisualTestContext) -> usize {

@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -21,9 +21,9 @@ use crate::commands::actions::{
     About, ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, BringAllToFront, ChooseEncoding, CloseActiveTab, CloseSettings, CloseWindow,
     CopyAllResults, CopySelection, DismissSearch, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
-    ExtendSelectionUp, FocusSearch, InstallCommand, JumpToBottom, JumpToTop, MinimizeWindow, MoveTabLeft, MoveTabRight,
-    MoveTabToNewWindow, NewWindow, NextMatch, NextTab, OpenFile, OpenInTextEditor, OpenSelectedResult, OpenSettings,
-    PreviousMatch, PreviousTab, Quit, ResetZoom, ScrollLeft, ScrollRight, SearchAllFiles, SelectAllRows,
+    ExtendSelectionUp, FocusSearch, GoToLine, InstallCommand, JumpToBottom, JumpToTop, MinimizeWindow, MoveTabLeft,
+    MoveTabRight, MoveTabToNewWindow, NewWindow, NextMatch, NextTab, OpenFile, OpenInTextEditor, OpenSelectedResult,
+    OpenSettings, PreviousMatch, PreviousTab, Quit, ResetZoom, ScrollLeft, ScrollRight, SearchAllFiles, SelectAllRows,
     SelectFirstRow, SelectLastRow, SelectNextPage, SelectNextRow, SelectPreviousPage, SelectPreviousRow, ShowRowMenu,
     ToggleCaseSensitive, ToggleFullScreen, ToggleLiveSearch, ToggleRegex, ToggleSearchPane, ToggleTailFollow, ZoomIn,
     ZoomOut, ZoomWindow,
@@ -558,6 +558,10 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
             Log,
             MacOther(&["Mod+Down"], &["Ctrl+End"])
         )
+    },
+    ShortcutDef {
+        menu: &[MenuSlot::new(MenuName::Go, 25, "menu-go-to-line")],
+        ..shortcut!("log.go_to_line", GoToLine, Global, Log, All(&["Mod+L"]))
     },
     ShortcutDef {
         menu: &[MenuSlot::new(MenuName::View, 15, "menu-text-encoding")],

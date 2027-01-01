@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -232,6 +232,7 @@ mod tests {
                 &[
                     "menu-jump-top",
                     "menu-jump-bottom",
+                    "menu-go-to-line",
                     "-",
                     "menu-next-match",
                     "menu-previous-match",
