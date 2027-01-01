@@ -24,6 +24,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Bounds, Entity, Global, Pixels, point, px, size};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use tracing::{debug, trace, warn};
 use watch_tower_config::DEFAULT_RECENT_FILES_LIMIT;
 use watch_tower_config::error_field;
@@ -170,14 +171,32 @@ impl SessionState {
                     "Can't read the saved session state; starting without it"
                 );
 
+                if err.kind() == std::io::ErrorKind::InvalidData {
+                    Self::back_up(&path);
+                }
+
                 return Self::default();
             }
         };
 
         Self::parse(&text).unwrap_or_else(|err| {
             warn!(path = %path.display(), error = %err, "Ignoring unreadable session state");
+            Self::back_up(&path);
             Self::default()
         })
+    }
+
+    /// Keeps a file that can't be used, which the next save would replace.
+    fn back_up(path: &Path) {
+        let backup = path.with_added_extension("bak");
+        match std::fs::rename(path, &backup) {
+            Ok(()) => debug!(backup = %backup.display(), "Kept the unreadable session state"),
+            Err(err) => warn!(
+                path = %path.display(),
+                error = error_field(&err),
+                "Couldn't keep the unreadable session state"
+            ),
+        }
     }
 
     fn parse(text: &str) -> Result<Self, String> {
@@ -199,9 +218,7 @@ impl SessionState {
             .map_err(std::io::Error::other)
             .and_then(|text| {
                 watch_tower_paths::create_private_dir_all(dir)?;
-                let tmp = path.with_extension("toml.tmp");
-                std::fs::write(&tmp, text)?;
-                std::fs::rename(&tmp, &path)
+                watch_tower_paths::write_atomically(&path, text.as_bytes())
             });
 
         match result {
@@ -253,6 +270,45 @@ pub struct SessionStore {
     /// Whether this process's windows are the ones saved. A standalone
     /// process keeps the list the running Watch Tower saved instead.
     saves_windows: bool,
+    /// Counts the changes, which numbers the saves.
+    changes: u64,
+    /// The change the last save that was started has.
+    save_started: u64,
+    saving: bool,
+    quitting: bool,
+    last_saved: Arc<Mutex<u64>>,
+}
+
+/// A copy of the state to write away from the main thread.
+#[derive(Debug)]
+struct Save {
+    state: SessionState,
+    dir: PathBuf,
+    saves_windows: bool,
+    number: u64,
+    last_saved: Arc<Mutex<u64>>,
+}
+
+impl Save {
+    /// Writes the state, unless a later one was written already. Waits for a
+    /// write that is under way.
+    fn write(mut self) {
+        let mut last_saved = self
+            .last_saved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+
+        if self.number <= *last_saved {
+            return;
+        }
+
+        if !self.saves_windows {
+            self.state.windows = SessionState::load_from(&self.dir).windows;
+        }
+
+        self.state.save_to(&self.dir);
+        *last_saved = self.number;
+    }
 }
 
 #[derive(Debug)]
@@ -285,11 +341,26 @@ impl SessionStore {
             .as_deref()
             .map_or_else(SessionState::default, SessionState::load_from);
 
-        let store = cx.new(|_| Self {
-            state,
-            dir,
-            last_key: 0,
-            saves_windows: true,
+        let store = cx.new(|cx| {
+            cx.on_app_quit(|store: &mut Self, _| {
+                // Windows save once more while quitting, before or after this.
+                store.quitting = true;
+                store.save_now();
+                std::future::ready(())
+            })
+            .detach();
+
+            Self {
+                state,
+                dir,
+                last_key: 0,
+                saves_windows: true,
+                changes: 0,
+                save_started: 0,
+                saving: false,
+                quitting: false,
+                last_saved: Arc::default(),
+            }
         });
 
         cx.set_global(GlobalSessionStore(store));
@@ -305,21 +376,53 @@ impl SessionStore {
         &self.state
     }
 
-    fn save(&self) {
-        let Some(dir) = &self.dir else {
+    /// Saves the state in the background once this turn of the main thread
+    /// ends, so changes made together are never saved in part.
+    fn save(&mut self, cx: &Context<Self>) {
+        self.changes += 1;
+        if self.quitting {
+            self.save_now();
             return;
-        };
-
-        if self.saves_windows {
-            self.state.save_to(dir);
-        } else {
-            let state = SessionState {
-                windows: SessionState::load_from(dir).windows,
-                ..self.state.clone()
-            };
-
-            state.save_to(dir);
         }
+
+        if std::mem::replace(&mut self.saving, true) {
+            return;
+        }
+
+        cx.spawn(async move |this, cx| {
+            while let Ok(Some(save)) = this.update(cx, |store, _| store.next_save()) {
+                cx.background_executor()
+                    .spawn(async move { save.write() })
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    fn next_save(&mut self) -> Option<Save> {
+        let save = (self.changes > self.save_started)
+            .then(|| self.copy_to_save())
+            .flatten();
+
+        self.save_started = self.changes;
+        self.saving = save.is_some();
+        save
+    }
+
+    fn save_now(&self) {
+        if let Some(save) = self.copy_to_save() {
+            save.write();
+        }
+    }
+
+    fn copy_to_save(&self) -> Option<Save> {
+        Some(Save {
+            state: self.state.clone(),
+            dir: self.dir.clone()?,
+            saves_windows: self.saves_windows,
+            number: self.changes,
+            last_saved: Arc::clone(&self.last_saved),
+        })
     }
 
     /// Leaves the saved windows to the running Watch Tower: this process's
@@ -334,40 +437,46 @@ impl SessionStore {
         std::mem::take(&mut self.state.windows)
     }
 
-    pub fn add_window(&mut self, window: SavedWindow) -> WindowKey {
+    pub fn add_window(&mut self, window: SavedWindow, cx: &Context<Self>) -> WindowKey {
         self.last_key += 1;
         let key = WindowKey(self.last_key);
         self.state.windows.push(SavedWindow { key, ..window });
-        self.save();
+        self.save(cx);
         key
     }
 
-    pub fn remove_window(&mut self, key: WindowKey) {
+    pub fn remove_window(&mut self, key: WindowKey, cx: &Context<Self>) {
         let before = self.state.windows.len();
         self.state.windows.retain(|window| window.key != key);
         if self.state.windows.len() != before {
-            self.save();
+            self.save(cx);
         }
     }
 
     /// Notes that a window is the one in use, so it opens in front again.
-    pub fn raise_window(&mut self, key: WindowKey) {
+    pub fn raise_window(&mut self, key: WindowKey, cx: &Context<Self>) {
         let windows = &mut self.state.windows;
         if let Some(ix) = windows.iter().position(|window| window.key == key)
             && ix + 1 != windows.len()
         {
             windows[ix..].rotate_left(1);
-            self.save();
+            self.save(cx);
         }
     }
 
-    pub fn set_layout(&mut self, key: WindowKey, layout: DockAreaState, all_files: Option<SavedSearch>) {
+    pub fn set_layout(
+        &mut self,
+        key: WindowKey,
+        layout: DockAreaState,
+        all_files: Option<SavedSearch>,
+        cx: &Context<Self>,
+    ) {
         if let Some(window) = self.window_mut(key)
             && (window.layout.as_ref() != Some(&layout) || window.all_files != all_files)
         {
             window.layout = Some(layout);
             window.all_files = all_files;
-            self.save();
+            self.save(cx);
         }
     }
 
@@ -390,7 +499,7 @@ impl SessionStore {
         }
 
         self.state.add_recent(path, limit);
-        self.save();
+        self.save(cx);
         cx.notify();
     }
 
@@ -400,7 +509,7 @@ impl SessionStore {
         let limit = recent_files_kept(cx);
         if self.state.recent_files.len() > limit {
             self.state.recent_files.truncate(limit);
-            self.save();
+            self.save(cx);
             cx.notify();
         }
     }
@@ -441,7 +550,7 @@ impl SessionStore {
                     .recent_files
                     .retain(|path| !missing.contains(path));
 
-                store.save();
+                store.save(cx);
                 cx.notify();
             });
         })
@@ -450,31 +559,37 @@ impl SessionStore {
 
     pub fn remove_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.state.remove_recent(path);
-        self.save();
+        self.save(cx);
         cx.notify();
     }
 
     pub fn clear_recent_files(&mut self, cx: &mut Context<Self>) {
         self.state.clear_recent_files();
-        self.save();
+        self.save(cx);
         cx.notify();
     }
 
     /// Saves where a window is. The next new window opens there too when no
     /// other is open.
-    pub fn set_geometry(&mut self, key: WindowKey, geometry: WindowGeometry, display: Option<String>) {
+    pub fn set_geometry(
+        &mut self,
+        key: WindowKey,
+        geometry: WindowGeometry,
+        display: Option<String>,
+        cx: &Context<Self>,
+    ) {
         if let Some(window) = self.window_mut(key) {
             window.geometry = Some(geometry.clone());
             window.display = display;
         }
 
         self.state.window = Some(geometry);
-        self.save();
+        self.save(cx);
     }
 
-    pub fn set_search_pane_height(&mut self, height: Pixels) {
+    pub fn set_search_pane_height(&mut self, height: Pixels, cx: &Context<Self>) {
         self.state.search_pane_height = Some(f32::from(height));
-        self.save();
+        self.save(cx);
     }
 }
 
@@ -490,6 +605,7 @@ fn recent_files_kept(cx: &App) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::TestAppContext;
 
     #[test]
     fn recent_files_are_unique_newest_first_and_capped() {
@@ -640,5 +756,96 @@ mod tests {
         assert!(SessionState::parse(recent).is_err());
         assert!(SessionState::parse(&format!("version = 2\n{recent}")).is_err());
         assert!(SessionState::parse("version = \"one\"").is_err());
+    }
+
+    #[test]
+    fn a_state_file_that_cannot_be_used_is_kept() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let file = tmp.path().join(STATE_FILE);
+        let backup = tmp.path().join("session.toml.bak");
+        for unusable in [b"version = 2\n".as_slice(), b"version = ", b"\xff"] {
+            std::fs::write(&file, unusable).expect("write the state");
+            assert_eq!(SessionState::load_from(tmp.path()), SessionState::default());
+            SessionState::default().save_to(tmp.path());
+            assert_eq!(std::fs::read(&backup).expect("it was kept"), unusable);
+        }
+    }
+
+    fn two_windows() -> SessionState {
+        SessionState {
+            windows: vec![SavedWindow::default(); 2],
+            ..SessionState::default()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn windows_opened_again_together_are_saved_together(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        two_windows().save_to(tmp.path());
+        let saved = || SessionState::load_from(tmp.path()).windows.len();
+        let store = cx.update(|cx| {
+            SessionStore::init_in(tmp.path().to_path_buf(), cx);
+            SessionStore::global(cx)
+        });
+
+        store.update(cx, |store, cx| {
+            for window in store.take_windows() {
+                store.add_window(window, cx);
+                assert_eq!(saved(), 2, "the file still has both");
+            }
+
+            store.set_search_pane_height(px(310.0), cx);
+        });
+
+        cx.run_until_parked();
+        assert_eq!(saved(), 2);
+        let height = || SessionState::load_from(tmp.path()).search_pane_height;
+        assert_eq!(height(), Some(310.0));
+        store.update(cx, |store, cx| store.set_search_pane_height(px(200.0), cx));
+        cx.run_until_parked();
+        assert_eq!(height(), Some(200.0), "later changes are saved too");
+    }
+
+    #[gpui_kit::test]
+    fn quitting_saves_the_last_changes(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let store = cx.update(|cx| {
+            SessionStore::init_in(tmp.path().to_path_buf(), cx);
+            SessionStore::global(cx)
+        });
+
+        store.update(cx, |store, cx| {
+            store.add_window(SavedWindow::default(), cx);
+        });
+
+        cx.update(App::shutdown);
+        assert_eq!(SessionState::load_from(tmp.path()).windows.len(), 1);
+        store.update(cx, |store, cx| {
+            store.set_search_pane_height(px(310.0), cx);
+        });
+
+        let state = SessionState::load_from(tmp.path());
+        assert_eq!(
+            state.search_pane_height,
+            Some(310.0),
+            "also while it is quitting"
+        );
+    }
+
+    #[test]
+    fn an_older_save_does_not_replace_a_newer_one() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let last_saved = Arc::default();
+        let save = |number, state| Save {
+            state,
+            dir: tmp.path().to_path_buf(),
+            saves_windows: true,
+            number,
+            last_saved: Arc::clone(&last_saved),
+        };
+
+        save(2, two_windows()).write();
+        save(1, SessionState::default()).write();
+        assert_eq!(SessionState::load_from(tmp.path()), two_windows());
     }
 }

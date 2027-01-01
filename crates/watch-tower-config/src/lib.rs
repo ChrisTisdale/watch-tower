@@ -543,7 +543,7 @@ impl Config {
 
         let content = format!("#:schema {}\n\n{settings}", self.version.schema_url());
         follow_links(file_path)
-            .and_then(|target| Self::write_atomically(&target, content.as_bytes()))
+            .and_then(|target| watch_tower_paths::write_atomically(&target, content.as_bytes()))
             .with_context(|_| WriteSnafu { path: file_path })?;
         debug!(path = %file_path.display(), bytes = content.len(), "Saved the configuration");
         Ok(())
@@ -565,43 +565,6 @@ fn follow_links(path: &Path) -> std::io::Result<PathBuf> {
     }
 
     Err(std::io::Error::other("too many links"))
-}
-
-impl Config {
-    /// Writes `content` to a temporary file beside `file_path`, flushes it to
-    /// disk, then renames it over `file_path`, so an interrupted save leaves
-    /// either the old file or the new one, never a partial file. On Unix the new
-    /// file gets the permissions of the old one.
-    fn write_atomically(file_path: &Path, content: &[u8]) -> std::io::Result<()> {
-        use std::io::Write as _;
-        let mut tmp_name = file_path.file_name().unwrap_or_default().to_os_string();
-        tmp_name.push(format!(".tmp-{}", std::process::id()));
-        let tmp_path = file_path.with_file_name(tmp_name);
-        let result = (|| {
-            let mut file = fs::File::create(&tmp_path)?;
-            #[cfg(unix)]
-            if let Ok(replaced) = fs::metadata(file_path) {
-                file.set_permissions(replaced.permissions())?;
-            }
-
-            file.write_all(content)?;
-            file.sync_all()?;
-            fs::rename(&tmp_path, file_path)
-        })();
-
-        if result.is_err()
-            && let Err(err) = fs::remove_file(&tmp_path)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            warn!(
-                path = %tmp_path.display(),
-                error = error_field(&err),
-                "Couldn't remove the temporary settings file"
-            );
-        }
-
-        result
-    }
 }
 
 #[cfg(test)]
@@ -691,14 +654,6 @@ mod tests {
         let problem = app.load_problem().expect("problem is reported");
         assert!(problem.unreadable.is_empty() && problem.backup.is_some());
         assert!(!file.exists());
-    }
-
-    #[test]
-    fn a_failed_save_leaves_no_temporary_file() {
-        let tmp = tempfile::tempdir().expect("create temporary folder");
-        let missing = tmp.path().join("missing/config.toml");
-        assert!(Config::write_atomically(&missing, b"x").is_err());
-        assert!(!tmp.path().join("missing").exists());
     }
 
     #[test]

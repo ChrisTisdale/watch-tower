@@ -221,7 +221,7 @@ pub fn init(cx: &mut App) {
 
         if let Some(key) = key {
             info!(window = %key, open, "Closed a window");
-            SessionStore::global(cx).update(cx, |session, _| session.remove_window(key));
+            SessionStore::global(cx).update(cx, |session, cx| session.remove_window(key, cx));
         }
 
         quit_if_unused(cx);
@@ -270,7 +270,7 @@ pub fn mark_active(window: AnyWindowHandle, cx: &mut App) {
     windows.by_activity.retain(|other| *other != window);
     windows.by_activity.insert(0, window);
     if let Some(&key) = windows.keys.get(&window.window_id()) {
-        SessionStore::global(cx).update(cx, |session, _| session.raise_window(key));
+        SessionStore::global(cx).update(cx, |session, cx| session.raise_window(key, cx));
     }
 }
 
@@ -888,7 +888,7 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
         }
     };
 
-    let key = SessionStore::global(cx).update(cx, |session, _| session.add_window(saved));
+    let key = SessionStore::global(cx).update(cx, |session, cx| session.add_window(saved, cx));
     // macOS animates maximizing a window that is on screen, which takes about
     // a third of a second. A hidden one changes size at once, so show it after.
     let show_after_maximizing = cfg!(target_os = "macos") && matches!(bounds, WindowBounds::Maximized(_));
@@ -960,7 +960,7 @@ fn open_at(Placement { bounds, display }: Placement, content: Content, pending: 
                     request.window_failed("the window couldn't be opened");
                 }
 
-                SessionStore::global(cx).update(cx, |session, _| session.remove_window(key));
+                SessionStore::global(cx).update(cx, |session, cx| session.remove_window(key, cx));
                 if let Some(source) = moved_from {
                     source.move_failed(cx);
                 }

@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -17,7 +17,7 @@
  */
 
 //! Paths given by the user, in the configuration or on the command line:
-//! expanding `~` and making them absolute, and creating private directories.
+//! expanding `~` and making them absolute, creating private directories, and replacing files safely.
 
 mod error;
 pub mod folders;
@@ -27,7 +27,7 @@ use error::{CanonicalizeSnafu, HomeDirectorySnafu, StripPrefixSnafu};
 use snafu::ResultExt;
 use std::env;
 use std::path::{Path, PathBuf};
-use tracing::trace;
+use tracing::{trace, warn};
 
 /// Expands a leading `~` to the home directory and canonicalizes the result.
 ///
@@ -98,6 +98,42 @@ pub fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
+/// Writes `content` to a temporary file beside `path`, flushes it to disk, then
+/// renames it over `path`.
+///
+/// An interrupted save, also by a power cut, leaves either the old file or the
+/// new one, never a partial file. On Unix the new file gets the permissions of
+/// the old one.
+///
+/// # Errors
+/// Returns the I/O error if the file can't be written or replaced.
+pub fn write_atomically(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(format!(".tmp-{}", std::process::id()));
+    let tmp_path = path.with_file_name(tmp_name);
+    let result = (|| {
+        let mut file = std::fs::File::create(&tmp_path)?;
+        #[cfg(unix)]
+        if let Ok(replaced) = std::fs::metadata(path) {
+            file.set_permissions(replaced.permissions())?;
+        }
+
+        file.write_all(content)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp_path, path)
+    })();
+
+    if result.is_err()
+        && let Err(err) = std::fs::remove_file(&tmp_path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!(path = %tmp_path.display(), error = %err, "Couldn't remove a temporary file");
+    }
+
+    result
+}
+
 /// The path a `file:` URL stands for, or `None` if it is another kind of URL or
 /// names another computer.
 #[must_use]
@@ -113,6 +149,29 @@ pub fn path_from_file_url(url: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_replaced_without_leaving_a_temporary_one() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let file = tmp.path().join("state.toml");
+        for content in ["first, and longer", "second"] {
+            write_atomically(&file, content.as_bytes()).expect("write the file");
+            assert_eq!(
+                std::fs::read_to_string(&file).expect("read the file"),
+                content
+            );
+        }
+
+        assert_eq!(std::fs::read_dir(tmp.path()).expect("list").count(), 1);
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_temporary_file() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let missing = tmp.path().join("missing/state.toml");
+        assert!(write_atomically(&missing, b"x").is_err());
+        assert!(!tmp.path().join("missing").exists());
+    }
 
     #[cfg(unix)]
     #[test]
