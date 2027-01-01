@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -22,7 +22,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Hsla, SharedString, Window};
+use gpui_kit::{App, ElementId, Global, Hsla, SharedString, Window};
 use watch_tower_text::escape_controls;
 
 const MIN_OUTLINE_CONTRAST: f32 = 3.0;
@@ -68,10 +68,39 @@ pub fn toolbar_button(button: Button) -> Button {
         .rounded_md()
 }
 
-/// Marks the pane the keyboard controls, while the keyboard is in use.
+#[derive(Default)]
+struct KeyboardNavigation {
+    active: bool,
+}
+
+impl Global for KeyboardNavigation {}
+
+/// Lets [`focus_outline`] tell moving around with the keyboard from other keys.
+pub fn watch_keyboard_navigation(cx: &mut App) {
+    cx.set_global(KeyboardNavigation::default());
+    cx.intercept_keystrokes(|event, window, cx| {
+        let active = matches!(
+            event.keystroke.key.as_str(),
+            "tab" | "up" | "down" | "left" | "right" | "pageup" | "pagedown" | "home" | "end"
+        );
+
+        if cx.global::<KeyboardNavigation>().active != active {
+            cx.set_global(KeyboardNavigation { active });
+            window.refresh();
+        }
+    })
+    .detach();
+}
+
+/// Marks the pane the keyboard controls, while the keyboard is used to move
+/// around. Shortcuts, even ones that do nothing, don't show it.
 #[must_use]
 pub fn focus_outline(focused: bool, window: &Window, cx: &App) -> Option<gpui_kit::Div> {
-    (focused && window.last_input_was_keyboard()).then(|| {
+    let navigating = cx
+        .try_global::<KeyboardNavigation>()
+        .is_some_and(|navigation| navigation.active);
+
+    (focused && navigating && window.last_input_was_keyboard()).then(|| {
         gpui_kit::div()
             .absolute()
             .top_0()
@@ -151,18 +180,30 @@ mod tests {
     use std::path::Path;
 
     #[gpui_kit::test]
-    fn a_pane_is_outlined_only_while_the_keyboard_is_used(cx: &mut gpui_kit::TestAppContext) {
+    fn a_pane_is_outlined_only_while_moving_with_the_keyboard(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::{Modifiers, point, px};
 
-        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            watch_keyboard_navigation(cx);
+        });
+
         let cx = cx.add_empty_window();
         let outlined = |focused, cx: &mut gpui_kit::VisualTestContext| {
             cx.update(|window, cx| focus_outline(focused, window, cx).is_some())
         };
 
-        cx.simulate_keystrokes("down");
+        for key in ["secondary-g", "secondary-j", "x", "enter", "escape"] {
+            cx.simulate_keystrokes("down");
+            assert!(outlined(true, cx));
+            assert!(!outlined(false, cx));
+
+            cx.simulate_keystrokes(key);
+            assert!(!outlined(true, cx), "{key}");
+        }
+
+        cx.simulate_keystrokes("tab");
         assert!(outlined(true, cx));
-        assert!(!outlined(false, cx));
 
         cx.simulate_click(point(px(5.0), px(5.0)), Modifiers::default());
         assert!(!outlined(true, cx));

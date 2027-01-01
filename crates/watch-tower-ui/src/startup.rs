@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -21,6 +21,7 @@ use crate::app::{main_windows, requests};
 use crate::commands::actions::register_global_actions;
 use crate::commands::recorder::ShortcutRecorder;
 use crate::commands::shortcuts;
+use crate::controls::watch_keyboard_navigation;
 use crate::locale;
 use crate::natural_sort;
 use crate::session_state::SessionStore;
@@ -63,6 +64,7 @@ fn on_run(config: AppConfig, mode: Mode, cx: &mut App) {
     trace!("Registering global action handlers");
     register_global_actions(cx);
     shortcuts::apply(cx);
+    watch_keyboard_navigation(cx);
     ShortcutRecorder::init(cx);
 
     SessionStore::init(cx);

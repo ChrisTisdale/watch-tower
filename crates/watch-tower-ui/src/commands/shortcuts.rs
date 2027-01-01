@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -217,6 +217,7 @@ mod tests {
                 Some("SearchResults"),
             ),
             (format!("{m}-shift-f"), "ToggleTailFollow", None),
+            (format!("{m}-l"), "GoToLine", None),
             ("f".to_owned(), "ToggleTailFollow", Some("LogView")),
             ("escape".to_owned(), "CloseSettings", Some("SettingsWindow")),
             (format!("{m}-shift-]"), "NextTab", None),

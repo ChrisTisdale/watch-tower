@@ -268,6 +268,10 @@ impl FileSessionPanel {
         self.log_view.update(cx, LogOutputView::jump_to_top);
     }
 
+    pub fn focus_log(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.log_view.focus_handle(cx).focus(window, cx);
+    }
+
     #[must_use]
     pub fn line_count(&self, cx: &App) -> usize {
         self.buffer.read(cx).len()

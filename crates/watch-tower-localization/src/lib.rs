@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -32,7 +32,7 @@ mod written_language;
 pub use fluent::FluentArgs;
 pub use localizer::{
     LocaleChoice, NumberFormat, available_locales, configure, current_language, current_language_name, english_text,
-    format_line_number, number_format_locales, system_locale_name, translate,
+    format_line_number, number_format_locales, parse_line_number, system_locale_name, translate,
 };
 pub use written_language::WrittenLanguage;
 
