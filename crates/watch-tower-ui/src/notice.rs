@@ -98,6 +98,7 @@ impl Notice {
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub fn success(message: impl Into<SharedString>) -> Self {
         Self::plain(message).with_kind(Some(NotificationType::Success))
     }
