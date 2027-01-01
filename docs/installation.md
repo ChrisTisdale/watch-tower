@@ -10,6 +10,8 @@ gh attestation verify <file> --repo ChrisTisdale/watch-tower
 
 ## Linux
 
+The packages and the archive need a 64-bit Intel or AMD system with glibc 2.39 or later, such as Ubuntu 24.04, Debian 13, Fedora 40 or openSUSE Leap 16. Earlier versions of these can't run them. The release notes say if a release needs a newer glibc.
+
 Install the package for your distribution. It also adds the `watch-tower` command and its man page:
 
 ```sh
@@ -29,7 +31,7 @@ sudo pacman -U ./watch-tower-<version>-1-x86_64.pkg.tar.zst
 
 ### Other distributions
 
-The archive works on x86_64 systems with glibc; the release notes say which version it needs. Install these libraries first, along with a Vulkan driver for your graphics card: `libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `wayland`, `vulkan-loader`, `fontconfig` and `freetype`. Their names vary between distributions.
+Use the archive. Install these libraries first, along with a Vulkan driver for your graphics card: `libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `wayland`, `vulkan-loader`, `fontconfig` and `freetype`. Their names vary between distributions.
 
 ```sh
 tar -xzf watch-tower-<version>-linux-x86_64.tar.gz
@@ -56,11 +58,13 @@ cargo build --release
 cargo packager --release --formats app
 ```
 
-Move `Watch Tower.app` from `target/release` to your Applications folder.
+Move `Watch Tower.app` from `target/release` to your Applications folder. To open a log from Finder, Control-click it and choose Open With, or drop it on Watch Tower in the Dock.
 
 ## Windows
 
 Run the installer. It installs Watch Tower for you alone, without administrator rights, and adds the `watch-tower` command to your `PATH`. Open a new terminal afterwards to use it.
+
+The installer isn't signed, so Windows may warn you that it doesn't recognize the app. Check the download as described above, then choose More info and Run anyway.
 
 The installer is made with [Inno Setup](https://jrsoftware.org/isinfo.php).
 
