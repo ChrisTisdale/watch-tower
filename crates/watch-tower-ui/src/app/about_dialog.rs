@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -27,7 +27,7 @@ use tracing::debug;
 use watch_tower_localization::translate;
 
 const ICON_SIZE: f32 = 96.0;
-const COPYRIGHT_YEAR: &str = "2026";
+const COPYRIGHT_YEAR: &str = "2026-2027";
 const DIALOG_WIDTH: f32 = 360.0;
 const BUG_REPORT_URL: &str = concat!(
     env!("CARGO_PKG_REPOSITORY"),
