@@ -58,6 +58,7 @@ row_density = "normal"
 tab_width = 4
 ansi = "render"
 show_whitespace = false
+wrap_lines = false
 
 [search]
 live = false
@@ -186,6 +187,7 @@ Settings lists the available themes under Appearance.
   - `"render"` shows the colors
   - `"strip"` removes the codes
 - `show_whitespace`: Mark tab characters with an arrow (default: `false`)
+- `wrap_lines`: Wrap long lines at the width of the log view instead of scrolling sideways (default: `false`). Search results stay on one row each.
 
 ### Search (`[search]`)
 

@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -93,6 +93,12 @@ impl WindowedScroll {
             .map(|scroll| self.first() + scroll.item_index)
     }
 
+    /// Whether a scroll to a row waits for the list to be drawn.
+    #[must_use]
+    pub fn is_scrolling_to_row(&self) -> bool {
+        self.list.0.borrow().deferred_scroll_to_item.is_some()
+    }
+
     pub fn cancel_scroll_to_row(&self) {
         self.list.0.borrow_mut().deferred_scroll_to_item = None;
     }
@@ -101,6 +107,14 @@ impl WindowedScroll {
     #[must_use]
     pub fn top_row(&self) -> usize {
         self.first() + whole_rows(self.scrolled(), self.row_height.get())
+    }
+
+    /// The first row in view, and how much of it is scrolled out.
+    #[must_use]
+    pub fn top(&self) -> (usize, Pixels) {
+        let row = self.top_row();
+        let above = self.row_height.get() * (row - self.first());
+        (row, (self.scrolled() - above).max(px(0.0)))
     }
 
     /// How far the list is scrolled from the start of the window.

@@ -31,12 +31,14 @@ use crate::session::file_buffer::FileBufferModel;
 use crate::session::line_gutter::gutter_width;
 use crate::session::line_render::shown_text;
 use crate::session::log_row::{
-    HorizontalScroll, RestrictScrollAxis as _, RowAccess, RowContext, RowSpec, is_measure_pass, list_option, render_row,
+    HorizontalScroll, RestrictScrollAxis as _, RowAccess, RowContext, RowSpec, TEXT_PADDING, WrappedRows,
+    is_measure_pass, list_option, render_row,
 };
-use crate::session::row_menu::{RowMenu, keyboard_menu_position, menu_command, open_menu_at};
+use crate::session::row_menu::{RowMenu, RowPlaces, keyboard_menu_position, menu_command, open_menu_at, uniform_rows};
 use crate::session::row_selection::{Movement, RowSelection};
 use crate::session::text_editor;
 use crate::session::windowed_scroll::WindowedScroll;
+use crate::session::wrapped_scroll::{WrappedFrame, WrappedScroll};
 use crate::state::AppState;
 use crate::style::{ContentMetrics, whole_rows};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -46,8 +48,9 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Entity, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Role,
-    ScrollEvent, ScrollStrategy, Size, Task, TestSupportExt as _, UniformList, Window, div, px, text, uniform_list,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    MouseDownEvent, Pixels, Point, Role, ScrollEvent, ScrollStrategy, Size, Task, TestSupportExt as _, UniformList,
+    Window, canvas, div, point, px, size, text, uniform_list,
 };
 use std::cell::Cell;
 use std::ops::Range;
@@ -55,16 +58,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, trace};
-use watch_tower_config::error_field;
+use watch_tower_config::{Toggle, error_field};
 use watch_tower_localization::{format_line_number, isolate, translate};
 use watch_tower_search::RegexMatcher;
-use watch_tower_tail::{MAX_COPY_BYTES, ReadKind, ReadProblem};
+use watch_tower_tail::{DisplayLine, MAX_COPY_BYTES, ReadKind, ReadProblem};
 
 const ESTIMATED_LINE_BYTES: u64 = 80;
 const FLASH_DURATION: Duration = Duration::from_millis(900);
 const FLASH_OPACITY: f32 = 0.35;
 /// Any lower and the rows behind compete with the label in dark themes.
 const RESUME_BUTTON_OPACITY: f32 = 0.75;
+/// Keeps wrapped text clear of the scroll bar.
+const WRAPPED_END_PADDING: f32 = 16.0;
 
 pub const fn follow_target(follow: bool, line_count: usize) -> Option<usize> {
     if follow {
@@ -248,6 +253,8 @@ fn row_label(loaded: bool, text: &str, line_number: usize) -> String {
 pub struct LogOutputView {
     buffer: Entity<FileBufferModel>,
     scroll: WindowedScroll,
+    wrapped: WrappedScroll,
+    wrap_lines: Toggle,
     h_scroll: HorizontalScroll,
     focus_handle: FocusHandle,
     /// The tab's own focus, which it passes on to the log after a frame.
@@ -271,12 +278,7 @@ impl LogOutputView {
     pub fn new(buffer: Entity<FileBufferModel>, cx: &mut Context<Self>) -> Self {
         let follow_tail = AppState::log_view(cx).follow_tail.is_on();
         trace!(follow_tail, "Created a log view");
-        let scroll = WindowedScroll::default();
         let count = buffer.read(cx).len();
-        // A log is read from the end: start there whether or not it follows.
-        if let Some(target) = count.checked_sub(1) {
-            scroll.scroll_to_row(target, ScrollStrategy::Bottom);
-        }
 
         let first_index_done = !buffer.read(cx).is_indexing();
         let content_generation = buffer.read(cx).content_generation();
@@ -290,8 +292,10 @@ impl LogOutputView {
                 this.content_generation = generation;
                 this.selection.clear();
                 this.flash_row = None;
+                this.wrapped.clear();
             }
 
+            this.wrapped.lines_added(len);
             let first_index_done = this.first_index_done;
             this.paused_at = this
                 .paused_at
@@ -307,23 +311,25 @@ impl LogOutputView {
             );
 
             match pending_jump {
-                Some(PendingJump::Top) => this.scroll.scroll_to_row(0, ScrollStrategy::Top),
+                Some(PendingJump::Top) => this.scroll_to_row(0, ScrollStrategy::Top),
                 Some(PendingJump::Line(line)) => this.show_line(line, cx),
                 None => {}
             }
 
             if let Some(target) = target {
                 trace!(line = target, "Auto-scrolling to bottom on buffer update");
-                this.scroll.scroll_to_row(target, ScrollStrategy::Bottom);
+                this.scroll_to_row(target, ScrollStrategy::Bottom);
             }
 
             cx.notify();
         })
         .detach();
 
-        Self {
+        let mut view = Self {
             buffer,
-            scroll,
+            scroll: WindowedScroll::default(),
+            wrapped: WrappedScroll::default(),
+            wrap_lines: AppState::log_view(cx).wrap_lines,
             h_scroll: HorizontalScroll::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
             tab_focus: None,
@@ -340,6 +346,39 @@ impl LogOutputView {
             highlights: SearchHighlights::default(),
             copy_task: None,
             follow_change: None,
+        };
+
+        // A log is read from the end: start there whether or not it follows.
+        if let Some(target) = count.checked_sub(1) {
+            view.scroll_to_row(target, ScrollStrategy::Bottom);
+        }
+
+        view
+    }
+
+    fn scroll_to_row(&mut self, row: usize, strategy: ScrollStrategy) {
+        self.scroll.scroll_to_row(row, strategy);
+        self.wrapped.scroll_to_line(row, strategy);
+    }
+
+    /// Turns wrapping on or off, with the same line in view.
+    fn set_wrap_lines(&mut self, wrap_lines: Toggle, cx: &App) {
+        debug!(%wrap_lines, "Wrapping long lines changed");
+        self.wrap_lines = wrap_lines;
+        if wrap_lines.is_on() {
+            self.h_scroll.set_content_width(px(0.0));
+        }
+
+        if self.follow_tail {
+            if let Some(last) = self.buffer.read(cx).len().checked_sub(1) {
+                self.scroll_to_row(last, ScrollStrategy::Bottom);
+            }
+        } else if wrap_lines.is_off() {
+            let (line, strategy) = self.wrapped.target();
+            self.scroll.scroll_to_row(line, strategy);
+        } else if !self.scroll.is_scrolling_to_row() {
+            let (top, scrolled_out) = self.scroll.top();
+            self.wrapped.start_at(top, scrolled_out);
         }
     }
 
@@ -374,6 +413,16 @@ impl LogOutputView {
     #[cfg(test)]
     pub(crate) const fn scroll(&self) -> &WindowedScroll {
         &self.scroll
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_line(&mut self, line: usize) {
+        self.selection.select_for_menu(line);
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn wrapped(&self) -> &WrappedScroll {
+        &self.wrapped
     }
 
     #[cfg(test)]
@@ -419,16 +468,18 @@ impl LogOutputView {
         }
     }
 
-    /// Stops or resumes following after the user scrolled, by the list's
-    /// position now. Returns whether following changed; the caller notifies.
-    /// Programmatic scrolls don't come here, so they never change it.
-    fn apply_user_scroll(&mut self, row_height: Pixels, cx: &App) -> bool {
-        let at_end = shows_end(
+    fn list_shows_end(&self, row_height: Pixels) -> bool {
+        shows_end(
             self.scroll.scrolled(),
             self.scroll.max_scroll(),
             row_height / 2.0,
-        );
+        )
+    }
 
+    /// Stops or resumes following after the user scrolled, by whether the end
+    /// is in view now. Returns whether following changed; the caller notifies.
+    /// Programmatic scrolls don't come here, so they never change it.
+    fn apply_user_scroll(&mut self, at_end: bool, cx: &App) -> bool {
         // The user has chosen what to look at since the jump.
         self.pending_jump = None;
         match follow_after_user_scroll(self.follow_tail, self.stopped_by_scroll, at_end) {
@@ -458,17 +509,17 @@ impl LogOutputView {
         self.set_follow_tail(follows_after_jump(Jump::Bottom), cx);
     }
 
-    pub fn moved_to_window(&self, cx: &mut Context<Self>) {
+    pub fn moved_to_window(&mut self, cx: &mut Context<Self>) {
         if self.follow_tail {
             self.scroll_to_end(cx);
         }
     }
 
-    fn scroll_to_end(&self, cx: &mut Context<Self>) {
+    fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
         let count = self.buffer.read(cx).len();
         trace!(line_count = count, "Scrolling to the end of the log");
         if count > 0 {
-            self.scroll.scroll_to_row(count - 1, ScrollStrategy::Bottom);
+            self.scroll_to_row(count - 1, ScrollStrategy::Bottom);
         }
 
         cx.notify();
@@ -477,7 +528,7 @@ impl LogOutputView {
     pub fn jump_to_top(&mut self, cx: &mut Context<Self>) {
         self.set_follow_tail(follows_after_jump(Jump::Top), cx);
         self.pending_jump = (!self.first_index_done).then_some(PendingJump::Top);
-        self.scroll.scroll_to_row(0, ScrollStrategy::Top);
+        self.scroll_to_row(0, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -515,8 +566,7 @@ impl LogOutputView {
             started: Instant::now(),
         });
 
-        self.scroll
-            .scroll_to_row(line_index, ScrollStrategy::Center);
+        self.scroll_to_row(line_index, ScrollStrategy::Center);
     }
 
     pub fn copy_selection(&mut self, window: &Window, cx: &Context<Self>) {
@@ -580,21 +630,44 @@ impl LogOutputView {
     }
 
     fn show_menu_from_keyboard(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let rows = if self.wrap_lines.is_on() {
+            self.wrapped_places()
+        } else {
+            let row_height = ContentMetrics::current(window, cx).row_height;
+            uniform_rows(self.scroll.list(), self.scroll.first(), row_height)
+        };
+
         let position = keyboard_menu_position(
             &self.selection,
-            self.scroll.list(),
-            self.scroll.first(),
+            &rows,
             &self.h_scroll,
-            ContentMetrics::current(window, cx).row_height,
             window.mouse_position(),
         );
 
+        drop(rows);
         self.menu.opening_from_keyboard = true;
         let view = cx.entity();
         window.defer(cx, move |window, cx| {
             open_menu_at(position, window, cx);
             view.update(cx, |this, _| this.menu.opening_from_keyboard = false);
         });
+    }
+
+    /// A line that goes on below the view ends at the bottom of the view.
+    pub(crate) fn wrapped_places(&self) -> RowPlaces<'_> {
+        let view = self.wrapped.view();
+        RowPlaces {
+            view,
+            bottom: Box::new(move |line| {
+                let shown = self
+                    .wrapped
+                    .shown()
+                    .iter()
+                    .find(|shown| shown.line == line)?;
+
+                Some((view.top() + shown.top + shown.height).min(view.bottom()))
+            }),
+        }
     }
 
     fn handle_row_right_click(&mut self, row_ix: usize, cx: &mut Context<Self>) {
@@ -659,6 +732,10 @@ impl LogOutputView {
     }
 
     fn page_rows(&self, row_height: Pixels) -> usize {
+        if self.wrap_lines.is_on() {
+            return self.wrapped.shown().len().saturating_sub(1).max(1);
+        }
+
         let height = self.scroll.viewport_bounds().size.height;
         whole_rows(height, row_height).saturating_sub(1).max(1)
     }
@@ -670,11 +747,46 @@ impl LogOutputView {
         }
     }
 
+    /// Scrolls through a wrapped line that is taller than the view, whose other
+    /// rows the cursor can't reach. Returns whether there was more of it.
+    fn page_in_line(&mut self, movement: Movement, row_height: Pixels) -> bool {
+        let height = self.wrapped.view().size.height;
+        let Some(shown) = self.wrapped.shown().iter().find(|shown| {
+            self.wrap_lines.is_on() && Some(shown.line) == self.selection.cursor && shown.height > height
+        }) else {
+            return false;
+        };
+
+        let page = (height - row_height).max(row_height);
+        let distance = match movement {
+            Movement::PageDown => page.min(shown.top + shown.height - height).max(px(0.0)),
+            Movement::PageUp => -page.min(-shown.top).max(px(0.0)),
+            _ => return false,
+        };
+
+        let more = distance.abs() >= px(1.0);
+        if more {
+            self.wrapped.scroll_by(distance);
+        }
+
+        more
+    }
+
     fn move_cursor(&mut self, movement: Movement, extend: bool, window: &Window, cx: &mut Context<Self>) {
         let row_height = ContentMetrics::current(window, cx).row_height;
+        if !extend && self.page_in_line(movement, row_height) {
+            cx.notify();
+            return;
+        }
+
         let count = self.buffer.read(cx).len();
         let page = self.page_rows(row_height);
-        let fallback = self.scroll.top_row();
+        let fallback = if self.wrap_lines.is_on() {
+            self.wrapped.top_line()
+        } else {
+            self.scroll.top_row()
+        };
+
         if let Some(row) = self
             .selection
             .move_cursor(movement, extend, count, page, fallback)
@@ -685,8 +797,7 @@ impl LogOutputView {
             }
 
             self.flash_row = None;
-            self.scroll.scroll_to_row(row, ScrollStrategy::Nearest);
-
+            self.scroll_to_row(row, ScrollStrategy::Nearest);
             cx.notify();
         }
     }
@@ -1004,6 +1115,192 @@ impl LogOutputView {
         flash
     }
 
+    /// The element of a line, and how wide its text is.
+    fn row(
+        &self,
+        ix: usize,
+        raw: Option<&DisplayLine>,
+        wrapped: Option<WrappedRows>,
+        row_cx: &RowContext,
+        flash: Option<&FlashFrame>,
+        cx: &Context<Self>,
+    ) -> (AnyElement, Pixels) {
+        let shown = raw.map(|raw| shown_text(&raw.text, raw.truncated));
+        let row = row_cx.prepare(shown.as_deref().unwrap_or_default());
+        let width = row_cx.text_width(&row.line);
+        let search = search_ranges(self.highlights.shown(), &row.line.text);
+        let access = RowAccess {
+            label: row_label(raw.is_some(), &row.line.text, ix + 1),
+            description: None,
+            index: ix,
+            selected: self.selection.contains(ix),
+            cursor: self.selection.cursor == Some(ix),
+        };
+
+        let spec = RowSpec {
+            id: ("log-row", ix).into(),
+            line_number: ix + 1,
+            line: row.line,
+            style: row.style,
+            selected: access.selected,
+            cursor: self.selection.marked_cursor() == Some(ix),
+            flash: flash.and_then(|frame| (frame.row == ix).then_some(frame.opacity)),
+            search,
+            current_search: None,
+            wrapped,
+        };
+
+        let log = cx.entity();
+        let choose = move |window: &mut Window, cx: &mut App| {
+            log.update(cx, |this, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.handle_row_click(ix, false, false, cx);
+            });
+        };
+
+        let element = list_option(render_row(spec, row_cx), access, choose)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.handle_row_click(
+                        ix,
+                        ev.modifiers.shift,
+                        ev.modifiers.platform || ev.modifiers.control,
+                        cx,
+                    );
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    if !this.menu.opening_from_keyboard {
+                        window.focus(&this.focus_handle, cx);
+                        this.handle_row_right_click(ix, cx);
+                    }
+                }),
+            )
+            .test_support()
+            .into_any_element();
+
+        (element, width)
+    }
+
+    /// The elements of the wrapped lines in view, and how far below its top
+    /// each one starts.
+    fn wrapped_rows(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        metrics: &ContentMetrics,
+        gutter: Pixels,
+        flash: Option<&FlashFrame>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(Pixels, AnyElement)> {
+        let buffer = self.buffer.clone();
+        let line_count = buffer.read(cx).len();
+        let frame = WrappedFrame {
+            bounds,
+            text_width: bounds.size.width - gutter - px(TEXT_PADDING + WRAPPED_END_PADDING),
+            line_count,
+            metrics,
+        };
+
+        let text_system = Arc::clone(cx.text_system());
+        let at_end = self.wrapped.prepare(
+            &frame,
+            &mut |line| {
+                buffer
+                    .update(cx, |buffer, cx| buffer.display_lines(line..line + 1, cx))
+                    .pop()
+                    .flatten()
+            },
+            &text_system,
+        );
+
+        if let Some(at_end) = at_end {
+            if self.apply_user_scroll(at_end, cx) {
+                // The toolbar observes this view; tell it after this frame.
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            }
+
+            if self.follow_tail && line_count > 0 {
+                self.wrapped
+                    .scroll_to_line(line_count - 1, ScrollStrategy::Bottom);
+            }
+        }
+
+        let row_cx = RowContext::new(
+            cx.theme(),
+            AppState::highlight_palette(cx),
+            AppState::highlight_rules(cx),
+            metrics.clone(),
+            gutter,
+            &self.h_scroll,
+            self.shows_focus(window, cx),
+        );
+
+        self.wrapped
+            .shown()
+            .iter()
+            .map(|shown| {
+                let rows = WrappedRows {
+                    starts: Rc::clone(&shown.starts),
+                    shown: shown.rows.clone(),
+                };
+
+                let (row, _) = self.row(
+                    shown.line,
+                    shown.text.as_ref(),
+                    Some(rows),
+                    &row_cx,
+                    flash,
+                    cx,
+                );
+
+                (shown.top, row)
+            })
+            .collect()
+    }
+
+    fn render_wrapped(
+        metrics: ContentMetrics,
+        gutter: Pixels,
+        flash: Option<FlashFrame>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let log = cx.entity();
+        canvas(
+            move |bounds, window, cx| {
+                let rows = log.update(cx, |this, cx| {
+                    this.wrapped_rows(bounds, &metrics, gutter, flash.as_ref(), window, cx)
+                });
+
+                let space = size(
+                    AvailableSpace::Definite(bounds.size.width),
+                    AvailableSpace::MinContent,
+                );
+
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    rows.into_iter()
+                        .map(|(top, mut row)| {
+                            row.prepaint_as_root(bounds.origin + point(px(0.0), top), space, window, cx);
+                            row
+                        })
+                        .collect::<Vec<_>>()
+                })
+            },
+            |bounds, rows, window, cx| {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    for mut row in rows {
+                        row.paint(window, cx);
+                    }
+                });
+            },
+        )
+        .size_full()
+    }
+
     fn render_list(
         &self,
         line_count: usize,
@@ -1043,63 +1340,9 @@ impl LogOutputView {
                 let rows = visible_range
                     .zip(lines)
                     .map(|(ix, raw)| {
-                        let shown = raw.as_ref().map(|raw| shown_text(&raw.text, raw.truncated));
-                        let row = row_cx.prepare(shown.as_deref().unwrap_or_default());
-                        widest = widest.max(row_cx.text_width(&row.line));
-                        let search = search_ranges(view.highlights.shown(), &row.line.text);
-                        let access = RowAccess {
-                            label: row_label(raw.is_some(), &row.line.text, ix + 1),
-                            description: None,
-                            index: ix,
-                            selected: view.selection.contains(ix),
-                            cursor: view.selection.cursor == Some(ix),
-                        };
-
-                        let spec = RowSpec {
-                            id: ("log-row", ix).into(),
-                            line_number: ix + 1,
-                            line: row.line,
-                            style: row.style,
-                            selected: access.selected,
-                            cursor: view.selection.marked_cursor() == Some(ix),
-                            flash: flash
-                                .as_ref()
-                                .and_then(|frame| (frame.row == ix).then_some(frame.opacity)),
-                            search,
-                            current_search: None,
-                        };
-
-                        let log = cx.entity();
-                        let choose = move |window: &mut Window, cx: &mut App| {
-                            log.update(cx, |this, cx| {
-                                window.focus(&this.focus_handle, cx);
-                                this.handle_row_click(ix, false, false, cx);
-                            });
-                        };
-
-                        list_option(render_row(spec, &row_cx), access, choose)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                    window.focus(&this.focus_handle, cx);
-                                    this.handle_row_click(
-                                        ix,
-                                        ev.modifiers.shift,
-                                        ev.modifiers.platform || ev.modifiers.control,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, _, window, cx| {
-                                    if !this.menu.opening_from_keyboard {
-                                        window.focus(&this.focus_handle, cx);
-                                        this.handle_row_right_click(ix, cx);
-                                    }
-                                }),
-                            )
-                            .test_support()
+                        let (row, width) = view.row(ix, raw.as_ref(), None, &row_cx, flash.as_ref(), cx);
+                        widest = widest.max(width);
+                        row
                     })
                     .collect::<Vec<_>>();
 
@@ -1135,14 +1378,26 @@ impl Render for LogOutputView {
             metrics.digit_advance,
         );
 
-        if self.scrollbar_moved.replace(false) && self.apply_user_scroll(row_height, cx) {
+        let wrap_lines = AppState::log_view(cx).wrap_lines;
+        if wrap_lines != self.wrap_lines {
+            self.set_wrap_lines(wrap_lines, cx);
+        }
+
+        let wraps = wrap_lines.is_on();
+        if self.scrollbar_moved.replace(false) && self.apply_user_scroll(self.list_shows_end(row_height), cx) {
             // The toolbar observes this view; tell it after this frame.
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
 
         let focused = self.shows_focus(window, cx);
         let flash = self.current_flash(window, cx);
-        let list = self.render_list(line_count, metrics, gutter, focused, flash, cx);
+        let (wrapped, list) = if wraps {
+            let wrapped = Self::render_wrapped(metrics, gutter, flash, cx);
+            (Some(wrapped), None)
+        } else {
+            let list = self.render_list(line_count, metrics, gutter, focused, flash, cx);
+            (None, Some(list))
+        };
 
         self.container(line_count, cx).child(
             div()
@@ -1150,15 +1405,26 @@ impl Render for LogOutputView {
                 .min_h_0()
                 .w_full()
                 .relative()
+                .overflow_hidden()
                 .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                    let delta = event.delta.pixel_delta(row_height);
+                    let vertical = delta.y.abs() > delta.x.abs();
+                    if this.wrap_lines.is_on() {
+                        if vertical {
+                            this.wrapped.scroll_by(-delta.y);
+                            cx.notify();
+                        }
+
+                        return;
+                    }
+
                     if this.h_scroll.handle_scroll(event, row_height) {
                         cx.notify();
                     }
 
                     // The list has already moved by a vertical wheel or
                     // trackpad scroll (it handles the event first).
-                    let delta = event.delta.pixel_delta(row_height);
-                    if delta.y.abs() > delta.x.abs() && this.apply_user_scroll(row_height, cx) {
+                    if vertical && this.apply_user_scroll(this.list_shows_end(row_height), cx) {
                         cx.notify();
                     }
                 }))
@@ -1171,20 +1437,27 @@ impl Render for LogOutputView {
                         .left(gutter)
                         .child(self.h_scroll.measure()),
                 )
-                .child(list)
-                .child(Scrollbar::vertical(&UserScrollbar {
-                    list: self.scroll.clone(),
-                    moved: Rc::clone(&self.scrollbar_moved),
-                }))
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .right_0()
-                        .left(gutter)
-                        .h(px(12.0))
-                        .child(Scrollbar::horizontal(&self.h_scroll)),
-                )
+                .children(wrapped)
+                .children(list)
+                .child(if wraps {
+                    Scrollbar::vertical(self.wrapped.bar())
+                } else {
+                    Scrollbar::vertical(&UserScrollbar {
+                        list: self.scroll.clone(),
+                        moved: Rc::clone(&self.scrollbar_moved),
+                    })
+                })
+                .when(!wraps, |area| {
+                    area.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .right_0()
+                            .left(gutter)
+                            .h(px(12.0))
+                            .child(Scrollbar::horizontal(&self.h_scroll)),
+                    )
+                })
                 .children(self.empty_message(cx))
                 .child(self.follow_status())
                 .children(self.resume_control(line_count, cx))

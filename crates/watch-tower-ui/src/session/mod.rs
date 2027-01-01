@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -28,3 +28,4 @@ pub mod row_selection;
 pub mod tab_bar;
 pub mod text_editor;
 pub mod windowed_scroll;
+pub mod wrapped_scroll;

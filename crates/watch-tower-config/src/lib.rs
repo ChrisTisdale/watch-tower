@@ -882,6 +882,7 @@ mod tests {
         cfg.log_view.tab_width = 8;
         cfg.log_view.ansi = AnsiMode::Strip;
         cfg.log_view.show_whitespace = Toggle::On;
+        cfg.log_view.wrap_lines = Toggle::On;
         cfg.search.live = Toggle::On;
         cfg.search.regex = Toggle::On;
         cfg.search.all_files = Toggle::On;

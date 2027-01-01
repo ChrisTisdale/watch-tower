@@ -247,6 +247,7 @@ mod tests {
                 ("cmd-alt-r".to_owned(), "ToggleRegex", None),
                 ("cmd-alt-c".to_owned(), "ToggleCaseSensitive", None),
                 ("cmd-alt-a".to_owned(), "SearchAllFiles", None),
+                ("cmd-alt-z".to_owned(), "ToggleWrapLines", None),
             ]);
         } else {
             list.extend([
@@ -255,6 +256,7 @@ mod tests {
                 ("alt-r".to_owned(), "ToggleRegex", None),
                 ("alt-c".to_owned(), "ToggleCaseSensitive", None),
                 ("alt-a".to_owned(), "SearchAllFiles", None),
+                ("alt-z".to_owned(), "ToggleWrapLines", None),
             ]);
         }
 

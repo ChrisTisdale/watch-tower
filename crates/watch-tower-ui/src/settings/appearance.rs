@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -41,6 +41,7 @@ const SHOW_WHITESPACE: SettingDef = SettingDef::new(
     "settings-show-whitespace",
     "settings-show-whitespace-description",
 );
+const WRAP_LINES: SettingDef = SettingDef::new("settings-wrap-lines", "settings-wrap-lines-description");
 
 const CONTENT_FONT_SIZE: SettingDef = SettingDef::new(
     "settings-content-font-size",
@@ -201,6 +202,21 @@ impl SettingsView {
         })
     }
 
+    fn wrap_lines_item() -> SettingItem {
+        SettingItem::render(|_, _, cx| {
+            switch_row(
+                "switch-wrap-lines",
+                &WRAP_LINES,
+                AppState::log_view(cx).wrap_lines.is_on(),
+                |checked, cx| {
+                    AppState::update(cx, Changed::empty(), |config| {
+                        config.log_view.wrap_lines = checked.into();
+                    });
+                },
+            )
+        })
+    }
+
     fn preview_item() -> SettingItem {
         SettingItem::render(|_, window, cx| {
             let lines = [
@@ -279,6 +295,7 @@ impl SettingsView {
                 SHOW_WHITESPACE.title(),
                 SHOW_WHITESPACE.description(),
             )))
+            .with_item(Self::wrap_lines_item().keywords(terms(WRAP_LINES.title(), WRAP_LINES.description())))
             .with_item(Self::preview_item().keywords(terms(translate!("settings-preview"), None)))
     }
 
