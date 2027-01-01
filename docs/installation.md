@@ -12,22 +12,35 @@ gh attestation verify <file> --repo ChrisTisdale/watch-tower
 
 The packages and the archive need a 64-bit Intel or AMD system with glibc 2.39 or later, such as Ubuntu 24.04, Debian 13, Fedora 40 or openSUSE Leap 16. Earlier versions of these can't run them. The release notes say if a release needs a newer glibc.
 
-Install the package for your distribution. It also adds the `watch-tower` command and its man page:
+Install the package for your distribution. It also adds the `watch-tower` command and its man page.
+
+The Fedora and openSUSE packages are signed. `rpm --import` adds the key they are signed with, and you only need it the first time. The key's fingerprint is `374D F56F F2D3 73A6 252C 136F E3B4 F63E AC7A 8589`.
+
+### Debian / Ubuntu
 
 ```sh
-# Debian, Ubuntu
 sudo apt install ./watch-tower_<version>_amd64.deb
-# Fedora
-sudo rpm --import https://raw.githubusercontent.com/ChrisTisdale/watch-tower/main/resources/watch-tower.asc
-sudo dnf install ./watch-tower-<version>-1.x86_64.rpm
-# openSUSE
-sudo rpm --import https://raw.githubusercontent.com/ChrisTisdale/watch-tower/main/resources/watch-tower.asc
-sudo zypper install ./watch-tower-<version>-1.x86_64.rpm
-# Arch
-sudo pacman -U ./watch-tower-<version>-1-x86_64.pkg.tar.zst
 ```
 
-`rpm --import` adds the key that the Fedora and openSUSE packages are signed with. You only need it the first time. The key's fingerprint is `374D F56F F2D3 73A6 252C 136F E3B4 F63E AC7A 8589`.
+### Fedora
+
+```sh
+sudo rpm --import https://raw.githubusercontent.com/ChrisTisdale/watch-tower/main/resources/watch-tower.asc
+sudo dnf install ./watch-tower-<version>-1.x86_64.rpm
+```
+
+### openSUSE
+
+```sh
+sudo rpm --import https://raw.githubusercontent.com/ChrisTisdale/watch-tower/main/resources/watch-tower.asc
+sudo zypper install ./watch-tower-<version>-1.x86_64.rpm
+```
+
+### Arch
+
+```sh
+sudo pacman -U ./watch-tower-<version>-1-x86_64.pkg.tar.zst
+```
 
 ### Other distributions
 
