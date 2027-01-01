@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -24,6 +24,7 @@ use crate::commands::actions::{
 use crate::commands::registry::LOG_VIEW_CONTEXT;
 use crate::controls::{announcement, display_file_name, focus_outline};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast, match_ranges};
+use crate::log_read::read_in_slot;
 use crate::search::bar::SearchScope;
 use crate::session::clipboard::finish_copy;
 use crate::session::file_buffer::FileBufferModel;
@@ -57,7 +58,7 @@ use tracing::{debug, trace};
 use watch_tower_config::error_field;
 use watch_tower_localization::{format_line_number, isolate, translate};
 use watch_tower_search::RegexMatcher;
-use watch_tower_tail::{MAX_COPY_BYTES, ReadProblem};
+use watch_tower_tail::{MAX_COPY_BYTES, ReadKind, ReadProblem};
 
 const ESTIMATED_LINE_BYTES: u64 = 80;
 const FLASH_DURATION: Duration = Duration::from_millis(900);
@@ -533,10 +534,16 @@ impl LogOutputView {
         let generation = self.content_generation;
         debug!(lines, "Reading selected log rows to copy");
         self.copy_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { plan.read(MAX_COPY_BYTES) })
-                .await;
+            let read = read_in_slot(
+                std::slice::from_ref(&path),
+                ReadKind::Copy,
+                cx.background_executor(),
+                || {},
+                move |control| plan.read(MAX_COPY_BYTES, control),
+            )
+            .await;
+
+            let result = read.unwrap_or_else(|stalled| Err(stalled.into()));
 
             let updated = this.update_in(cx, |this, window, cx| {
                 this.copy_task = None;
@@ -732,8 +739,67 @@ impl LogOutputView {
         announcement("follow-status", status)
     }
 
+    fn unresponsive_banner(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let model = self.buffer.read(cx);
+        if !model.is_unresponsive() {
+            return None;
+        }
+
+        let name = isolate(&display_file_name(model.path()));
+        let theme = cx.theme();
+        let muted = ensure_contrast(theme.muted_foreground, theme.background, MIN_TEXT_CONTRAST);
+        Some(
+            h_flex()
+                .id("file-not-responding")
+                .m_2()
+                .px_3()
+                .py_2()
+                .gap_3()
+                .items_center()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.warning.opacity(0.4))
+                .bg(theme.background.blend(theme.warning.opacity(0.08)))
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .small()
+                        .text_color(theme.warning),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            LiveRegion::new(
+                                "file-not-responding-text",
+                                translate!("file-not-responding", { "name" => name }),
+                            )
+                            .assertive()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ensure_contrast(
+                                theme.warning,
+                                theme.background,
+                                MIN_TEXT_CONTRAST,
+                            )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(text!(translate!("file-not-responding-hint"))),
+                        ),
+                )
+                .test_support(),
+        )
+    }
+
     fn error_banner(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let model = self.buffer.read(cx);
+        if model.is_unresponsive() {
+            return None;
+        }
+
         let error = model.last_error()?;
         let name = isolate(&display_file_name(model.path()));
         let reason = friendly_error(model.last_problem(), error);
@@ -901,6 +967,7 @@ impl LogOutputView {
             )
             .on_action(cx.listener(|this, _: &ScrollLeft, window, cx| this.scroll_columns(true, window, cx)))
             .on_action(cx.listener(|this, _: &ScrollRight, window, cx| this.scroll_columns(false, window, cx)))
+            .children(self.unresponsive_banner(cx))
             .children(self.error_banner(cx))
             .context_menu({
                 let log = cx.entity();

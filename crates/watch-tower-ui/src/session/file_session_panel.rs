@@ -279,6 +279,11 @@ impl FileSessionPanel {
     }
 
     #[must_use]
+    pub fn is_unresponsive(&self, cx: &App) -> bool {
+        self.buffer.read(cx).is_unresponsive()
+    }
+
+    #[must_use]
     pub fn file_facts(&self, cx: &App) -> FileFacts {
         let buffer = self.buffer.read(cx);
         FileFacts {
@@ -621,7 +626,7 @@ impl Panel for FileSessionPanel {
 
 impl Render for FileSessionPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let indexing = self.is_indexing(cx);
+        let indexing = self.is_indexing(cx) && !self.is_unresponsive(cx);
         let content = if self.search_visible {
             v_resizable("file-session-split")
                 .with_state(&self.split_state)
@@ -690,10 +695,12 @@ impl Render for FileSessionPanel {
 #[cfg(test)]
 mod tests {
     use super::{FileSessionPanel, SearchPaneResized, has_unseen_lines, search_pane_height};
+    use crate::app::status_bar::status_items;
+    use crate::log_read::held;
     use crate::session::text_editor::stand_in;
     use crate::state::{AppState, Changed};
     use crate::style::{SEARCH_PANE_HEIGHT, SEARCH_PANE_MAX_HEIGHT, SEARCH_PANE_MIN_HEIGHT};
-    use crate::test_support::{choose_item, menu_items, right_click};
+    use crate::test_support::{choose_item, menu_items, outlast_stall, right_click, settle};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
     use gpui_kit::{
         Bounds, Entity, Focusable as _, Modifiers, Pixels, Point, Role, ScrollDelta, TestAppContext, VisualTestContext,
@@ -1670,5 +1677,34 @@ mod tests {
             SEARCH_PANE_HEIGHT + px(80.0),
             "the pane's new height"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_notice_shows_while_the_file_does_not_respond(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write the log");
+        held::stop_responding(&path);
+        let (panel, cx) = open_panel(cx, &path);
+        let notice = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.find_all("file-not-responding").len()
+            })
+        };
+
+        let status = |cx: &VisualTestContext| panel.read_with(cx, |panel, cx| status_items(Some(panel), cx).left);
+        assert_eq!(notice(cx), 0);
+        assert_eq!(status(cx), [translate!("status-indexing")]);
+        outlast_stall(cx);
+        assert_eq!(notice(cx), 1);
+        assert_eq!(status(cx), [translate!("status-not-responding")]);
+        cx.update(crate::test_support::assert_controls_are_named);
+
+        held::respond(&path);
+        settle(cx);
+        settle(cx);
+        assert_eq!(notice(cx), 0);
+        assert_eq!(lines(&panel, cx), 1);
     }
 }

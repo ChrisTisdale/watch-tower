@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -24,6 +24,7 @@ use crate::commands::actions::{
 use crate::commands::registry::SEARCH_RESULTS_CONTEXT;
 use crate::controls::{display_path, focus_outline, middle_ellipsis};
 use crate::highlight_engine::{MIN_TEXT_CONTRAST, ensure_contrast};
+use crate::log_read::read_in_slot;
 use crate::session::clipboard::finish_copy;
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::line_gutter::{GutterColors, gutter_width};
@@ -53,12 +54,13 @@ use gpui_kit::{
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use tracing::{debug, trace};
 use watch_tower_config::{Toggle, error_field};
 use watch_tower_localization::{format_line_number, isolate, translate};
 use watch_tower_search::{MAX_MATCH_TEXT_BYTES, SearchMatch, matches_per_file, share_match_text};
-use watch_tower_tail::{LineCopy, LineCopyError, LogSource, MAX_COPY_BYTES};
+use watch_tower_tail::{LineCopy, LineCopyError, LogSource, MAX_COPY_BYTES, ReadControl, ReadKind};
 
 /// How much of a file's name its rows have room for.
 const FILE_NAME_CHARS: usize = 20;
@@ -525,11 +527,24 @@ impl SearchResultsView {
             "Building search results text to copy"
         );
 
+        let logs: Vec<PathBuf> = copies
+            .iter()
+            .filter_map(|copy| copy.whole_lines.as_ref())
+            .filter(|plan| plan.line_count() > 0)
+            .map(|plan| plan.path().to_owned())
+            .collect();
+
         self.copy_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { results_text(&copies, MAX_COPY_BYTES) })
-                .await;
+            let read = read_in_slot(
+                &logs,
+                ReadKind::Copy,
+                cx.background_executor(),
+                || {},
+                move |control| results_text(&copies, MAX_COPY_BYTES, control),
+            )
+            .await;
+
+            let result = read.unwrap_or_else(|stalled| Err(stalled.into()));
 
             let updated = this.update_in(cx, |this, window, cx| {
                 this.copy_task = None;
@@ -992,7 +1007,7 @@ impl FileCopy {
 
 /// A cut line is replaced by its whole text from its file; a line that
 /// couldn't be read (empty) keeps its shown text. All files share the limit.
-fn results_text(copies: &[FileCopy], limit: usize) -> Result<String, LineCopyError> {
+fn results_text(copies: &[FileCopy], limit: usize, control: &ReadControl) -> Result<String, LineCopyError> {
     let shown: usize = copies
         .iter()
         .flat_map(|copy| &copy.pieces)
@@ -1012,7 +1027,7 @@ fn results_text(copies: &[FileCopy], limit: usize) -> Result<String, LineCopyErr
     for copy in copies {
         let whole = match &copy.whole_lines {
             // Report the whole copy's limit, not what was left of it.
-            Some(plan) if plan.line_count() > 0 => plan.read(left).map_err(|err| match err {
+            Some(plan) if plan.line_count() > 0 => plan.read(left, control).map_err(|err| match err {
                 LineCopyError::TooLarge { .. } => LineCopyError::TooLarge { limit },
                 LineCopyError::Io { source } => LineCopyError::Io { source },
             })?,
@@ -1250,7 +1265,7 @@ mod tests {
     fn file(id: u64) -> ResultFile {
         ResultFile {
             id: EntityId::from(id),
-            source: std::path::PathBuf::from(format!("/logs/{id}.log")).into(),
+            source: PathBuf::from(format!("/logs/{id}.log")).into(),
             label: format!("{id}.log").into(),
             buffer: WeakEntity::new_invalid(),
         }
@@ -1470,13 +1485,13 @@ mod tests {
         ];
 
         assert_eq!(
-            results_text(&copies, MAX_COPY_BYTES).expect("copy"),
+            results_text(&copies, MAX_COPY_BYTES, &ReadControl::default()).expect("copy"),
             "zero\none whole line\ngone… [truncated]\ntwo"
         );
 
         // Too small for the text shown, for the first file, and for the second.
         for limit in [3, 8, 20] {
-            let result = results_text(&copies, limit);
+            let result = results_text(&copies, limit, &ReadControl::default());
             assert!(
                 matches!(result, Err(LineCopyError::TooLarge { limit: reported }) if reported == limit),
                 "{limit}: {result:?}"
@@ -1498,9 +1513,9 @@ mod tests {
         }];
 
         assert_eq!(
-            results_text(&copies, 25).expect("copy"),
+            results_text(&copies, 25, &ReadControl::default()).expect("copy"),
             "a.log:1: \na.log:7: seven"
         );
-        assert!(results_text(&copies, 20).is_err());
+        assert!(results_text(&copies, 20, &ReadControl::default()).is_err());
     }
 }

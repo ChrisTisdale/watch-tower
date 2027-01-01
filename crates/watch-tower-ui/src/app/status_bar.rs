@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -105,12 +105,17 @@ pub fn status_items(session: Option<&FileSessionPanel>, cx: &App) -> StatusItems
     };
 
     let facts = panel.file_facts(cx);
-    if panel.is_indexing(cx) {
+    let (indexing, unresponsive) = (panel.is_indexing(cx), panel.is_unresponsive(cx));
+    if unresponsive {
+        items.left.push(translate!("status-not-responding"));
+    } else if indexing {
         items.left.push(facts.size.map_or_else(
             || translate!("status-indexing"),
             |size| translate!("status-indexing-size", { "size" => size_label(size) }),
         ));
-    } else {
+    }
+
+    if !indexing {
         items
             .left
             .push(translate!("status-lines", { "count" => panel.line_count(cx) }));

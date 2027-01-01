@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -31,6 +31,7 @@ use crate::commands::actions::{
     RemoveRecentFile, SearchAllFiles, ToggleTailFollow,
 };
 use crate::controls::{display_file_name, display_path};
+use crate::log_read::{Stalled, is_file, on_own_thread, read_in_slot};
 use crate::notice::{Notice, NoticeTimeout};
 use crate::pointer_exit;
 use crate::search::all_files::{AllFilesSearch, Dismissed, HighlightEvent};
@@ -57,9 +58,10 @@ use gpui_kit::component::resizable::{ResizablePanelEvent, ResizableState, resiza
 use gpui_kit::component::{ActiveTheme, ThemeMode, h_flex, v_flex, window_corner_radii};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Axis, Bounds, DispatchPhase, Div, DragMoveEvent, Entity, EntityId, ExternalPaths,
-    FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    PathPromptOptions, Pixels, Point, Stateful, Subscription, Task, WeakEntity, Window, WindowBounds, canvas, div, px,
+    AnyElement, AnyWindowHandle, App, Axis, BackgroundExecutor, Bounds, DispatchPhase, Div, DragMoveEvent, Entity,
+    EntityId, ExternalPaths, FocusHandle, Focusable, FutureExt as _, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, Stateful, Subscription, Task, WeakEntity, Window,
+    WindowBounds, canvas, div, px,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -72,6 +74,7 @@ use watch_tower_config::{ConfigLoadProblem, OpenFilesIn, Toggle};
 use watch_tower_ipc::MAX_FOLDER_FILES;
 use watch_tower_localization::{isolate, translate};
 use watch_tower_paths::folders::{self, Expanded, FolderError, TooManyFiles};
+use watch_tower_tail::{LogReads, ReadControl, ReadKind};
 use watch_tower_text::escape_controls;
 
 /// How long the window must stay still after a move or resize before its
@@ -86,6 +89,10 @@ const MAX_SETTINGS_NAMED: usize = 3;
 /// How long the window waits at startup for its files' paths to resolve. Local
 /// files take far less; a network file that takes longer opens unresolved.
 pub const STARTUP_RESOLVE_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// How long files chosen in the app may take to resolve before they open
+/// unresolved, so one on a dead network share doesn't hold up the others.
+const OPEN_RESOLVE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Files on the command line, whose paths are resolving in the background
 /// while the window opens.
@@ -156,13 +163,14 @@ impl ResolvedFile {
     /// Files whose paths took too long to resolve, by the paths given.
     #[must_use]
     pub fn unresolved(paths: Vec<PathBuf>) -> Vec<Self> {
-        paths
-            .into_iter()
-            .map(|path| Self {
-                key: path.clone(),
-                path,
-            })
-            .collect()
+        paths.into_iter().map(Self::unresolved_path).collect()
+    }
+
+    fn unresolved_path(path: PathBuf) -> Self {
+        Self {
+            key: path.clone(),
+            path,
+        }
     }
 }
 
@@ -565,15 +573,12 @@ impl WatchTower {
 
             let path = path.clone();
             cx.spawn(async move |this, cx| {
-                let probe = path.clone();
-                let exists = cx
-                    .background_executor()
-                    .spawn(async move { probe.is_file() })
-                    .await;
-
+                let exists = is_file(&path, cx.background_executor()).await;
                 let updated = this.update(cx, |this, cx| {
                     this.recent_checks.remove(&path);
-                    if this.recent_presence.insert(path, exists) != Some(exists) {
+                    if let Ok(exists) = exists
+                        && this.recent_presence.insert(path, exists) != Some(exists)
+                    {
                         cx.notify();
                     }
                 });
@@ -906,11 +911,11 @@ impl WatchTower {
     /// Opens dropped files, and the files of dropped folders, here, or in a new
     /// window if the settings say so and this one already has tabs.
     fn open_dropped(paths: Vec<PathBuf>, window: &Window, cx: &Context<Self>) {
-        let resolving = resolve_dropped(paths, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let dropped = resolving.await;
+            let dropped = resolve_dropped(&paths, cx.background_executor()).await;
             let updated = this.update_in(cx, |this, window, cx| match dropped {
-                Ok(Dropped { files, problems }) => {
+                Err(Stalled) => show_drop_not_responding(&paths, window, cx),
+                Ok(Ok(Dropped { files, problems })) => {
                     if !problems.is_empty() {
                         show_folder_problems(&problems, window, cx);
                     }
@@ -930,7 +935,7 @@ impl WatchTower {
                         this.open_resolved_files(files, window, cx);
                     }
                 }
-                Err(TooManyFiles { count, .. }) => main_windows::show_too_many_files(count, window, cx),
+                Ok(Err(TooManyFiles { count, .. })) => main_windows::show_too_many_files(count, window, cx),
             });
 
             if updated.is_err() {
@@ -941,7 +946,7 @@ impl WatchTower {
     }
 
     pub fn open_files(paths: Vec<PathBuf>, window: &Window, cx: &Context<Self>) {
-        let resolving = resolve_files(paths, cx);
+        let resolving = resolve_files_within(paths, OPEN_RESOLVE_TIMEOUT, cx);
         cx.spawn_in(window, async move |this, cx| {
             let resolved = resolving.await;
             let updated = this.update_in(cx, |this, window, cx| {
@@ -2151,8 +2156,52 @@ fn config_problem_text(problem: &ConfigLoadProblem) -> (String, String) {
 /// Finds the files' keys in the background, as a file on an unreachable
 /// network share can block for a long time.
 pub fn resolve_files(paths: Vec<PathBuf>, cx: &App) -> Task<Vec<ResolvedFile>> {
-    cx.background_executor()
-        .spawn(async move { paths.into_iter().map(ResolvedFile::new).collect() })
+    let Some(first) = paths.first().cloned() else {
+        return Task::ready(Vec::new());
+    };
+
+    let given = paths.clone();
+    let slots: Vec<_> = paths
+        .iter()
+        .map(|path| LogReads::of(path).try_slot(ReadKind::Check))
+        .collect();
+
+    let resolving = on_own_thread(&first, cx, move || {
+        paths
+            .into_iter()
+            .zip(slots)
+            .map(|(path, slot)| match slot {
+                Some(_slot) => ResolvedFile::new(path),
+                None => ResolvedFile::unresolved_path(path),
+            })
+            .collect()
+    });
+
+    cx.background_executor().spawn(async move {
+        resolving
+            .await
+            .unwrap_or_else(|| ResolvedFile::unresolved(given))
+    })
+}
+
+/// As [`resolve_files`], with the paths as given if that takes too long.
+pub fn resolve_files_within(paths: Vec<PathBuf>, timeout: Duration, cx: &App) -> Task<Vec<ResolvedFile>> {
+    let resolving = resolve_files(paths.clone(), cx);
+    let executor = cx.background_executor().clone();
+    cx.background_executor().spawn(async move {
+        resolving
+            .with_timeout(timeout, &executor)
+            .await
+            .unwrap_or_else(|_| {
+                info!(
+                    files = paths.len(),
+                    ?timeout,
+                    "Files are slow to resolve; opening them by the paths given"
+                );
+
+                ResolvedFile::unresolved(paths)
+            })
+    })
 }
 
 /// What was dropped on a window.
@@ -2162,12 +2211,16 @@ struct Dropped {
     problems: Vec<FolderError>,
 }
 
-fn resolve_dropped(paths: Vec<PathBuf>, cx: &App) -> Task<Result<Dropped, TooManyFiles>> {
-    cx.background_executor().spawn(async move {
+async fn resolve_dropped(
+    paths: &[PathBuf],
+    executor: &BackgroundExecutor,
+) -> Result<Result<Dropped, TooManyFiles>, Stalled> {
+    let dropped = paths.to_vec();
+    let expand = move |_: &ReadControl| {
         let Expanded {
             mut files,
             problems,
-        } = folders::expand(paths, MAX_FOLDER_FILES, None)?;
+        } = folders::expand(dropped, MAX_FOLDER_FILES, None)?;
 
         files.retain(|path| path.is_file());
         files.sort_by(|a, b| crate::natural_sort::natural_path_cmp(a, b));
@@ -2175,7 +2228,24 @@ fn resolve_dropped(paths: Vec<PathBuf>, cx: &App) -> Task<Result<Dropped, TooMan
             files: files.into_iter().map(ResolvedFile::new).collect(),
             problems,
         })
-    })
+    };
+
+    read_in_slot(paths, ReadKind::Check, executor, || {}, expand).await
+}
+
+fn show_drop_not_responding(paths: &[PathBuf], window: &mut Window, cx: &mut App) {
+    info!(
+        paths = paths.len(),
+        "What was dropped is on something that isn't responding"
+    );
+
+    let names = paths
+        .iter()
+        .map(|path| isolate(&display_file_name(path)))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    Notice::warning(translate!("drop-not-responding", { "files" => names })).show(window, cx);
 }
 
 fn show_folder_problems(problems: &[FolderError], window: &mut Window, cx: &mut App) {
@@ -2244,15 +2314,16 @@ mod tests {
     };
     use crate::commands::actions::{ChooseEncoding, CloseActiveTab, OpenInTextEditor, SearchAllFiles};
     use crate::controls::display_file_name;
+    use crate::log_read::held;
     use crate::search::all_files::AllFilesSearch;
     use crate::search::pane::{SavedResults, SavedSearch, SearchPane};
     use crate::session::file_session_panel::{FileSessionPanel, SavedTab};
     use crate::session::text_editor::stand_in;
     use crate::session_state::{SavedWindow, SessionStore};
     use crate::style::SEARCH_PANE_HEIGHT;
-    use crate::test_support::{assert_controls_are_named, choose_item, menu_items, settle};
-    use gpui_kit::component::Root;
+    use crate::test_support::{assert_controls_are_named, choose_item, menu_items, outlast_stall, settle};
     use gpui_kit::component::dock::{DockPlacement, panel_handle};
+    use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::prelude::*;
     use gpui_kit::{Focusable as _, TestAppContext};
     use rstest::rstest;
@@ -3450,5 +3521,49 @@ mod tests {
         cx.dispatch_action(OpenInTextEditor);
         cx.run_until_parked();
         assert_eq!(notifications(cx), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_file_that_does_not_respond_keeps_no_others_from_opening(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["open.log"]);
+        let paths = ["dead.log", "fine.log"].map(|name| tmp.path().join(name));
+        for path in &paths {
+            std::fs::write(path, "one\n").expect("write the log");
+        }
+
+        held::stop_responding(&paths[0]);
+        app.update_in(cx, |_, window, cx| {
+            WatchTower::open_files(paths.to_vec(), window, cx);
+        });
+
+        settle(cx);
+        settle(cx);
+        app.read_with(cx, |app, cx| {
+            let open: Vec<_> = app
+                .open_sessions
+                .iter()
+                .map(|session| session.read(cx).line_count(cx))
+                .collect();
+
+            assert_eq!(open, [1, 0, 1]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn dropping_what_does_not_respond_says_so(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["open.log"]);
+        let folder = tmp.path().join("share");
+        held::stop_responding(&folder);
+        app.update_in(cx, |_, window, cx| {
+            WatchTower::open_dropped(vec![folder.clone()], window, cx);
+        });
+
+        settle(cx);
+        let notices = |cx: &mut gpui_kit::VisualTestContext| cx.update(|window, cx| window.notifications(cx).len());
+        assert_eq!(notices(cx), 0);
+        outlast_stall(cx);
+        assert_eq!(notices(cx), 1);
     }
 }

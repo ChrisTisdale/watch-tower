@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -25,6 +25,7 @@ use std::path::Path;
 use std::time::Duration;
 use watch_tower_config::AppConfig;
 use watch_tower_directories::AppDirectories;
+use watch_tower_tail::STALLED_AFTER;
 
 /// The default settings, saved under `dir` instead of the user's own
 /// configuration.
@@ -44,6 +45,13 @@ pub fn app_state(dir: &Path) -> AppState {
 pub fn settle(cx: &TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
+}
+
+/// Lets so much time pass that reads under way count as stuck.
+pub fn outlast_stall(cx: &TestAppContext) {
+    for _ in 0..=STALLED_AFTER.as_secs() {
+        settle(cx);
+    }
 }
 
 pub fn right_click(cx: &mut VisualTestContext, id: impl Into<ElementId>) {

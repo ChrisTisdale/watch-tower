@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -24,6 +24,7 @@ pub mod file_index;
 pub mod line_copy;
 pub mod line_ends;
 pub mod line_text;
+pub mod log_reads;
 pub mod regular_file;
 pub mod source;
 pub mod tail_state;
@@ -35,6 +36,7 @@ pub use file_index::PagedFileIndex;
 pub use line_copy::{LineCopy, LineCopyError, MAX_COPY_BYTES};
 pub use line_ends::{LineCount, LineEnds};
 pub use line_text::DisplayLine;
+pub use log_reads::{LogReads, ReadControl, ReadGuard, ReadKind, ReadSlot, STALLED_AFTER};
 pub use regular_file::{NotRegularFile, ReadProblem, open_regular_file};
 pub use source::{LogSource, SourceFacts, SourceReader};
 

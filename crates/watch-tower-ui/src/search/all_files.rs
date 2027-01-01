@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -59,6 +59,8 @@ pub enum HighlightEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Status {
     PatternError(String),
+    /// These files have stopped responding; the results are the others' so far.
+    NotResponding(usize, String),
     /// These files couldn't be searched; the results are the others'.
     SomeFailed(usize, String),
     AllFailed(usize, String),
@@ -72,6 +74,14 @@ enum Status {
     Searching,
     /// There is no query.
     Ready,
+}
+
+fn joined_names(files: &[SharedString]) -> String {
+    files
+        .iter()
+        .map(|name| isolate(name))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Debug)]
@@ -317,14 +327,14 @@ impl AllFilesSearch {
             return Status::Searching;
         }
 
+        let unresponsive = searches.unresponsive_files();
+        if !unresponsive.is_empty() {
+            return Status::NotResponding(unresponsive.len(), joined_names(&unresponsive));
+        }
+
         let failed = searches.failed_files();
         if !failed.is_empty() {
-            let names = failed
-                .iter()
-                .map(|name| isolate(name))
-                .collect::<Vec<_>>()
-                .join(", ");
-
+            let names = joined_names(&failed);
             return if failed.len() == searches.file_count() {
                 Status::AllFailed(failed.len(), names)
             } else {
@@ -415,6 +425,10 @@ impl AllFilesSearch {
         let files = self.searches.read(cx).file_count();
         let (text, color) = match self.status(cx) {
             Status::PatternError(error) => (error, danger),
+            Status::NotResponding(count, names) => (
+                translate!("search-files-not-responding", { "count" => count, "files" => names }),
+                warning,
+            ),
             Status::SomeFailed(count, names) => (
                 translate!("search-files-failed", { "count" => count, "files" => names }),
                 warning,
@@ -516,9 +530,10 @@ impl Render for AllFilesSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log_read::held;
     use crate::session::file_buffer::FileBufferModel;
     use crate::session::text_editor::stand_in;
-    use crate::test_support::{choose_item, right_click, settle};
+    use crate::test_support::{choose_item, outlast_stall, right_click, settle};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::io::Write as _;
@@ -904,5 +919,62 @@ mod tests {
             cx.read_from_clipboard().and_then(|item| item.text()),
             Some("b.log:3: Error 3".to_owned())
         );
+    }
+
+    #[gpui_kit::test]
+    fn files_that_do_not_respond_keep_no_others_from_being_searched(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let names: Vec<String> = (0..12).map(|ix| format!("{ix:02}.log")).collect();
+        let files: Vec<_> = names
+            .iter()
+            .map(|name| (name.as_str(), Some("error\n")))
+            .collect();
+
+        let (view, _buffers, cx) = open(cx, tmp.path(), &files, "");
+        let (dead, healthy) = names.split_at(10);
+        for name in dead {
+            held::stop_responding(&tmp.path().join(name));
+        }
+
+        cx.update(|window, cx| window.input("err", cx));
+        outlast_stall(cx);
+        outlast_stall(cx);
+        let found = |names: &[String]| -> Vec<_> { names.iter().map(|name| (name.clone(), 0)).collect() };
+        assert_eq!(shown(&view, cx), found(healthy));
+        assert!(matches!(status(&view, cx), Status::NotResponding(10, _)));
+        assert!(!view.read_with(cx, |view, cx| view.searches.read(cx).is_searching()));
+
+        cx.update(|window, cx| window.input("or", cx));
+        settle(cx);
+        assert_eq!(shown(&view, cx), found(healthy));
+        assert!(
+            matches!(status(&view, cx), Status::NotResponding(10, _)),
+            "it is known from the last search"
+        );
+
+        for name in dead {
+            held::respond(&tmp.path().join(name));
+        }
+
+        settle(cx);
+        settle(cx);
+        assert_eq!(shown(&view, cx), found(&names));
+        assert_eq!(status(&view, cx), Status::LiveOff);
+    }
+
+    #[gpui_kit::test]
+    fn no_matches_in_the_others_is_shown_while_a_file_does_not_respond(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (view, _buffers, cx) = open(cx, tmp.path(), &LOGS, "error 1");
+        assert_eq!(shown(&view, cx), rows(&[("a.log", 1)]));
+        held::stop_responding(&tmp.path().join("b.log"));
+        cx.update(|window, cx| window.input("x", cx));
+        outlast_stall(cx);
+        assert_eq!(shown(&view, cx), rows(&[]), "not the last query's");
+        assert!(matches!(status(&view, cx), Status::NotResponding(1, _)));
+        held::respond(&tmp.path().join("b.log"));
+        settle(cx);
+        settle(cx);
+        assert_eq!(status(&view, cx), Status::NoMatches("error 1x".to_owned()));
     }
 }

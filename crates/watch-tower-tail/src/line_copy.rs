@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -25,6 +25,7 @@
 use crate::decoding_reader::DecodingReader;
 use crate::encoding::TextEncoding;
 use crate::file_index::read_line_capped;
+use crate::log_reads::ReadControl;
 use crate::source::LogSource;
 use snafu::{ResultExt as _, Snafu};
 use std::io::{self, BufReader, Seek, SeekFrom};
@@ -80,14 +81,15 @@ impl LineCopy {
     }
 
     /// Reads each range's lines joined by `\n`, one string per range. Lines
-    /// are whole (not cut for display) and decoded lossily.
+    /// are whole (not cut for display) and decoded lossily. It stops when
+    /// `control` is cancelled.
     ///
     /// # Errors
     /// [`LineCopyError::TooLarge`] once the text would pass `limit` bytes, or
-    /// [`LineCopyError::Io`] if the file can't be read.
-    pub fn read(&self, limit: usize) -> Result<Vec<String>, LineCopyError> {
+    /// [`LineCopyError::Io`] if the file can't be read or the copy was cancelled.
+    pub fn read(&self, limit: usize, control: &ReadControl) -> Result<Vec<String>, LineCopyError> {
         trace!(path = %self.source.path().display(), spans = self.spans.len(), "Reading lines for copy");
-        let mut file = self.source.open().context(IoSnafu)?;
+        let mut file = control.reading(self.source.open().context(IoSnafu)?);
         let mut used = 0usize;
         let mut raw = Vec::new();
         let mut out = Vec::with_capacity(self.spans.len());

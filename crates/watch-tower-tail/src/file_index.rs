@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -25,13 +25,13 @@ use crate::error_field;
 use crate::line_copy::{LineCopy, LineSpan};
 use crate::line_ends::LineEnds;
 use crate::line_text::{DisplayLine, MAX_DISPLAY_LINE_BYTES, trim_line_ending};
+use crate::log_reads::ReadControl;
 use crate::source::{LogSource, SourceReader};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tracing::{debug, trace};
 
 const LINES_PER_PAGE: usize = 64;
@@ -185,36 +185,6 @@ impl ScanCursor {
     }
 }
 
-/// Shared with a running scan, to stop it and to tell a slow scan from one
-/// that is stuck in a read.
-#[derive(Debug, Default)]
-pub struct ScanControl {
-    cancelled: AtomicBool,
-    bytes_read: AtomicU64,
-}
-
-impl ScanControl {
-    /// Stops the scan at its next read.
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-    }
-
-    /// How many bytes the scan has read so far.
-    #[must_use]
-    pub fn bytes_read(&self) -> u64 {
-        self.bytes_read.load(Ordering::Relaxed)
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-    }
-
-    pub(super) fn add_read(&self, bytes: usize) {
-        self.bytes_read
-            .fetch_add(super::to_offset(bytes), Ordering::Relaxed);
-    }
-}
-
 /// The result of a scan, applied to the index with [`PagedFileIndex::apply_scan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanDelta {
@@ -325,12 +295,14 @@ struct PageStamp {
 impl PageRequest {
     /// Reads the pages through `file`, opening the path first if it is `None`.
     /// The handle is kept for the next request; it is dropped after an error,
-    /// so the next request opens the file again.
+    /// so the next request opens the file again. It stops when `control` is
+    /// cancelled.
     ///
     /// # Errors
-    /// Returns [`io::Error`] if the file can't be opened, positioned or read.
-    pub fn read(&self, file: &mut Option<SourceReader>) -> io::Result<PageLoad> {
-        let result = self.read_with(file);
+    /// Returns [`io::Error`] if the file can't be opened, positioned or read,
+    /// or if the read was cancelled.
+    pub fn read(&self, file: &mut Option<SourceReader>, control: &ReadControl) -> io::Result<PageLoad> {
+        let result = self.read_with(file, control);
         if result.is_err() {
             *file = None;
         }
@@ -338,18 +310,19 @@ impl PageRequest {
         result
     }
 
-    fn read_with(&self, file: &mut Option<SourceReader>) -> io::Result<PageLoad> {
+    fn read_with(&self, file: &mut Option<SourceReader>, control: &ReadControl) -> io::Result<PageLoad> {
         let file = match file {
             Some(file) => file,
             None => file.insert(self.source.open()?),
         };
 
+        let mut file = control.reading(file);
         let mut pages = Vec::with_capacity(self.pages.len());
         for &(page_ix, start_byte) in &self.pages {
             trace!(path = %self.source.path().display(), page_ix, start_byte, "Loading page from disk");
             pages.push((
                 page_ix,
-                PagedFileIndex::read_page_from_file(file, self.encoding, start_byte)?,
+                PagedFileIndex::read_page_from_file(&mut file, self.encoding, start_byte)?,
             ));
         }
 
@@ -511,7 +484,7 @@ impl PagedFileIndex {
     /// # Errors
     /// Returns [`io::Error`] if opening, seeking, or reading fails.
     pub fn scan_new_bytes(&mut self) -> io::Result<bool> {
-        let delta = Self::scan(&self.scan_cursor(), &ScanControl::default())?;
+        let delta = Self::scan(&self.scan_cursor(), &ReadControl::default())?;
         Ok(self.apply_scan(delta))
     }
 
@@ -548,13 +521,14 @@ impl PagedFileIndex {
     /// # Errors
     /// Returns [`io::Error`] if opening, seeking, or reading fails, or if the
     /// scan was cancelled.
-    pub fn scan(cursor: &ScanCursor, control: &ScanControl) -> io::Result<ScanDelta> {
+    pub fn scan(cursor: &ScanCursor, control: &ReadControl) -> io::Result<ScanDelta> {
         let path = cursor.path();
         trace!(path = %path.display(), indexed_bytes = cursor.indexed_bytes, "Scanning for new file bytes");
         let file = super::open_regular_file(path).inspect_err(
             |err| trace!(path = %path.display(), error = error_field(err), "Couldn't open the file to scan it"),
         )?;
 
+        control.check()?;
         let file_len = file.metadata()?.len();
         let identity = file_identity(&file);
         Self::scan_file(cursor, file, file_len, identity, control)
@@ -565,7 +539,7 @@ impl PagedFileIndex {
         mut file: File,
         file_len: u64,
         identity: Option<FileIdentity>,
-        control: &ScanControl,
+        control: &ReadControl,
     ) -> io::Result<ScanDelta> {
         let path = cursor.path();
         let replaced = matches!((cursor.identity, identity), (Some(known), Some(current)) if known != current);
@@ -644,10 +618,7 @@ impl PagedFileIndex {
         let mut line_start = scan_start;
         // Only newline positions are recorded, so memory use does not depend on line length.
         loop {
-            if control.is_cancelled() {
-                return Err(io::Error::other("scan cancelled"));
-            }
-
+            control.check()?;
             let chunk = reader.fill_buf()?;
             if chunk.is_empty() {
                 break;
@@ -918,13 +889,15 @@ impl PagedFileIndex {
 
     #[cfg(test)]
     fn load_page(&mut self, page_ix: usize) -> io::Result<()> {
-        let load = self.page_request([page_ix]).read(&mut None)?;
+        let load = self
+            .page_request([page_ix])
+            .read(&mut None, &ReadControl::default())?;
         self.insert_pages(load);
         Ok(())
     }
 
     fn read_page_from_file(
-        file: &mut SourceReader,
+        file: &mut (impl Read + Seek),
         encoding: TextEncoding,
         start_byte: u64,
     ) -> io::Result<Vec<DisplayLine>> {
@@ -1016,7 +989,7 @@ mod tests {
 
         let picked = index
             .line_copy([0..1, 64..66, 2499..2600])
-            .read(MAX_COPY_BYTES)
+            .read(MAX_COPY_BYTES, &ReadControl::default())
             .expect("read copy");
 
         assert_eq!(
@@ -1028,7 +1001,9 @@ mod tests {
             ]
         );
         assert!(matches!(
-            index.line_copy(std::iter::once(0..2500)).read(1000),
+            index
+                .line_copy(std::iter::once(0..2500))
+                .read(1000, &ReadControl::default()),
             Err(LineCopyError::TooLarge { limit: 1000 })
         ));
     }
@@ -1055,7 +1030,7 @@ mod tests {
         let mut file = None;
         let load = index
             .page_request([0, 1, 9])
-            .read(&mut file)
+            .read(&mut file, &ReadControl::default())
             .expect("read pages");
 
         assert!(file.is_some(), "the handle is kept for the next read");
@@ -1077,7 +1052,7 @@ mod tests {
         // first page can't change without a reset, so it is kept.
         let load = index
             .page_request([0, 1])
-            .read(&mut file)
+            .read(&mut file, &ReadControl::default())
             .expect("read pages");
 
         OpenOptions::new()
@@ -1089,7 +1064,10 @@ mod tests {
         assert!(index.scan_new_bytes().expect("scan"));
         assert_eq!(index.insert_pages(load), 1);
 
-        let load = index.page_request([0]).read(&mut file).expect("read pages");
+        let load = index
+            .page_request([0])
+            .read(&mut file, &ReadControl::default())
+            .expect("read pages");
         fs::write(&temp.path, "new\n").expect("truncate");
         assert!(index.scan_new_bytes().expect("scan"));
         assert_eq!(index.insert_pages(load), 0);
@@ -1157,7 +1135,10 @@ mod tests {
             vec!["rewritten", "with more lines", "extra"]
         );
         assert_eq!(
-            index.line_copy([0..1, 2..3]).read(MAX_COPY_BYTES).unwrap(),
+            index
+                .line_copy([0..1, 2..3])
+                .read(MAX_COPY_BYTES, &ReadControl::default())
+                .unwrap(),
             vec!["rewritten", "extra"]
         );
     }
@@ -1172,7 +1153,7 @@ mod tests {
                 file,
                 file_len,
                 identity,
-                &ScanControl::default(),
+                &ReadControl::default(),
             )
             .unwrap();
             index.apply_scan(delta)
@@ -1237,7 +1218,10 @@ mod tests {
                     "{encoding:?} in writes of {step}"
                 );
                 assert_eq!(
-                    index.line_copy([0..2, 4..5]).read(MAX_COPY_BYTES).unwrap(),
+                    index
+                        .line_copy([0..2, 4..5])
+                        .read(MAX_COPY_BYTES, &ReadControl::default())
+                        .unwrap(),
                     ["INFO café\n日本語 🚀", "end"],
                     "{encoding:?} in writes of {step}"
                 );

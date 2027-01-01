@@ -26,12 +26,11 @@ use grep::regex::{RegexMatcher, RegexMatcherBuilder};
 use grep::searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use snafu::Snafu;
 use std::io::{self, BufRead as _, BufReader, Read, Seek as _, SeekFrom};
-use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{debug, trace};
 use watch_tower_config::MatchOptions;
 use watch_tower_tail::encoding::read_start;
 use watch_tower_tail::line_text::{DisplayLine, cap_line, trim_line_ending};
-use watch_tower_tail::{DecodingReader, EncodingChoice, LineEnds, LogSource};
+use watch_tower_tail::{DecodingReader, EncodingChoice, LineEnds, LogSource, ReadControl};
 
 const SEARCH_HEAP_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -227,20 +226,15 @@ pub struct SearchMatch {
     pub truncated: bool,
 }
 
-struct TrackingReader<'a, R> {
+struct TrackingReader<R> {
     inner: R,
-    cancel: &'a AtomicBool,
     line_ends: LineEnds,
     complete_lines: usize,
     end_byte: u64,
 }
 
-impl<R: Read> Read for TrackingReader<'_, R> {
+impl<R: Read> Read for TrackingReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.cancel.load(Ordering::Relaxed) {
-            return Err(io::Error::other("search cancelled"));
-        }
-
         let n = self.inner.read(buf)?;
         let found = self.line_ends.count(&buf[..n]);
         self.complete_lines += found.lines;
@@ -423,11 +417,11 @@ impl Sink for LossyLineSink<'_> {
 /// lines from its line index.
 ///
 /// A final line without a newline is searched as it is, and again by the next
-/// search, which resumes from [`SearchProgress::end_byte`]. Setting `cancel`
-/// stops the search.
+/// search, which resumes from [`SearchProgress::end_byte`]. The search stops
+/// when `control` is cancelled.
 ///
 /// # Errors
-/// Returns [`SearchError::Cancelled`] if `cancel` was set,
+/// Returns [`SearchError::Cancelled`] if it was cancelled,
 /// [`SearchError::InvalidPattern`] if the pattern does not compile, or
 /// [`SearchError::Failed`] if `source` cannot be read.
 pub fn search_file_from(
@@ -437,7 +431,7 @@ pub fn search_file_from(
     options: &MatchOptions,
     start: &SearchStart,
     limit: usize,
-    cancel: &AtomicBool,
+    control: &ReadControl,
 ) -> Result<SearchProgress, SearchError> {
     if query.is_empty() || limit == 0 {
         return Ok(SearchProgress {
@@ -453,17 +447,24 @@ pub fn search_file_from(
     let path = source.path();
     trace!(path = %path.display(), %options, start.byte, start.line, "Searching the file");
     let query_matcher = build_matcher(options, query)?;
-    let mut file = source.open().map_err(|err| SearchError::io(&err))?;
+    let stopped = |err: io::Error| {
+        if control.is_cancelled() {
+            debug!(path = %path.display(), elapsed = ?started.elapsed(), "Search cancelled");
+            SearchError::Cancelled
+        } else {
+            SearchError::io(&err)
+        }
+    };
+
+    let mut file = control.reading(source.open().map_err(stopped)?);
     let encoding = read_start(&mut file)
         .map(|start| encoding.resolve(&start))
-        .map_err(|err| SearchError::io(&err))?;
+        .map_err(stopped)?;
 
-    file.seek(SeekFrom::Start(start.byte))
-        .map_err(|err| SearchError::io(&err))?;
+    file.seek(SeekFrom::Start(start.byte)).map_err(stopped)?;
 
     let tracking = TrackingReader {
         inner: file,
-        cancel,
         line_ends: LineEnds::new(encoding, start.byte),
         complete_lines: 0,
         end_byte: start.byte,
@@ -489,13 +490,9 @@ pub fn search_file_from(
         query: &query_matcher,
     };
 
-    let result = searcher.search_reader(LineMatcher::new(&query_matcher), &mut reader, &mut sink);
-    if cancel.load(Ordering::Relaxed) {
-        debug!(path = %path.display(), elapsed = ?started.elapsed(), "Search cancelled");
-        return Err(SearchError::Cancelled);
-    }
-
-    result.map_err(|err| SearchError::io(&err))?;
+    searcher
+        .search_reader(LineMatcher::new(&query_matcher), &mut reader, &mut sink)
+        .map_err(stopped)?;
 
     let limit_reached = sink.matches.len() >= limit;
     let skipped_text = reader.skipped;
@@ -564,7 +561,7 @@ mod tests {
             &options,
             &SearchStart::BEGINNING,
             MAX_SEARCH_RESULTS,
-            &AtomicBool::new(false),
+            &ReadControl::default(),
         )
         .map(|progress| progress.matches)
     }
@@ -590,7 +587,7 @@ mod tests {
             options,
             &SearchStart { byte, line },
             MAX_SEARCH_RESULTS,
-            &AtomicBool::new(false),
+            &ReadControl::default(),
         )
         .expect("search")
     }
@@ -667,7 +664,7 @@ mod tests {
                 &MatchOptions::default(),
                 &SearchStart::BEGINNING,
                 MAX_SEARCH_RESULTS,
-                &AtomicBool::new(false),
+                &ReadControl::default(),
             )
             .expect("search")
             .matches
@@ -809,6 +806,8 @@ mod tests {
     fn cancelled_search_reports_cancellation() {
         let temp = temp_log("cancel");
         fs::write(&temp.path, "error\n").expect("write log");
+        let control = ReadControl::default();
+        control.cancel();
         let result = search_file_from(
             &temp.path.as_path().into(),
             EncodingChoice::Detect,
@@ -816,7 +815,7 @@ mod tests {
             &MatchOptions::default(),
             &SearchStart::BEGINNING,
             MAX_SEARCH_RESULTS,
-            &AtomicBool::new(true),
+            &control,
         );
 
         assert_eq!(result, Err(SearchError::Cancelled));
@@ -833,7 +832,7 @@ mod tests {
             &MatchOptions::default(),
             &SearchStart::BEGINNING,
             2,
-            &AtomicBool::new(false),
+            &ReadControl::default(),
         )
         .expect("search");
 

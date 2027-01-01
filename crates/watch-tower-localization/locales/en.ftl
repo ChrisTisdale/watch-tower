@@ -69,6 +69,7 @@ notice-dismiss = Dismiss
 window-title-file = { $file } — { -product-name }
 tab-close-tooltip = Close { $name }
 folder-no-files = Couldn't find any files to open in { $folders }
+drop-not-responding = Couldn't open { $files } because the drive or network share isn't responding. Try again once it is available.
 folder-too-many-files-title = Too many files to open
 folder-too-many-files = The folders you chose have { $count } files, and at most { $limit } can be opened at once. None were opened.
 move-tab-failed = Couldn't open a new window
@@ -115,6 +116,8 @@ log-row-label-loading = Loading, line { $line }
 file-read-error = Can't read { $name }: { $error }
 file-read-error-retry-hint = { -product-name } will read it again when it changes.
 file-read-retry = Retry
+file-not-responding = { $name } isn't responding
+file-not-responding-hint = The drive or network share it's on may be unavailable. { -product-name } keeps trying, and the other tabs aren't affected.
 file-not-regular = not a regular file
 file-error-permission = permission denied
 file-error-not-found = file not found. It will open when it's created
@@ -466,6 +469,7 @@ status-lines = { $count ->
    *[other] { $count } lines
 }
 status-indexing = Indexing…
+status-not-responding = Not responding
 status-search = Search: { $mode }
 status-indexing-size = Indexing { $size }…
 status-encoding = Encoding: { $name }
@@ -551,6 +555,7 @@ search-match-position = { $current } of { $count }
 search-match-position-limit = { $current } of { $count }+
 search-match-new = +{ $count } new
 search-error = Search failed. Check the search expression and file, or consult the logs for details.
+search-not-responding = { $file } isn’t responding. The search will finish once it does.
 search-pattern-error-at = { $message } at position { $position }
 search-no-matches = No matches for “{ $query }”
 search-live-off = Live search is off. New lines aren’t searched.
@@ -582,6 +587,10 @@ search-out-of-date-files = { $count ->
    *[other] { $count } files changed since this search. Press Enter to search again.
 }
 search-limit-note-files = Showing { $count } matches, shared between the files. Narrow the query to see the rest.
+search-files-not-responding = { $count ->
+    [one] { $files } isn’t responding. Its results will be added once it does.
+   *[other] { $count } files aren’t responding: { $files }. Their results will be added once they do.
+}
 search-files-failed = { $count ->
     [one] Couldn’t search { $files }
    *[other] Couldn’t search { $count } files: { $files }
