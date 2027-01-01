@@ -30,7 +30,7 @@ use crate::commands::actions::{
     MoveTabRight, MoveTabToNewWindow, NextTab, OpenFile, OpenInTextEditor, OpenRecentFile, PreviousTab,
     RemoveRecentFile, SearchAllFiles, ToggleTailFollow,
 };
-use crate::controls::display_path;
+use crate::controls::{display_file_name, display_path};
 use crate::notice::{Notice, NoticeTimeout};
 use crate::pointer_exit;
 use crate::search::all_files::{AllFilesSearch, Dismissed, HighlightEvent};
@@ -68,14 +68,20 @@ use std::rc::Rc;
 use std::time::Duration;
 use tracing::{debug, error, info, trace};
 use watch_tower_config::error_field;
-use watch_tower_config::{OpenFilesIn, Toggle};
+use watch_tower_config::{ConfigLoadProblem, OpenFilesIn, Toggle};
+use watch_tower_ipc::MAX_FOLDER_FILES;
 use watch_tower_localization::{isolate, translate};
+use watch_tower_paths::folders::{self, Expanded, FolderError, TooManyFiles};
+use watch_tower_text::escape_controls;
 
 /// How long the window must stay still after a move or resize before its
 /// geometry is saved, so a drag writes the session file once, not every frame.
 const SAVE_BOUNDS_DEBOUNCE: Duration = Duration::from_millis(500);
 
 const CONFIG_NOTICE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most unreadable settings a notice names. Its details have them all.
+const MAX_SETTINGS_NAMED: usize = 3;
 
 /// How long the window waits at startup for its files' paths to resolve. Local
 /// files take far less; a network file that takes longer opens unresolved.
@@ -93,18 +99,16 @@ impl StartupFiles {
     #[must_use]
     pub fn new(paths: Vec<PathBuf>, cx: &App) -> Self {
         Self {
-            resolving: resolve_files(paths.clone(), false, cx),
+            resolving: resolve_files(paths.clone(), cx),
             paths,
         }
     }
 
-    /// Like [`Self::new`], but leaves out paths that aren't files, such as
-    /// dropped folders.
     #[must_use]
-    pub fn files_only(paths: Vec<PathBuf>, cx: &App) -> Self {
+    pub fn resolved(files: Vec<ResolvedFile>) -> Self {
         Self {
-            resolving: resolve_files(paths.clone(), true, cx),
-            paths,
+            paths: files.iter().map(|file| file.path.clone()).collect(),
+            resolving: Task::ready(files),
         }
     }
 
@@ -142,6 +146,13 @@ pub struct ResolvedFile {
 }
 
 impl ResolvedFile {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            key: file_key(&path),
+            path,
+        }
+    }
+
     /// Files whose paths took too long to resolve, by the paths given.
     #[must_use]
     pub fn unresolved(paths: Vec<PathBuf>) -> Vec<Self> {
@@ -736,16 +747,12 @@ impl WatchTower {
             return;
         };
 
-        let message = problem.moved_to.as_ref().map_or_else(
-            || translate!("config-load-error"),
-            |moved_to| translate!("config-load-error-moved", { "file" => isolate(&display_path(moved_to)) }),
-        );
-
+        let (title, message) = config_problem_text(&problem);
         let notice = Notice::warning(message)
-            .with_title(translate!("config-load-error-title"))
+            .with_title(title)
             .with_details(problem.error)
             .with_timeout(NoticeTimeout::After(CONFIG_NOTICE_TIMEOUT))
-            .when_some(problem.moved_to, |notice, path| {
+            .when_some(problem.backup, |notice, path| {
                 let label = if cfg!(target_os = "macos") {
                     translate!("config-load-error-reveal")
                 } else {
@@ -852,7 +859,7 @@ impl WatchTower {
 
     fn resolve_key(session: &Entity<FileSessionPanel>, path: PathBuf, cx: &Context<Self>) {
         let id = session.entity_id();
-        let resolving = resolve_files(vec![path], false, cx);
+        let resolving = resolve_files(vec![path], cx);
         cx.spawn(async move |this, cx| {
             let resolved = resolving.await;
             let updated = this.update(cx, |this, _| {
@@ -896,35 +903,49 @@ impl WatchTower {
         self.open_sessions.push(session);
     }
 
-    /// Opens dropped files here, or in a new window if the settings say so and
-    /// this one already has tabs.
-    fn open_dropped(&self, paths: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
-        let in_new_window = match AppState::config(cx).windows.open_files_in {
-            OpenFilesIn::NewTab => false,
-            OpenFilesIn::NewWindow => !self.open_sessions.is_empty(),
-        };
+    /// Opens dropped files, and the files of dropped folders, here, or in a new
+    /// window if the settings say so and this one already has tabs.
+    fn open_dropped(paths: Vec<PathBuf>, window: &Window, cx: &Context<Self>) {
+        let resolving = resolve_dropped(paths, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let dropped = resolving.await;
+            let updated = this.update_in(cx, |this, window, cx| match dropped {
+                Ok(Dropped { files, problems }) => {
+                    if !problems.is_empty() {
+                        show_folder_problems(&problems, window, cx);
+                    }
 
-        if in_new_window {
-            info!(count = paths.len(), "Opening dropped files in a new window");
-            // This window is still handling the drop, and the new one is placed
-            // next to it.
-            cx.defer(move |cx| {
-                let files = StartupFiles::files_only(paths, cx);
-                main_windows::open(files, cx);
+                    let in_new_window = match AppState::config(cx).windows.open_files_in {
+                        OpenFilesIn::NewTab => false,
+                        OpenFilesIn::NewWindow => !this.open_sessions.is_empty(),
+                    };
+
+                    if files.is_empty() {
+                        debug!("Nothing that was dropped can be opened");
+                    } else if in_new_window {
+                        info!(count = files.len(), "Opening dropped files in a new window");
+                        // The new window is placed next to this one.
+                        cx.defer(move |cx| main_windows::open(StartupFiles::resolved(files), cx));
+                    } else {
+                        this.open_resolved_files(files, window, cx);
+                    }
+                }
+                Err(TooManyFiles { count, .. }) => main_windows::show_too_many_files(count, window, cx),
             });
-        } else {
-            Self::open_files(paths, true, window, cx);
-        }
+
+            if updated.is_err() {
+                trace!("Window closed before dropped files were resolved");
+            }
+        })
+        .detach();
     }
 
-    pub fn open_files(paths: Vec<PathBuf>, only_files: bool, window: &Window, cx: &Context<Self>) {
-        let resolving = resolve_files(paths, only_files, cx);
+    pub fn open_files(paths: Vec<PathBuf>, window: &Window, cx: &Context<Self>) {
+        let resolving = resolve_files(paths, cx);
         cx.spawn_in(window, async move |this, cx| {
             let resolved = resolving.await;
             let updated = this.update_in(cx, |this, window, cx| {
-                for ResolvedFile { path, key } in resolved {
-                    this.open_resolved(path, key, window, cx);
-                }
+                this.open_resolved_files(resolved, window, cx);
             });
 
             if updated.is_err() {
@@ -1195,7 +1216,7 @@ impl WatchTower {
         panels
             .iter()
             .filter_map(|panel| self.session_of(*panel))
-            .map(|session| crate::controls::display_file_name(session.read(cx).path()))
+            .map(|session| display_file_name(session.read(cx).path()))
             .collect()
     }
 
@@ -2009,10 +2030,8 @@ impl Render for WatchTower {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                let mut paths = paths.paths().to_vec();
-                paths.sort_by(|a, b| crate::natural_sort::natural_path_cmp(a, b));
-                this.open_dropped(paths, window, cx);
+            .on_drop(cx.listener(|_this, paths: &ExternalPaths, window, cx| {
+                Self::open_dropped(paths.paths().to_vec(), window, cx);
             }))
             .on_action(cx.listener(|_this, _: &OpenFile, window, cx| {
                 open_file_dialog(cx.weak_entity(), window.window_handle(), cx);
@@ -2022,7 +2041,7 @@ impl Render for WatchTower {
             }))
             .on_action(|_: &About, window, cx| crate::app::about_dialog::open(window, cx))
             .on_action(cx.listener(|_this, action: &OpenRecentFile, window, cx| {
-                Self::open_files(vec![action.path.clone()], false, window, cx);
+                Self::open_files(vec![action.path.clone()], window, cx);
             }))
             .on_action(cx.listener(|this, action: &RemoveRecentFile, _, cx| {
                 this.session
@@ -2081,19 +2100,108 @@ fn file_key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The title and the message of the notice for `problem`.
+fn config_problem_text(problem: &ConfigLoadProblem) -> (String, String) {
+    let backup = problem
+        .backup
+        .as_ref()
+        .map(|path| isolate(&display_path(path)));
+
+    if problem.unreadable.is_empty() {
+        let message = backup.map_or_else(
+            || translate!("config-load-error"),
+            |file| translate!("config-load-error-moved", { "file" => file }),
+        );
+
+        return (translate!("config-load-error-title"), message);
+    }
+
+    let count = problem.unreadable.len();
+    let settings = problem
+        .unreadable
+        .iter()
+        .take(MAX_SETTINGS_NAMED)
+        .map(|setting| isolate(&escape_controls(&setting.name)))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let settings = if count > MAX_SETTINGS_NAMED {
+        format!("{settings}, …")
+    } else {
+        settings
+    };
+
+    let message = backup.map_or_else(
+        || translate!("config-settings-unreadable", { "count" => count, "settings" => settings.clone() }),
+        |file| {
+            translate!("config-settings-unreadable-backup", {
+                "count" => count,
+                "settings" => settings.clone(),
+                "file" => file,
+            })
+        },
+    );
+
+    (
+        translate!("config-settings-unreadable-title", { "count" => count }),
+        message,
+    )
+}
+
 /// Finds the files' keys in the background, as a file on an unreachable
 /// network share can block for a long time.
-pub fn resolve_files(paths: Vec<PathBuf>, only_files: bool, cx: &App) -> Task<Vec<ResolvedFile>> {
+pub fn resolve_files(paths: Vec<PathBuf>, cx: &App) -> Task<Vec<ResolvedFile>> {
+    cx.background_executor()
+        .spawn(async move { paths.into_iter().map(ResolvedFile::new).collect() })
+}
+
+/// What was dropped on a window.
+#[derive(Debug)]
+struct Dropped {
+    files: Vec<ResolvedFile>,
+    problems: Vec<FolderError>,
+}
+
+fn resolve_dropped(paths: Vec<PathBuf>, cx: &App) -> Task<Result<Dropped, TooManyFiles>> {
     cx.background_executor().spawn(async move {
-        paths
-            .into_iter()
-            .filter(|path| !only_files || path.is_file())
-            .map(|path| ResolvedFile {
-                key: file_key(&path),
-                path,
-            })
-            .collect()
+        let Expanded {
+            mut files,
+            problems,
+        } = folders::expand(paths, MAX_FOLDER_FILES, None)?;
+
+        files.retain(|path| path.is_file());
+        files.sort_by(|a, b| crate::natural_sort::natural_path_cmp(a, b));
+        Ok(Dropped {
+            files: files.into_iter().map(ResolvedFile::new).collect(),
+            problems,
+        })
     })
+}
+
+fn show_folder_problems(problems: &[FolderError], window: &mut Window, cx: &mut App) {
+    let names = problems
+        .iter()
+        .map(|problem| isolate(&display_file_name(problem.folder())))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let unreadable = problems
+        .iter()
+        .filter(|problem| matches!(problem, FolderError::Read { .. }))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    info!(
+        folders = problems.len(),
+        "Dropped folders without files to open"
+    );
+
+    Notice::warning(translate!("folder-no-files", { "folders" => names }))
+        .when(!unreadable.is_empty(), |notice| {
+            notice.with_details(unreadable)
+        })
+        .show(window, cx);
 }
 
 fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindowHandle, cx: &App) {
@@ -2115,7 +2223,7 @@ fn open_file_dialog(watch_tower: WeakEntity<WatchTower>, window_handle: AnyWindo
         debug!(count = paths.len(), "Files chosen in the file dialog");
         if let Err(err) = cx.update_window(window_handle, |_, window, cx| {
             if let Err(err) = watch_tower.update(cx, |_, cx| {
-                WatchTower::open_files(paths, false, window, cx);
+                WatchTower::open_files(paths, window, cx);
             }) {
                 debug!(error = error_field(&*err), "Couldn't open the chosen files");
             }
@@ -2465,6 +2573,87 @@ mod tests {
         assert_eq!(open_names(&app, cx), ["a.log", "c9.log", "c10.log"]);
         assert_eq!(tab_order(cx), ["a.log", "c9.log", "c10.log"]);
         assert_eq!(selected_tab(cx), Some(2), "the last one opened is shown");
+    }
+
+    fn drop_paths(cx: &mut gpui_kit::VisualTestContext, paths: Vec<std::path::PathBuf>) {
+        let position = cx.update(|window, _| {
+            let size = window.viewport_size();
+            gpui_kit::point(size.width / 2.0, size.height / 2.0)
+        });
+
+        cx.simulate_event(gpui_kit::FileDropEvent::Entered {
+            position,
+            paths: gpui_kit::ExternalPaths(paths.into()),
+        });
+
+        cx.simulate_event(gpui_kit::FileDropEvent::Submit { position });
+        cx.run_until_parked();
+    }
+
+    fn notice_count(cx: &mut gpui_kit::VisualTestContext) -> usize {
+        use gpui_kit::component::WindowExt as _;
+        cx.update(|window, cx| window.notifications(cx).len())
+    }
+
+    #[test]
+    fn the_notice_names_a_few_of_the_unreadable_settings() {
+        let problem = |names: &[&str]| watch_tower_config::ConfigLoadProblem {
+            error: String::new(),
+            unreadable: names
+                .iter()
+                .map(|name| watch_tower_config::UnreadableSetting {
+                    name: (*name).to_owned(),
+                    error: String::new(),
+                })
+                .collect(),
+            backup: Some("config.toml.bak".into()),
+        };
+
+        let (one_title, one) = super::config_problem_text(&problem(&["search.live"]));
+        assert!(
+            one.contains("search.live") && one.contains("config.toml.bak"),
+            "{one}"
+        );
+        let (many_title, many) = super::config_problem_text(&problem(&["a", "b", "c", "hidden"]));
+        assert!(many.contains('…') && !many.contains("hidden"), "{many}");
+        assert_ne!(one_title, many_title);
+        let (title, _) = super::config_problem_text(&problem(&[]));
+        assert_ne!(title, one_title);
+    }
+
+    #[gpui_kit::test]
+    fn a_dropped_folder_opens_its_files(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log"]);
+        let folder = tmp.path().join("logs");
+        std::fs::create_dir(&folder).expect("create the folder");
+        for name in ["c10.log", "c9.log"] {
+            std::fs::write(folder.join(name), "line\n").expect("write the log");
+        }
+
+        drop_paths(cx, vec![folder]);
+        assert_eq!(open_names(&app, cx), ["a.log", "c9.log", "c10.log"]);
+        assert_eq!(notice_count(cx), 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_dropped_folder_that_opens_nothing_shows_a_notice(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log"]);
+        let (empty, full) = (tmp.path().join("empty"), tmp.path().join("full"));
+        for folder in [&empty, &full] {
+            std::fs::create_dir(folder).expect("create the folder");
+        }
+
+        for ix in 0..=watch_tower_ipc::MAX_FOLDER_FILES {
+            std::fs::write(full.join(format!("{ix}.log")), "").expect("write the log");
+        }
+
+        drop_paths(cx, vec![empty]);
+        assert_eq!(notice_count(cx), 1);
+        drop_paths(cx, vec![full]);
+        assert_eq!(notice_count(cx), 2);
+        assert_eq!(open_names(&app, cx), ["a.log"]);
     }
 
     #[gpui_kit::test]

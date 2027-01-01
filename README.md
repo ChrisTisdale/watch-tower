@@ -1,6 +1,11 @@
 # Watch Tower
 
-A desktop viewer for tailing and searching log files written in rust using GPUI.
+A desktop viewer for tailing and searching log files, for Linux, Windows and macOS. It is written in Rust with GPUI.
+
+- Opens logs larger than memory and follows them as they grow, including when they are emptied or replaced
+- Searches as you type, in one file or all open files, with text or regular expressions
+- Highlights log levels and your own patterns
+- Shows ANSI colors and reads many text encodings
 
 ## Setup
 
@@ -19,3 +24,7 @@ Watch Tower can open files from a terminal with the `watch-tower` command. See [
 ## Text encodings
 
 Logs don't have to be in UTF-8. See [Text encodings](docs/text-encodings.md) for the ones Watch Tower can read, and how to choose one.
+
+## License
+
+Watch Tower is licensed under the [GNU General Public License, version 3 or later](LICENSE.md).

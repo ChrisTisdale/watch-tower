@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -37,7 +37,7 @@ pub mod scope;
 pub mod server;
 mod wire_path;
 
-pub use wire_path::{from_wire, to_wire};
+pub use wire_path::{from_text, from_wire, to_text, to_wire};
 
 use std::time::Duration;
 

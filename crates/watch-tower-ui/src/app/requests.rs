@@ -72,7 +72,7 @@ fn receive(request: PendingRequest, cx: &mut App) {
     main_windows::request_received(cx);
     let mut paths = request.paths.clone();
     paths.sort_by(|a, b| natural_sort::natural_path_cmp(a, b));
-    let resolving = resolve_files(paths.clone(), false, cx);
+    let resolving = resolve_files(paths.clone(), cx);
     cx.spawn(async move |cx| {
         let executor = cx.background_executor().clone();
         let files = resolving

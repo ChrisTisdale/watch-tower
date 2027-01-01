@@ -56,10 +56,12 @@ pub fn menu_command<V: 'static>(
 
 /// Where a menu opened from the keyboard goes: under the selection if its end
 /// is in view, else under the cursor's row, as far along as the pointer. With
-/// neither in view, it goes at the pointer.
+/// neither in view, it goes at the pointer. `first_row` is the row the list's
+/// first one is.
 pub fn keyboard_menu_position(
     selection: &RowSelection,
     list: &UniformListScrollHandle,
+    first_row: usize,
     columns: &HorizontalScroll,
     row_height: Pixels,
     pointer: Point<Pixels>,
@@ -88,6 +90,7 @@ pub fn keyboard_menu_position(
     [end, selection.cursor]
         .into_iter()
         .flatten()
+        .filter_map(|row| row.checked_sub(first_row))
         .map(|row| point(along, below(row)))
         .find(|position| area.contains(position))
         .unwrap_or_else(|| {

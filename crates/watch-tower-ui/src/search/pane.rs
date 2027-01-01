@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -24,7 +24,7 @@ use crate::search::bar::{self, NewMatches, QueryField, SearchScope};
 use crate::search::file_search::{
     Contents, FileChangeAction, RunningSearch, SearchCursor, SearchResume, file_change_action,
 };
-use crate::search::results::{OpenResult, ResultFile, SearchResultsView};
+use crate::search::results::{Appended, OpenResult, ResultFile, SearchResultsView};
 use crate::session::file_buffer::FileBufferModel;
 use crate::session::log_output_view::{LogOutputView, SearchMatcher};
 use crate::state::AppState;
@@ -42,7 +42,9 @@ use std::time::Duration;
 use tracing::{debug, trace, warn};
 use watch_tower_config::{MatchOptions, Toggle, error_field};
 use watch_tower_localization::{isolate, translate};
-use watch_tower_search::{MAX_SEARCH_RESULTS, SearchError, SearchProgress, SearchStart, search_file_from};
+use watch_tower_search::{
+    MAX_SEARCH_RESULTS, MAX_SEARCHED_LINE_BYTES, SearchError, SearchProgress, SearchStart, search_file_from,
+};
 use watch_tower_tail::{EncodingChoice, LogSource};
 
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -106,6 +108,11 @@ pub fn pattern_error_text(message: &str, column: Option<usize>) -> String {
             })
         },
     )
+}
+
+#[must_use]
+pub fn skipped_text_note() -> String {
+    translate!("search-skipped-text", { "size" => MAX_SEARCHED_LINE_BYTES / (1024 * 1024) })
 }
 
 #[must_use]
@@ -213,14 +220,15 @@ pub enum StatusLine {
     Error(String),
     OutOfDate,
     LiveOff,
+    SkippedText,
     NoMatches(String),
     Limit(usize),
     Scope,
 }
 
 impl StatusLine {
-    /// An error wins, then whether the results may be out of date, then the
-    /// outcome, then the scope.
+    /// An error wins, then whether the results may be out of date or are
+    /// incomplete, then the outcome, then the scope.
     #[must_use]
     pub fn new(
         error: Option<String>,
@@ -229,6 +237,7 @@ impl StatusLine {
         idle: bool,
         count: usize,
         limit_reached: bool,
+        skipped_text: bool,
     ) -> Self {
         if let Some(error) = error {
             return Self::Error(error);
@@ -240,6 +249,7 @@ impl StatusLine {
 
         match freshness {
             Freshness::OutOfDate => Self::OutOfDate,
+            _ if skipped_text => Self::SkippedText,
             Freshness::Paused => Self::LiveOff,
             Freshness::Live if idle && count == 0 => Self::NoMatches(query.to_owned()),
             Freshness::Live if limit_reached => Self::Limit(count),
@@ -695,17 +705,15 @@ impl SearchPane {
             len: self.file_len(cx),
         };
 
-        let appending = resume.is_some();
-        let SearchResume { start, match_count } = resume.unwrap_or(SearchResume {
-            start: SearchStart::BEGINNING,
-            match_count: 0,
-        });
+        let start = resume
+            .as_ref()
+            .map_or(SearchStart::BEGINNING, |resume| resume.start.clone());
 
-        let limit = MAX_SEARCH_RESULTS.saturating_sub(match_count);
+        let limit = MAX_SEARCH_RESULTS.saturating_sub(resume.as_ref().map_or(0, |resume| resume.match_count));
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = Arc::clone(&cancel);
 
-        if appending {
+        if resume.is_some() {
             trace!(path = %source.path().display(), generation, start.byte, "Searching the new lines");
         } else {
             debug!(path = %source.path().display(), %options, generation, "Starting a search");
@@ -739,7 +747,7 @@ impl SearchPane {
                 }
 
                 pane.running = None;
-                pane.apply_outcome(outcome, &query, appending, searched, match_count, cx);
+                pane.apply_outcome(outcome, &query, resume.as_ref(), searched, cx);
 
                 // With live search off this only checks whether the file
                 // changed while searching; it never starts another search.
@@ -771,14 +779,13 @@ impl SearchPane {
         &mut self,
         outcome: Result<SearchProgress, SearchError>,
         query: &str,
-        appending: bool,
+        resume: Option<&SearchResume>,
         searched: Contents,
-        previous_count: usize,
         cx: &mut Context<Self>,
     ) {
         match outcome {
             Ok(progress) => {
-                if appending {
+                if resume.is_some() {
                     trace!(path = %self.source.path().display(), matches = progress.matches.len(), "Search found new matches");
                 } else {
                     debug!(
@@ -789,6 +796,7 @@ impl SearchPane {
                     );
                 }
 
+                let skipped_before = resume.is_some() && self.skipped_text();
                 self.error = None;
                 self.searched_query = Some(query.to_owned());
                 self.cursor = Some(SearchCursor {
@@ -796,19 +804,19 @@ impl SearchPane {
                     content_generation: searched.generation,
                     end_byte: progress.end_byte,
                     end_line: progress.end_line,
-                    match_count: previous_count + progress.matches.len(),
+                    match_count: resume.map_or(0, |resume| resume.match_count) + progress.settled_matches(),
                     limit_reached: progress.limit_reached,
+                    skipped_text: progress.skipped_text || skipped_before,
                     file_len: searched.len,
                 });
 
                 let file = self.buffer.entity_id();
-                if appending {
-                    if !progress.matches.is_empty() {
-                        let added = progress.matches.len();
-                        let followed = self.results_view.update(cx, |view, cx| {
-                            view.append_matches(file, progress.matches, cx)
-                        });
+                if let Some(resume) = resume {
+                    let Appended { added, followed } = self.results_view.update(cx, |view, cx| {
+                        view.append_matches(file, resume.start.line, progress.matches, cx)
+                    });
 
+                    if added > 0 {
                         if followed {
                             self.new_matches.clear();
                         } else {
@@ -843,6 +851,12 @@ impl SearchPane {
                 self.set_error(QueryError::Failed, cx);
             }
         }
+    }
+
+    fn skipped_text(&self) -> bool {
+        self.cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.skipped_text)
     }
 
     fn error_text(&self) -> Option<String> {
@@ -933,6 +947,7 @@ impl SearchPane {
             self.running.is_none(),
             results.len(),
             self.cursor.as_ref().is_some_and(|c| c.limit_reached),
+            self.skipped_text(),
         );
 
         let (text, color) = match status {
@@ -942,6 +957,10 @@ impl SearchPane {
             ),
             StatusLine::OutOfDate => (
                 translate!("search-out-of-date"),
+                ensure_contrast(theme.warning, theme.tab_bar, MIN_TEXT_CONTRAST),
+            ),
+            StatusLine::SkippedText => (
+                skipped_text_note(),
                 ensure_contrast(theme.warning, theme.tab_bar, MIN_TEXT_CONTRAST),
             ),
             StatusLine::LiveOff => (translate!("search-live-off"), muted),
@@ -1009,6 +1028,7 @@ mod tests {
             end_line: 10,
             match_count: 3,
             limit_reached,
+            skipped_text: false,
             file_len: Some(len),
         }
     }
@@ -1109,6 +1129,98 @@ mod tests {
             pane.toggle_tail_results(cx);
             assert!(pane.is_live() && !pane.is_tailing_results(cx));
         });
+    }
+
+    #[gpui_kit::test]
+    fn loading_lines_of_an_unchanged_file_starts_no_search(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, format!("panic\n{}", "line\n".repeat(200_000))).expect("write file");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(tmp.path()));
+        });
+
+        let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
+        let (pane, cx) =
+            cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+
+        pane.update_in(cx, |pane, window, cx| {
+            pane.set_live(Toggle::On, cx);
+            pane.query_input
+                .update(cx, |input, cx| input.set_value("panic", window, cx));
+
+            pane.start_search(None, cx);
+        });
+
+        let searches = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, _| pane.search_generation)
+        };
+
+        let before = searches(cx);
+        let updates = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = std::rc::Rc::clone(&updates);
+        let _subscription = cx.update(|_, cx| cx.observe(&buffer, move |_, _| counted.set(counted.get() + 1)));
+        for first in [50_000, 100_000, 150_000] {
+            buffer.update(cx, |buffer, cx| {
+                buffer.display_lines(first..first + 10, cx);
+            });
+
+            assert_eq!(searches(cx), before);
+        }
+
+        assert!(updates.get() >= 3, "the lines were loaded");
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open the log");
+
+        std::io::Write::write_all(&mut log, b"more\n").expect("write file");
+        assert!(searches(cx) > before, "new lines are searched");
+    }
+
+    #[gpui_kit::test]
+    fn a_line_still_being_written_is_found_and_listed_once(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "start\npanic: bo").expect("write file");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(tmp.path()));
+        });
+
+        let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
+        let (pane, cx) =
+            cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+
+        pane.update_in(cx, |pane, window, cx| {
+            pane.set_live(Toggle::On, cx);
+            pane.query_input
+                .update(cx, |input, cx| input.set_value("panic", window, cx));
+
+            pane.start_search(None, cx);
+        });
+
+        cx.run_until_parked();
+        let state = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, cx| {
+                (pane.results_view.read(cx).shown(), pane.new_matches.count())
+            })
+        };
+
+        let at = |line: usize| ("app.log".to_owned(), line);
+        assert_eq!(state(cx), (vec![at(1)], 0));
+        for written in ["start\npanic: boom", "start\npanic: boom\n"] {
+            std::fs::write(&path, written).expect("write file");
+            assert_eq!(state(cx), (vec![at(1)], 0), "{written:?}");
+        }
+
+        std::fs::write(&path, "start\npanic: boom\npanic: again").expect("write file");
+        assert_eq!(state(cx), (vec![at(1), at(2)], 1));
     }
 
     #[gpui_kit::test]
@@ -1575,6 +1687,32 @@ mod tests {
     }
 
     #[test]
+    fn live_search_ignores_updates_that_leave_the_file_unchanged() {
+        let searched = cursor(1, 100, false);
+        let read_ahead = SearchCursor {
+            file_len: Some(80),
+            ..cursor(1, 100, false)
+        };
+
+        for cursor in [searched, read_ahead] {
+            let action = |len| {
+                file_change_action(
+                    Toggle::On,
+                    true,
+                    false,
+                    Some(&cursor),
+                    EncodingChoice::Detect,
+                    1,
+                    Some(len),
+                )
+            };
+
+            assert_eq!(action(100), FileChangeAction::Nothing);
+            assert_eq!(action(101), FileChangeAction::Extend);
+        }
+    }
+
+    #[test]
     fn choosing_an_encoding_searches_again_even_with_live_search_off() {
         let c = cursor(1, 100, false);
         let chosen = EncodingChoice::Use(TextEncoding::Utf16Le);
@@ -1695,33 +1833,39 @@ mod tests {
     fn status_line_puts_errors_first_then_staleness_then_outcome() {
         let err = Some("bad".to_owned());
         assert_eq!(
-            StatusLine::new(err, Some("q"), Freshness::OutOfDate, true, 0, false),
+            StatusLine::new(err, Some("q"), Freshness::OutOfDate, true, 0, false, true),
             StatusLine::Error("bad".to_owned())
         );
         assert_eq!(
-            StatusLine::new(None, None, Freshness::OutOfDate, true, 0, false),
+            StatusLine::new(None, None, Freshness::OutOfDate, true, 0, false, false),
             StatusLine::Scope
         );
         assert_eq!(
-            StatusLine::new(None, Some("q"), Freshness::OutOfDate, true, 4, false),
+            StatusLine::new(None, Some("q"), Freshness::OutOfDate, true, 4, false, false),
             StatusLine::OutOfDate
         );
         assert_eq!(
-            StatusLine::new(None, Some("q"), Freshness::Paused, true, 4, false),
+            StatusLine::new(None, Some("q"), Freshness::Paused, true, 4, false, false),
             StatusLine::LiveOff
         );
         assert_eq!(
-            StatusLine::new(None, Some("q"), Freshness::Live, true, 0, false),
+            StatusLine::new(None, Some("q"), Freshness::Live, true, 0, false, false),
             StatusLine::NoMatches("q".to_owned())
         );
         assert_eq!(
-            StatusLine::new(None, Some("q"), Freshness::Live, false, 0, false),
+            StatusLine::new(None, Some("q"), Freshness::Live, false, 0, false, false),
             StatusLine::Scope
         );
         assert_eq!(
-            StatusLine::new(None, Some("q"), Freshness::Live, true, 50_000, true),
+            StatusLine::new(None, Some("q"), Freshness::Live, true, 50_000, true, false),
             StatusLine::Limit(50_000)
         );
+        for freshness in [Freshness::Live, Freshness::Paused] {
+            assert_eq!(
+                StatusLine::new(None, Some("q"), freshness, true, 0, false, true),
+                StatusLine::SkippedText
+            );
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -711,7 +711,7 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
     );
 }
 
-fn show_too_many_files(count: usize, window: &mut Window, cx: &mut App) {
+pub fn show_too_many_files(count: usize, window: &mut Window, cx: &mut App) {
     info!(count, "Showing that the folders have too many files");
     Notice::warning(translate!("folder-too-many-files", { "count" => count, "limit" => MAX_FOLDER_FILES }))
         .with_title(translate!("folder-too-many-files-title"))
@@ -1411,6 +1411,35 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_tab_whose_path_is_not_unicode_is_restored(first: &TestAppContext, second: &TestAppContext) {
+        use gpui_kit::component::dock::PanelInfo;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let file = tmp.path().join(std::ffi::OsStr::from_bytes(b"\xe9.log"));
+        first.executor().allow_parking();
+        let state_dir = tmp.path().join("state");
+        start(&state_dir, first);
+        open_with(vec![file.clone()], first);
+        restart(&state_dir, Vec::new(), second);
+        second.update(|cx| {
+            let session = SessionStore::global(cx).read(cx).state();
+            assert_eq!(session.recent_files, std::slice::from_ref(&file));
+            let layout = session.windows[0].layout.as_ref().expect("it has tabs");
+            let tab = &layout.center.children[0].children[0];
+            let PanelInfo::Panel(info) = &tab.info else {
+                panic!("the tab has a file: {tab:?}");
+            };
+
+            assert_eq!(
+                info["path"].as_str(),
+                Some(watch_tower_ipc::to_text(&file).as_str())
+            );
+        });
+    }
+
     #[gpui_kit::test]
     fn an_empty_window_opens_after_all_were_closed(first: &mut TestAppContext, second: &TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");
@@ -1765,7 +1794,7 @@ mod tests {
         cx.clone()
             .update_window(window, |_, window, cx| {
                 watch_tower.update(cx, |_, cx| {
-                    WatchTower::open_files(vec![c], true, window, cx);
+                    WatchTower::open_files(vec![c], window, cx);
                 });
             })
             .expect("the window is open");
@@ -3708,7 +3737,7 @@ mod tests {
                 window
                     .update(cx, |_, window, cx| {
                         app.update(cx, |_, cx| {
-                            WatchTower::open_files(vec![path], true, window, cx);
+                            WatchTower::open_files(vec![path], window, cx);
                         });
                     })
                     .expect("the window is open");

@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -118,9 +118,26 @@ pub struct RecentFile {
     pub exists: bool,
 }
 
+/// TOML and JSON can't hold a path that isn't Unicode, and one of them would
+/// keep everything else from being saved.
+mod paths_as_text {
+    use serde::{Deserialize as _, Deserializer, Serializer};
+    use std::path::PathBuf;
+    use watch_tower_ipc::{from_text, to_text};
+
+    pub fn serialize<S: Serializer>(paths: &[PathBuf], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(paths.iter().map(|path| to_text(path)))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D::Error> {
+        let texts = Vec::<String>::deserialize(deserializer)?;
+        Ok(texts.iter().map(|text| from_text(text)).collect())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
-    #[serde(default)]
+    #[serde(default, with = "paths_as_text")]
     pub recent_files: Vec<PathBuf>,
     #[serde(default)]
     pub window: Option<WindowGeometry>,
@@ -582,6 +599,20 @@ mod tests {
         assert_eq!(SessionState::load_from(&dir), state);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(SessionState::load_from(&dir), SessionState::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recent_file_that_is_not_unicode_is_saved_with_the_others() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/var/log/\xe9.log"));
+        let mut state = SessionState::default();
+        state.add_recent(Path::new("/var/log/a.log"), 10);
+        state.add_recent(odd, 10);
+        state.save_to(tmp.path());
+        assert_eq!(SessionState::load_from(tmp.path()), state);
     }
 
     #[test]

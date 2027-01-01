@@ -28,7 +28,7 @@ use crate::search::bar::{self, NewMatches, QueryField, SearchScope};
 use crate::search::file_searches::{FileSearches, MatchesAdded};
 use crate::search::pane::{
     AllFilesToggled, CountLabel, SEARCH_DEBOUNCE, SavedResults, SavedSearch, mode_text, pattern_error_text,
-    placeholder_for,
+    placeholder_for, skipped_text_note,
 };
 use crate::search::results::{OpenResult, ResultFile, SearchResultsView};
 use crate::session::log_output_view::SearchMatcher;
@@ -63,6 +63,7 @@ enum Status {
     SomeFailed(usize, String),
     AllFailed(usize, String),
     OutOfDate(usize),
+    SkippedText,
     NoMatches(String),
     Limit(usize),
     LiveOff,
@@ -335,6 +336,8 @@ impl AllFilesSearch {
         let out_of_date = searches.out_of_date_count();
         if out_of_date > 0 {
             Status::OutOfDate(out_of_date)
+        } else if searches.skipped_text() {
+            Status::SkippedText
         } else if results.is_empty() {
             if searches.is_searching() {
                 Status::Searching
@@ -424,6 +427,7 @@ impl AllFilesSearch {
                 translate!("search-out-of-date-files", { "count" => count }),
                 warning,
             ),
+            Status::SkippedText => (skipped_text_note(), warning),
             Status::NoMatches(query) => (
                 translate!("search-no-matches-files", { "query" => query, "count" => files }),
                 muted,

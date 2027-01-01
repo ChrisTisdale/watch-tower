@@ -31,7 +31,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tracing::{debug, trace};
 
 const LINES_PER_PAGE: usize = 64;
@@ -182,6 +182,36 @@ impl ScanCursor {
         } else {
             Ok(None)
         }
+    }
+}
+
+/// Shared with a running scan, to stop it and to tell a slow scan from one
+/// that is stuck in a read.
+#[derive(Debug, Default)]
+pub struct ScanControl {
+    cancelled: AtomicBool,
+    bytes_read: AtomicU64,
+}
+
+impl ScanControl {
+    /// Stops the scan at its next read.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// How many bytes the scan has read so far.
+    #[must_use]
+    pub fn bytes_read(&self) -> u64 {
+        self.bytes_read.load(Ordering::Relaxed)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn add_read(&self, bytes: usize) {
+        self.bytes_read
+            .fetch_add(super::to_offset(bytes), Ordering::Relaxed);
     }
 }
 
@@ -481,7 +511,7 @@ impl PagedFileIndex {
     /// # Errors
     /// Returns [`io::Error`] if opening, seeking, or reading fails.
     pub fn scan_new_bytes(&mut self) -> io::Result<bool> {
-        let delta = Self::scan(&self.scan_cursor(), &AtomicBool::new(false))?;
+        let delta = Self::scan(&self.scan_cursor(), &ScanControl::default())?;
         Ok(self.apply_scan(delta))
     }
 
@@ -512,13 +542,13 @@ impl PagedFileIndex {
 
     /// Scans the bytes appended since `cursor`, or the whole file if it was
     /// truncated or replaced. It does not touch the index, so it can run on a
-    /// background thread; apply the result with [`Self::apply_scan`]. Setting
-    /// `cancel` stops it.
+    /// background thread; apply the result with [`Self::apply_scan`]. It stops
+    /// when `control` is cancelled.
     ///
     /// # Errors
     /// Returns [`io::Error`] if opening, seeking, or reading fails, or if the
     /// scan was cancelled.
-    pub fn scan(cursor: &ScanCursor, cancel: &AtomicBool) -> io::Result<ScanDelta> {
+    pub fn scan(cursor: &ScanCursor, control: &ScanControl) -> io::Result<ScanDelta> {
         let path = cursor.path();
         trace!(path = %path.display(), indexed_bytes = cursor.indexed_bytes, "Scanning for new file bytes");
         let file = super::open_regular_file(path).inspect_err(
@@ -527,7 +557,7 @@ impl PagedFileIndex {
 
         let file_len = file.metadata()?.len();
         let identity = file_identity(&file);
-        Self::scan_file(cursor, file, file_len, identity, cancel)
+        Self::scan_file(cursor, file, file_len, identity, control)
     }
 
     fn scan_file(
@@ -535,7 +565,7 @@ impl PagedFileIndex {
         mut file: File,
         file_len: u64,
         identity: Option<FileIdentity>,
-        cancel: &AtomicBool,
+        control: &ScanControl,
     ) -> io::Result<ScanDelta> {
         let path = cursor.path();
         let replaced = matches!((cursor.identity, identity), (Some(known), Some(current)) if known != current);
@@ -614,7 +644,7 @@ impl PagedFileIndex {
         let mut line_start = scan_start;
         // Only newline positions are recorded, so memory use does not depend on line length.
         loop {
-            if cancel.load(Ordering::Relaxed) {
+            if control.is_cancelled() {
                 return Err(io::Error::other("scan cancelled"));
             }
 
@@ -636,6 +666,7 @@ impl PagedFileIndex {
 
             let len = chunk.len();
             reader.consume(len);
+            control.add_read(len);
         }
 
         let offset = line_ends.offset();
@@ -1141,7 +1172,7 @@ mod tests {
                 file,
                 file_len,
                 identity,
-                &AtomicBool::new(false),
+                &ScanControl::default(),
             )
             .unwrap();
             index.apply_scan(delta)

@@ -20,6 +20,7 @@
 //! expanding `~` and making them absolute, and creating private directories.
 
 mod error;
+pub mod folders;
 
 pub use error::ResolveError;
 use error::{CanonicalizeSnafu, HomeDirectorySnafu, StripPrefixSnafu};
@@ -97,9 +98,32 @@ pub fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
+/// The path a `file:` URL stands for, or `None` if it is another kind of URL or
+/// names another computer.
+#[must_use]
+pub fn path_from_file_url(url: &str) -> Option<PathBuf> {
+    let url = url::Url::parse(url).ok()?;
+    if url.scheme() == "file" {
+        url.to_file_path().ok()
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn file_urls_become_paths() {
+        assert_eq!(
+            path_from_file_url("file:///var/log/app%20%C3%A9%231.log"),
+            Some(PathBuf::from("/var/log/app é#1.log"))
+        );
+        assert_eq!(path_from_file_url("https://example.com/app.log"), None);
+        assert_eq!(path_from_file_url("/var/log/app.log"), None);
+    }
 
     #[test]
     fn private_directories_are_created_with_their_parents() {

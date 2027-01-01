@@ -26,6 +26,7 @@ icons = [
 
 [package.metadata.packager.macos]
 minimum-system-version = "15.0"
+info-plist-path = "../resources/macos/Info.plist"
 
 [lints]
 workspace = true
@@ -37,6 +38,7 @@ watch-tower-cli = { workspace = true }
 watch-tower-config = { workspace = true }
 watch-tower-directories = { workspace = true }
 watch-tower-ipc = { workspace = true }
+watch-tower-paths = { workspace = true }
 watch-tower-platform = { workspace = true }
 watch-tower-ui = { workspace = true }
 

@@ -33,7 +33,6 @@
 mod command;
 mod current_scope;
 mod exit;
-mod folders;
 mod hand_on;
 mod logging;
 mod panic_hook;

@@ -47,6 +47,7 @@ tracing-appender = { version = "0.2.6" }
 tracing-log = { version = "0.2.0" }
 tracing-subscriber = { version = "0.3.24" }
 unic-langid = { version = "0.9.6" }
+url = { version = "2.5.9" }
 winapi-util = { version = "0.1.11" }
 windows-sys = { version = "0.101.0" }
 

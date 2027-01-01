@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -40,13 +40,15 @@ pub struct SearchCursor {
     pub content_generation: u64,
     pub end_byte: u64,
     pub end_line: usize,
+    /// The matches before `end_line`, which a resumed search doesn't find again.
     pub match_count: usize,
     pub limit_reached: bool,
+    pub skipped_text: bool,
     pub file_len: Option<u64>,
 }
 
 /// Where a search that extends the last one starts.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SearchResume {
     pub start: SearchStart,
     pub match_count: usize,
@@ -84,13 +86,13 @@ pub fn file_change_action(
         return FileChangeAction::Rerun;
     }
 
-    if live.is_off() {
-        // The search may have read lines the file's reported length didn't
-        // count yet, so reaching the length it searched to is no change.
-        let changed = cursor.is_some_and(|c| {
-            c.content_generation != content_generation || (c.file_len != file_len && Some(c.end_byte) != file_len)
-        });
+    // The search may have read lines the file's reported length didn't count
+    // yet, so reaching the length it searched to is no change.
+    let changed = cursor.is_some_and(|c| {
+        c.content_generation != content_generation || (c.file_len != file_len && Some(c.end_byte) != file_len)
+    });
 
+    if live.is_off() {
         // A running search is checked against the file when it ends.
         return if changed && !running {
             FileChangeAction::MarkOutOfDate
@@ -103,7 +105,7 @@ pub fn file_change_action(
         return FileChangeAction::Defer;
     }
 
-    match cursor {
+    match cursor.filter(|_| changed) {
         Some(cursor) if cursor.content_generation == content_generation => {
             if cursor.limit_reached {
                 FileChangeAction::Nothing

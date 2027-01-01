@@ -27,3 +27,4 @@ pub mod row_menu;
 pub mod row_selection;
 pub mod tab_bar;
 pub mod text_editor;
+pub mod windowed_scroll;

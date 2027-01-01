@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -37,8 +37,8 @@ use std::time::Duration;
 use tracing::{debug, trace, warn};
 use watch_tower_config::{MatchOptions, Toggle};
 use watch_tower_search::{
-    MAX_SEARCH_RESULTS, SearchError, SearchMatch, SearchProgress, SearchStart, build_matcher, matches_per_file,
-    search_file_from,
+    MAX_MATCH_TEXT_BYTES, MAX_SEARCH_RESULTS, SearchError, SearchMatch, SearchProgress, SearchStart, build_matcher,
+    matches_per_file, search_file_from, share_match_text,
 };
 use watch_tower_tail::EncodingChoice;
 
@@ -83,8 +83,9 @@ struct FileSearch {
 #[derive(Debug)]
 struct Arrival {
     file: EntityId,
-    /// Whether they are all of the file's matches, or follow those shown.
-    whole_file: bool,
+    /// The line they replace those shown from, or `None` if they are all of the
+    /// file's matches.
+    from_line: Option<usize>,
     matches: Vec<SearchMatch>,
 }
 
@@ -183,6 +184,16 @@ impl FileSearches {
                 .cursor
                 .as_ref()
                 .is_some_and(|cursor| cursor.limit_reached)
+        })
+    }
+
+    #[must_use]
+    pub fn skipped_text(&self) -> bool {
+        self.files.iter().any(|search| {
+            search
+                .cursor
+                .as_ref()
+                .is_some_and(|cursor| cursor.skipped_text)
         })
     }
 
@@ -358,13 +369,6 @@ impl FileSearches {
                 (false, true) if busy => FileChangeAction::Defer,
                 (false, true) => FileChangeAction::Rerun,
             }
-        } else if !busy
-            && search
-                .cursor
-                .as_ref()
-                .is_some_and(|cursor| cursor.content_generation == now.generation && cursor.file_len == now.len)
-        {
-            FileChangeAction::Nothing
         } else {
             file_change_action(
                 live,
@@ -461,7 +465,7 @@ impl FileSearches {
         id: EntityId,
         outcome: Result<SearchProgress, SearchError>,
         searched: Contents,
-        previous_count: Option<usize>,
+        resume: Option<&SearchResume>,
         cx: &mut Context<Self>,
     ) {
         let live = self.live;
@@ -470,13 +474,18 @@ impl FileSearches {
         };
 
         search.progress = Progress::Idle;
-        let whole_file = previous_count.is_none();
+        let skipped_before = resume.is_some()
+            && search
+                .cursor
+                .as_ref()
+                .is_some_and(|cursor| cursor.skipped_text);
         let mut arrival = None;
         match outcome {
             Ok(progress) => {
                 trace!(
                     matches = progress.matches.len(),
-                    whole_file, "Searched a file"
+                    whole_file = resume.is_none(),
+                    "Searched a file"
                 );
 
                 search.failed = None;
@@ -485,12 +494,13 @@ impl FileSearches {
                     content_generation: searched.generation,
                     end_byte: progress.end_byte,
                     end_line: progress.end_line,
-                    match_count: previous_count.unwrap_or(0) + progress.matches.len(),
+                    match_count: resume.map_or(0, |resume| resume.match_count) + progress.settled_matches(),
                     limit_reached: progress.limit_reached,
+                    skipped_text: progress.skipped_text || skipped_before,
                     file_len: searched.len,
                 });
 
-                arrival = (whole_file || !progress.matches.is_empty()).then_some(progress.matches);
+                arrival = Some(progress.matches);
             }
             Err(SearchError::Failed { message, kind }) => {
                 if kind == Some(std::io::ErrorKind::NotFound) {
@@ -510,7 +520,7 @@ impl FileSearches {
 
         let refresh = std::mem::take(&mut search.refresh_pending) || live.is_off();
         if let Some(matches) = arrival {
-            self.arrive(id, whole_file, matches);
+            self.arrive(id, resume.map(|resume| resume.start.line), matches);
         }
 
         if refresh {
@@ -523,23 +533,35 @@ impl FileSearches {
         cx.notify();
     }
 
-    fn arrive(&mut self, file: EntityId, whole_file: bool, matches: Vec<SearchMatch>) {
+    fn arrive(&mut self, file: EntityId, from_line: Option<usize>, matches: Vec<SearchMatch>) {
         let earlier = self.arrived.iter_mut().find(|arrival| arrival.file == file);
-        match earlier {
-            Some(arrival) if whole_file => {
+        match (earlier, from_line) {
+            (Some(arrival), Some(line)) => {
+                let kept = arrival
+                    .matches
+                    .partition_point(|found| found.line_index < line);
+
+                arrival.matches.truncate(kept);
+                arrival.matches.extend(matches);
+            }
+            (Some(arrival), None) => {
                 *arrival = Arrival {
                     file,
-                    whole_file,
+                    from_line,
                     matches,
                 }
             }
-            Some(arrival) => arrival.matches.extend(matches),
-            None => self.arrived.push(Arrival {
+            (None, _) => self.arrived.push(Arrival {
                 file,
-                whole_file,
+                from_line,
                 matches,
             }),
         }
+
+        share_match_text(
+            self.arrived.iter_mut().map(|arrival| &mut arrival.matches),
+            MAX_MATCH_TEXT_BYTES,
+        );
 
         // Don't hold matches that can't be listed anyway.
         let counts = self.arrived.iter().map(|arrival| arrival.matches.len());
@@ -579,11 +601,12 @@ impl FileSearches {
                 results.set_matches(found, matcher, cx);
             } else {
                 for arrival in arrived {
-                    if arrival.whole_file {
-                        results.replace_matches(arrival.file, arrival.matches, cx);
+                    if let Some(line) = arrival.from_line {
+                        added += results
+                            .append_matches(arrival.file, line, arrival.matches, cx)
+                            .added;
                     } else {
-                        added += arrival.matches.len();
-                        results.append_matches(arrival.file, arrival.matches, cx);
+                        results.replace_matches(arrival.file, arrival.matches, cx);
                     }
                 }
             }
@@ -631,9 +654,11 @@ fn start_search(
     let id = file.id;
     let source = file.source.clone();
     let searched = contents(file, cx);
-    let previous_count = resume.as_ref().map(|resume| resume.match_count);
-    let start = resume.map_or(SearchStart::BEGINNING, |resume| resume.start);
-    let limit = MAX_SEARCH_RESULTS.saturating_sub(previous_count.unwrap_or(0));
+    let start = resume
+        .as_ref()
+        .map_or(SearchStart::BEGINNING, |resume| resume.start.clone());
+
+    let limit = MAX_SEARCH_RESULTS.saturating_sub(resume.as_ref().map_or(0, |resume| resume.match_count));
     let cancel = Arc::new(AtomicBool::new(false));
     let task_cancel = Arc::clone(&cancel);
     trace!(path = %source.path().display(), start.byte, "Searching a file");
@@ -654,7 +679,7 @@ fn start_search(
             .await;
 
         let updated = this.update(cx, |this, cx| {
-            this.finished(id, outcome, searched, previous_count, cx);
+            this.finished(id, outcome, searched, resume.as_ref(), cx);
         });
 
         if updated.is_err() {

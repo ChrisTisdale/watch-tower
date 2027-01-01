@@ -18,15 +18,17 @@
 
 use crate::current_scope::current_scope;
 use crate::exit::exit_with;
-use crate::folders;
 use crate::hand_on::hand_on;
 use crate::serve::serve;
 use crate::window::open_window;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use tracing::{debug, info, trace, warn};
 use watch_tower_cli::{self as cli, CliError, Command, NameFilter, Role};
 use watch_tower_config::finish_logging;
+use watch_tower_ipc::MAX_FOLDER_FILES;
 use watch_tower_ipc::client::OpenFiles;
+use watch_tower_paths::folders;
 use watch_tower_platform::{ipc, launch};
 use watch_tower_ui::Mode;
 
@@ -41,8 +43,17 @@ const fn role_name(role: Role) -> &'static str {
 
 /// What to open, with folders replaced by their files. Exits if that leaves
 /// nothing to open, as opening no files means opening an empty window.
+///
+/// The launch replaces folders itself, not the server, so that a slow folder
+/// holds up only the launch, and a problem is reported in its terminal.
 fn request(paths: Vec<PathBuf>, filters: &[NameFilter], role: Role, new_window: bool) -> OpenFiles {
-    let expanded = match folders::expand(paths, filters) {
+    let matches = |name: &OsStr| filters.iter().any(|filter| filter.is_match(name));
+    let filter: Option<&dyn Fn(&OsStr) -> bool> = if filters.is_empty() {
+        None
+    } else {
+        Some(&matches)
+    };
+    let expanded = match folders::expand(paths, MAX_FOLDER_FILES, filter) {
         Ok(expanded) => expanded,
         Err(err) => {
             warn!(count = err.count, "The folders have too many files");

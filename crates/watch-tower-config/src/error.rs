@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -82,6 +82,16 @@ pub enum ConfigError {
     Serialize {
         /// The TOML error.
         source: toml::ser::Error,
+    },
+    /// The file couldn't be read at startup and has no backup, so it isn't
+    /// replaced.
+    #[snafu(display(
+        "{} couldn't be read or backed up, so it wasn't replaced. Fix or move the file, then restart",
+        path.display()
+    ))]
+    NotBackedUp {
+        /// The file.
+        path: PathBuf,
     },
     /// The file couldn't be written.
     #[snafu(display("Failed to write {}", path.display()))]

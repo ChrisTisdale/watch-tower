@@ -18,6 +18,11 @@
 
 //! Sharing one result limit between the files of a search.
 
+use crate::searcher::SearchMatch;
+
+/// The most text the matches of a search keep.
+pub const MAX_MATCH_TEXT_BYTES: usize = 32 * 1024 * 1024;
+
 /// The most matches each file may keep so that all of them together keep at
 /// most `total`, or `None` if they fit as they are.
 ///
@@ -52,9 +57,56 @@ pub fn matches_per_file(counts: impl IntoIterator<Item = usize>, total: usize) -
     None
 }
 
+/// Shortens the longest texts so that all of them together have at most `total`
+/// bytes, and marks those matches as truncated. Returns how many bytes are left.
+pub fn share_match_text<'a>(files: impl IntoIterator<Item = &'a mut Vec<SearchMatch>>, total: usize) -> usize {
+    let mut matches: Vec<&mut SearchMatch> = files.into_iter().flatten().collect();
+    let held = matches.iter().map(|found| found.text.len()).sum();
+    if held <= total {
+        return held;
+    }
+
+    let Some(limit) = matches_per_file(matches.iter().map(|found| found.text.len()), total) else {
+        return held;
+    };
+
+    for found in &mut matches {
+        if found.text.len() > limit {
+            found.text.truncate(found.text.floor_char_boundary(limit));
+            found.text.shrink_to_fit();
+            found.truncated = true;
+        }
+    }
+
+    matches.iter().map(|found| found.text.len()).sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_longest_texts_are_shortened() {
+        let found = |text: &str| SearchMatch {
+            line_index: 0,
+            text: text.to_owned(),
+            truncated: false,
+        };
+
+        let mut first = vec![found("abc"), found("éééééé")];
+        let mut second = vec![found("abcdefghijkl")];
+        assert_eq!(share_match_text([&mut first, &mut second], 27), 27);
+        assert!(first.iter().chain(&second).all(|m| !m.truncated));
+
+        assert_eq!(share_match_text([&mut first, &mut second], 14), 12);
+        let texts: Vec<_> = first
+            .iter()
+            .chain(&second)
+            .map(|m| (m.text.as_str(), m.truncated))
+            .collect();
+
+        assert_eq!(texts, [("abc", false), ("éé", true), ("abcde", true)]);
+    }
 
     #[test]
     fn files_share_the_limit() {
