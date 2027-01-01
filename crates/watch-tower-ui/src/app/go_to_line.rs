@@ -17,6 +17,7 @@
  */
 
 use crate::controls::readable;
+use crate::pointer_exit::RestingPointer;
 use crate::session::file_session_panel::FileSessionPanel;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -116,10 +117,14 @@ impl Render for LinePrompt {
     }
 }
 
-pub fn open(session: &Entity<FileSessionPanel>, window: &mut Window, cx: &mut App) {
+pub fn open(session: &Entity<FileSessionPanel>, pointer: &RestingPointer, window: &mut Window, cx: &mut App) {
     debug!("Asking for a line to go to");
     let prompt = cx.new(|cx| LinePrompt::new(session.clone(), window, cx));
+    let pointer = pointer.clone();
     window.open_dialog(cx, move |dialog, _, _| {
+        let closed = pointer.clone();
+        let cancelled = pointer.clone();
+        let confirmed = pointer.clone();
         let entered = prompt.clone();
         let clicked = prompt.clone();
         dialog
@@ -127,12 +132,16 @@ pub fn open(session: &Entity<FileSessionPanel>, window: &mut Window, cx: &mut Ap
             .title(translate!("go-to-line-title"))
             .child(prompt.clone())
             .on_ok(move |_, window, cx| entered.update(cx, |prompt, cx| prompt.submit(window, cx)))
+            .on_close(move |_, window, cx| closed.rest(window, cx))
             .footer(
                 DialogFooter::new()
                     .child(
                         Button::new("go-to-line-cancel")
                             .label(translate!("go-to-line-cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                cancelled.rest(window, cx);
+                            }),
                     )
                     .child(
                         Button::new("go-to-line-confirm")
@@ -141,6 +150,7 @@ pub fn open(session: &Entity<FileSessionPanel>, window: &mut Window, cx: &mut Ap
                             .on_click(move |_, window, cx| {
                                 if clicked.update(cx, |prompt, cx| prompt.submit(window, cx)) {
                                     window.close_dialog(cx);
+                                    confirmed.rest(window, cx);
                                 }
                             }),
                     ),
@@ -194,7 +204,7 @@ mod tests {
     }
 
     fn ask(panel: &Entity<FileSessionPanel>, cx: &mut VisualTestContext) {
-        cx.update(|window, cx| open(panel, window, cx));
+        cx.update(|window, cx| open(panel, &RestingPointer::default(), window, cx));
         draw(cx);
     }
 
@@ -248,6 +258,17 @@ mod tests {
         cx.update(|_, cx| crate::commands::shortcuts::apply(cx));
         cx.simulate_keystrokes("down");
         assert_eq!(selected(&panel, cx), [1_234], "the keys go on from there");
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_move_from_the_line_in_a_window_that_is_not_active(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (panel, cx) = open_prompt(cx, tmp.path(), LINES);
+        cx.deactivate_window();
+        enter(cx, "1,234");
+        cx.update(|_, cx| crate::commands::shortcuts::apply(cx));
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected(&panel, cx), [1_234]);
     }
 
     #[gpui_kit::test]

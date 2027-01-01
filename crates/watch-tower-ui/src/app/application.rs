@@ -34,7 +34,7 @@ use crate::commands::actions::{
 use crate::controls::{display_file_name, display_path};
 use crate::log_read::{Stalled, is_file, on_own_thread, read_in_slot};
 use crate::notice::{Notice, NoticeTimeout};
-use crate::pointer_exit;
+use crate::pointer_exit::{self, RestingPointer};
 use crate::search::all_files::{AllFilesSearch, Dismissed, HighlightEvent};
 use crate::search::pane::{AllFilesToggled, SavedSearch};
 use crate::search::results::{OpenResult, ResultFile};
@@ -280,6 +280,7 @@ pub struct WatchTower {
     file_keys: HashMap<EntityId, PathBuf>,
     moving: HashSet<PanelId>,
     drag_out: DragOut,
+    resting_pointer: RestingPointer,
     pending_geometry: Option<PendingGeometry>,
     save_bounds_task: Option<Task<()>>,
     status_age: Option<String>,
@@ -520,6 +521,7 @@ impl WatchTower {
             file_keys: HashMap::new(),
             moving: HashSet::new(),
             drag_out: DragOut::default(),
+            resting_pointer: RestingPointer::default(),
             pending_geometry: None,
             save_bounds_task: None,
             status_age: None,
@@ -2083,7 +2085,7 @@ impl Render for WatchTower {
             }))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| {
                 if let Some(session) = this.active_session() {
-                    go_to_line::open(session, window, cx);
+                    go_to_line::open(session, &this.resting_pointer, window, cx);
                 }
             }))
         });
@@ -2091,6 +2093,7 @@ impl Render for WatchTower {
         let root = Self::on_tab_drags(root, cx);
         Self::on_tab_actions(Self::on_log_actions(root, cx), cx)
             .child(Self::watch_pointer(cx))
+            .child(self.resting_pointer.watch())
             .children(self.menu_bar.clone())
             .child(
                 div()
@@ -3543,6 +3546,66 @@ mod tests {
         });
 
         assert_eq!(selected, [vec![], vec![19]]);
+    }
+
+    fn row_under_pointer(cx: &mut gpui_kit::VisualTestContext) -> Option<usize> {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let pointer = window.mouse_position();
+            (0..50_usize).find(|&row| {
+                window
+                    .try_find(("log-row", row))
+                    .is_some_and(|row| row.bounds().contains(&pointer))
+            })
+        })
+    }
+
+    #[gpui_kit::test]
+    fn closing_go_to_line_with_the_mouse_leaves_no_row_under_the_pointer(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{Modifiers, point, px};
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (_app, cx) = open_tabs(cx, tmp.path(), &["a.log"]);
+        std::fs::write(tmp.path().join("a.log"), "line\n".repeat(50)).expect("write the log");
+        settle(cx);
+        cx.update(|_, cx| crate::commands::shortcuts::apply(cx));
+        let outside = cx.update(|window, cx| {
+            window.render_frame(cx);
+            (0..50_usize)
+                .find_map(|row| window.try_find(("log-row", row)))
+                .expect("a line is shown")
+                .bounds()
+                .origin
+                + point(px(20.0), px(50.0))
+        });
+
+        for button in [
+            Some("go-to-line-cancel"),
+            Some("go-to-line-confirm"),
+            Some("close"),
+            None,
+        ] {
+            cx.simulate_keystrokes("secondary-l");
+            settle(cx);
+            cx.simulate_keystrokes("2 0");
+            settle(cx);
+            let target = cx.update(|window, cx| {
+                window.render_frame(cx);
+                button.map_or(outside, |id| {
+                    window.within("surface").find(id).bounds().center()
+                })
+            });
+
+            cx.simulate_click(target, Modifiers::default());
+            settle(cx);
+            assert!(!cx.update(WindowExt::has_active_dialog));
+            assert_eq!(row_under_pointer(cx), None, "{button:?}");
+
+            cx.simulate_mouse_move(outside, None, Modifiers::default());
+            assert!(row_under_pointer(cx).is_some(), "{button:?}");
+        }
     }
 
     fn notifications(cx: &mut gpui_kit::VisualTestContext) -> usize {

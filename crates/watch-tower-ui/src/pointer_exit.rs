@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -22,7 +22,12 @@
 //! tooltip would stay.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{App, DispatchPhase, MouseExitEvent, MouseMoveEvent, Pixels, PlatformInput, Window, canvas, point, px};
+use gpui_kit::{
+    App, DispatchPhase, Modifiers, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
+    Point, Window, canvas, point, px,
+};
+use std::cell::Cell;
+use std::rc::Rc;
 
 const FAR_OUTSIDE: Pixels = px(-10_000.0);
 
@@ -46,7 +51,10 @@ pub fn hide_tooltips(event: &MouseExitEvent, window: &Window, cx: &mut App) {
         return;
     }
 
-    let modifiers = event.modifiers;
+    move_outside(event.modifiers, window, cx);
+}
+
+fn move_outside(modifiers: Modifiers, window: &Window, cx: &mut App) {
     window.defer(cx, move |window, cx| {
         let event = MouseMoveEvent {
             position: point(FAR_OUTSIDE, FAR_OUTSIDE),
@@ -56,6 +64,50 @@ pub fn hide_tooltips(event: &MouseExitEvent, window: &Window, cx: &mut App) {
 
         window.dispatch_event(PlatformInput::MouseMove(event), cx);
     });
+}
+
+/// A pointer that stays where it closed a dialog. Nothing under it looks
+/// hovered until it moves, as it points at whatever the dialog covered.
+#[derive(Debug, Clone, Default)]
+pub struct RestingPointer {
+    pressed_at: Rc<Cell<Option<Point<Pixels>>>>,
+}
+
+impl RestingPointer {
+    pub fn rest(&self, window: &Window, cx: &mut App) {
+        // Hover is hidden already, and a move would end keyboard focus styles.
+        if window.last_input_was_keyboard() {
+            return;
+        }
+
+        self.pressed_at.set(Some(window.mouse_position()));
+        move_outside(window.modifiers(), window, cx);
+    }
+
+    /// A press outside a dialog closes it before the button is released, and
+    /// the release puts the pointer back.
+    pub fn watch(&self) -> impl IntoElement {
+        let pressed_at = Rc::clone(&self.pressed_at);
+        canvas(
+            |_, _, _| {},
+            move |_, (), window, _| {
+                let pressed = Rc::clone(&pressed_at);
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, _| {
+                    if phase == DispatchPhase::Capture {
+                        pressed.set(None);
+                    }
+                });
+
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && pressed_at.take() == Some(event.position) {
+                        move_outside(event.modifiers, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
 }
 
 #[cfg(test)]
