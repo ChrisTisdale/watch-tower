@@ -589,6 +589,7 @@ impl SearchResultsView {
         let position = keyboard_menu_position(
             &self.selection,
             &self.scroll_handle,
+            0,
             &self.h_scroll,
             ContentMetrics::current(window, cx).row_height,
             window.mouse_position(),

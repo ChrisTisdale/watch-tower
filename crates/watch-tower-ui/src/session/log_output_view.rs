@@ -35,6 +35,7 @@ use crate::session::log_row::{
 use crate::session::row_menu::{RowMenu, keyboard_menu_position, menu_command, open_menu_at};
 use crate::session::row_selection::{Movement, RowSelection};
 use crate::session::text_editor;
+use crate::session::windowed_scroll::WindowedScroll;
 use crate::state::AppState;
 use crate::style::{ContentMetrics, whole_rows};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -45,8 +46,7 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_f
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, Entity, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Role,
-    ScrollEvent, ScrollStrategy, Size, Task, TestSupportExt as _, UniformList, UniformListScrollHandle, Window, div,
-    px, text, uniform_list,
+    ScrollEvent, ScrollStrategy, Size, Task, TestSupportExt as _, UniformList, Window, div, px, text, uniform_list,
 };
 use std::cell::Cell;
 use std::ops::Range;
@@ -163,23 +163,23 @@ fn flash_opacity(elapsed: Duration) -> Option<f32> {
 /// records when the user drags the thumb or clicks the track, which
 /// programmatic scrolls (applied by the list itself) never do.
 #[derive(Debug, Clone)]
-pub struct UserScrollbar {
-    pub list: UniformListScrollHandle,
+pub struct UserScrollbar<H> {
+    pub list: H,
     pub moved: Rc<Cell<bool>>,
 }
 
-impl ScrollbarHandle for UserScrollbar {
+impl<H: ScrollbarHandle> ScrollbarHandle for UserScrollbar<H> {
     fn viewport_bounds(&self) -> Bounds<Pixels> {
         self.list.viewport_bounds()
     }
 
     fn offset(&self) -> Point<Pixels> {
-        ScrollbarHandle::offset(&self.list)
+        self.list.offset()
     }
 
     fn set_offset(&self, offset: Point<Pixels>) {
         self.moved.set(true);
-        ScrollbarHandle::set_offset(&self.list, offset);
+        self.list.set_offset(offset);
     }
 
     fn content_size(&self) -> Size<Pixels> {
@@ -246,7 +246,7 @@ fn row_label(loaded: bool, text: &str, line_number: usize) -> String {
 #[derive(Debug)]
 pub struct LogOutputView {
     buffer: Entity<FileBufferModel>,
-    scroll_handle: UniformListScrollHandle,
+    scroll: WindowedScroll,
     h_scroll: HorizontalScroll,
     focus_handle: FocusHandle,
     /// The tab's own focus, which it passes on to the log after a frame.
@@ -270,11 +270,11 @@ impl LogOutputView {
     pub fn new(buffer: Entity<FileBufferModel>, cx: &mut Context<Self>) -> Self {
         let follow_tail = AppState::log_view(cx).follow_tail.is_on();
         trace!(follow_tail, "Created a log view");
-        let scroll_handle = UniformListScrollHandle::new();
+        let scroll = WindowedScroll::default();
         let count = buffer.read(cx).len();
         // A log is read from the end: start there whether or not it follows.
         if let Some(target) = count.checked_sub(1) {
-            scroll_handle.scroll_to_item(target, ScrollStrategy::Bottom);
+            scroll.scroll_to_row(target, ScrollStrategy::Bottom);
         }
 
         let first_index_done = !buffer.read(cx).is_indexing();
@@ -305,15 +305,14 @@ impl LogOutputView {
             );
 
             match pending_jump {
-                Some(PendingJump::Top) => this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top),
+                Some(PendingJump::Top) => this.scroll.scroll_to_row(0, ScrollStrategy::Top),
                 Some(PendingJump::Line(line)) => this.show_line(line, cx),
                 None => {}
             }
 
             if let Some(target) = target {
                 trace!(line = target, "Auto-scrolling to bottom on buffer update");
-                this.scroll_handle
-                    .scroll_to_item(target, ScrollStrategy::Bottom);
+                this.scroll.scroll_to_row(target, ScrollStrategy::Bottom);
             }
 
             cx.notify();
@@ -322,7 +321,7 @@ impl LogOutputView {
 
         Self {
             buffer,
-            scroll_handle,
+            scroll,
             h_scroll: HorizontalScroll::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
             tab_focus: None,
@@ -371,9 +370,16 @@ impl LogOutputView {
     }
 
     #[cfg(test)]
+    pub(crate) const fn scroll(&self) -> &WindowedScroll {
+        &self.scroll
+    }
+
+    #[cfg(test)]
     pub(crate) fn position(&self) -> (Pixels, Vec<usize>) {
-        let scrolled = -self.scroll_handle.0.borrow().base_handle.offset().y;
-        (scrolled, self.selection.rows().iter().collect())
+        (
+            -self.scroll.offset().y,
+            self.selection.rows().iter().collect(),
+        )
     }
 
     #[cfg(test)]
@@ -415,15 +421,12 @@ impl LogOutputView {
     /// position now. Returns whether following changed; the caller notifies.
     /// Programmatic scrolls don't come here, so they never change it.
     fn apply_user_scroll(&mut self, row_height: Pixels, cx: &App) -> bool {
-        let (scrolled, max_scroll) = {
-            let state = self.scroll_handle.0.borrow();
-            (
-                -state.base_handle.offset().y,
-                state.base_handle.max_offset().y,
-            )
-        };
+        let at_end = shows_end(
+            self.scroll.scrolled(),
+            self.scroll.max_scroll(),
+            row_height / 2.0,
+        );
 
-        let at_end = shows_end(scrolled, max_scroll, row_height / 2.0);
         // The user has chosen what to look at since the jump.
         self.pending_jump = None;
         match follow_after_user_scroll(self.follow_tail, self.stopped_by_scroll, at_end) {
@@ -435,7 +438,7 @@ impl LogOutputView {
                 self.stopped_by_scroll = true;
                 self.paused_at = Some(self.buffer.read(cx).len());
                 // A scroll to the end queued by a write must not undo the user's.
-                self.scroll_handle.0.borrow_mut().deferred_scroll_to_item = None;
+                self.scroll.cancel_scroll_to_row();
                 true
             }
             FollowChange::Resume => {
@@ -463,8 +466,7 @@ impl LogOutputView {
         let count = self.buffer.read(cx).len();
         trace!(line_count = count, "Scrolling to the end of the log");
         if count > 0 {
-            self.scroll_handle
-                .scroll_to_item(count - 1, ScrollStrategy::Bottom);
+            self.scroll.scroll_to_row(count - 1, ScrollStrategy::Bottom);
         }
 
         cx.notify();
@@ -473,7 +475,7 @@ impl LogOutputView {
     pub fn jump_to_top(&mut self, cx: &mut Context<Self>) {
         self.set_follow_tail(follows_after_jump(Jump::Top), cx);
         self.pending_jump = (!self.first_index_done).then_some(PendingJump::Top);
-        self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+        self.scroll.scroll_to_row(0, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -511,8 +513,8 @@ impl LogOutputView {
             started: Instant::now(),
         });
 
-        self.scroll_handle
-            .scroll_to_item(line_index, ScrollStrategy::Center);
+        self.scroll
+            .scroll_to_row(line_index, ScrollStrategy::Center);
     }
 
     pub fn copy_selection(&mut self, window: &Window, cx: &Context<Self>) {
@@ -572,7 +574,8 @@ impl LogOutputView {
     fn show_menu_from_keyboard(&mut self, window: &Window, cx: &mut Context<Self>) {
         let position = keyboard_menu_position(
             &self.selection,
-            &self.scroll_handle,
+            self.scroll.list(),
+            self.scroll.first(),
             &self.h_scroll,
             ContentMetrics::current(window, cx).row_height,
             window.mouse_position(),
@@ -648,21 +651,8 @@ impl LogOutputView {
     }
 
     fn page_rows(&self, row_height: Pixels) -> usize {
-        let height = self
-            .scroll_handle
-            .0
-            .borrow()
-            .base_handle
-            .bounds()
-            .size
-            .height;
-
+        let height = self.scroll.viewport_bounds().size.height;
         whole_rows(height, row_height).saturating_sub(1).max(1)
-    }
-
-    fn top_visible_row(&self, row_height: Pixels) -> usize {
-        let offset = -self.scroll_handle.0.borrow().base_handle.offset().y;
-        whole_rows(offset, row_height)
     }
 
     fn scroll_columns(&self, left: bool, window: &Window, cx: &mut Context<Self>) {
@@ -676,7 +666,7 @@ impl LogOutputView {
         let row_height = ContentMetrics::current(window, cx).row_height;
         let count = self.buffer.read(cx).len();
         let page = self.page_rows(row_height);
-        let fallback = self.top_visible_row(row_height);
+        let fallback = self.scroll.top_row();
         if let Some(row) = self
             .selection
             .move_cursor(movement, extend, count, page, fallback)
@@ -687,8 +677,7 @@ impl LogOutputView {
             }
 
             self.flash_row = None;
-            self.scroll_handle
-                .scroll_to_item(row, ScrollStrategy::Nearest);
+            self.scroll.scroll_to_row(row, ScrollStrategy::Nearest);
 
             cx.notify();
         }
@@ -957,10 +946,12 @@ impl LogOutputView {
         cx: &Context<Self>,
     ) -> UniformList {
         let h_scroll = self.h_scroll.clone();
+        let listed = self.scroll.prepare(line_count, metrics.row_height);
+        let first = self.scroll.first();
         uniform_list(
             "log-rows",
-            line_count,
-            cx.processor(move |view, visible_range: Range<usize>, _window, cx| {
+            listed,
+            cx.processor(move |view, listed_range: Range<usize>, _window, cx| {
                 // Read each frame, so a change to the rules or the theme
                 // restyles the rows at the next redraw.
                 let row_cx = RowContext::new(
@@ -973,7 +964,7 @@ impl LogOutputView {
                     focused,
                 );
 
-                let measured_range = visible_range.clone();
+                let visible_range = first + listed_range.start..first + listed_range.end;
                 // Rows whose page is still being read draw empty until it arrives.
                 let lines = view
                     .buffer
@@ -1044,7 +1035,7 @@ impl LogOutputView {
                     })
                     .collect::<Vec<_>>();
 
-                if is_measure_pass(&measured_range, line_count) {
+                if is_measure_pass(&listed_range, listed) {
                     // Only one row: its width says nothing about the others.
                 } else if all_loaded {
                     view.h_scroll.set_content_width(widest);
@@ -1055,7 +1046,7 @@ impl LogOutputView {
                 rows
             }),
         )
-        .track_scroll(&self.scroll_handle)
+        .track_scroll(self.scroll.list())
         .scroll_one_axis()
         .size_full()
     }
@@ -1114,7 +1105,7 @@ impl Render for LogOutputView {
                 )
                 .child(list)
                 .child(Scrollbar::vertical(&UserScrollbar {
-                    list: self.scroll_handle.clone(),
+                    list: self.scroll.clone(),
                     moved: Rc::clone(&self.scrollbar_moved),
                 }))
                 .child(
@@ -1154,11 +1145,7 @@ mod tests {
     }
 
     fn scroll_target(view: &LogOutputView) -> Option<usize> {
-        let state = view.scroll_handle.0.borrow();
-        state
-            .deferred_scroll_to_item
-            .as_ref()
-            .map(|scroll| scroll.item_index)
+        view.scroll.target()
     }
 
     fn check_early_jump(cx: &mut TestAppContext, line: usize, shown: usize) {
