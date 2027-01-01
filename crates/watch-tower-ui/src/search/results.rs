@@ -57,7 +57,7 @@ use std::rc::Rc;
 use tracing::{debug, trace};
 use watch_tower_config::{Toggle, error_field};
 use watch_tower_localization::{format_line_number, isolate, translate};
-use watch_tower_search::{SearchMatch, matches_per_file};
+use watch_tower_search::{MAX_MATCH_TEXT_BYTES, SearchMatch, matches_per_file, share_match_text};
 use watch_tower_tail::{LineCopy, LineCopyError, LogSource, MAX_COPY_BYTES};
 
 /// How much of a file's name its rows have room for.
@@ -94,6 +94,15 @@ impl FileResults {
 pub struct OpenResult {
     pub file: EntityId,
     pub line_index: usize,
+}
+
+/// What [`SearchResultsView::append_matches`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Appended {
+    /// How many more matches there are.
+    pub added: usize,
+    /// Whether the newest match was kept in view.
+    pub followed: bool,
 }
 
 #[derive(Debug)]
@@ -193,6 +202,13 @@ impl SearchResultsView {
         let results = self.files.get(ix)?;
         let found = results.matches.get(row_ix - results.first_row)?;
         Some((results, found))
+    }
+
+    fn limit_text(&mut self) {
+        share_match_text(
+            self.files.iter_mut().map(|results| &mut results.matches),
+            MAX_MATCH_TEXT_BYTES,
+        );
     }
 
     /// Changes the matches, and keeps the selection and what is in view on the
@@ -297,6 +313,7 @@ impl SearchResultsView {
             }
         });
 
+        self.limit_text();
         self.matcher = query_matcher;
         self.stale = false;
         if self.follow != Follow::Off {
@@ -346,6 +363,7 @@ impl SearchResultsView {
             }
         });
 
+        self.limit_text();
         cx.notify();
     }
 
@@ -377,23 +395,47 @@ impl SearchResultsView {
         cut
     }
 
-    /// Keeps the newest match in view while following, so reading older
-    /// results isn't interrupted. Returns whether it was kept in view.
-    pub fn append_matches(&mut self, file: EntityId, matches: Vec<SearchMatch>, cx: &mut Context<Self>) -> bool {
-        trace!(count = matches.len(), "Adding new search results");
+    /// Adds the matches of a search resumed at `from_line`, in place of those
+    /// listed from that line on. Keeps the newest match in view while
+    /// following, so reading older results isn't interrupted.
+    pub fn append_matches(
+        &mut self,
+        file: EntityId,
+        from_line: usize,
+        matches: Vec<SearchMatch>,
+        cx: &mut Context<Self>,
+    ) -> Appended {
+        let followed = self.is_following();
+        let unchanged = Appended { added: 0, followed };
+        let Some(results) = self.files.iter().find(|results| results.file.id == file) else {
+            return unchanged;
+        };
+
+        let kept = results
+            .matches
+            .partition_point(|found| found.line_index < from_line);
+
+        let replaced = &results.matches[kept..];
+        if replaced == matches {
+            return unchanged;
+        }
+
+        let added = matches.len().saturating_sub(replaced.len());
+        trace!(added, "Adding new search results");
         self.rearrange(|files| {
             if let Some(results) = files.iter_mut().find(|results| results.file.id == file) {
+                results.matches.truncate(kept);
                 results.matches.extend(matches);
             }
         });
 
-        let following = self.is_following();
-        if following {
+        self.limit_text();
+        if followed {
             self.scroll_to_newest();
         }
 
         cx.notify();
-        following
+        Appended { added, followed }
     }
 
     #[must_use]
@@ -1244,14 +1286,14 @@ mod tests {
 
         view.update(cx, |view, cx| {
             assert_eq!(top_row(view), 0);
-            view.append_matches(first, vec![found(200)], cx);
+            view.append_matches(first, 200, vec![found(200)], cx);
             assert_eq!(top_row(view), 0, "a list at its top stays there");
 
             let offset = point(px(0.0), -(view.row_height * 250.0));
             view.scroll_handle.0.borrow().base_handle.set_offset(offset);
-            view.append_matches(first, vec![found(201), found(202)], cx);
+            view.append_matches(first, 201, vec![found(201), found(202)], cx);
             assert_eq!(top_row(view), 252);
-            view.append_matches(second, vec![found(200)], cx);
+            view.append_matches(second, 200, vec![found(200)], cx);
             assert_eq!(top_row(view), 252, "added below");
         });
 
@@ -1313,8 +1355,8 @@ mod tests {
 
             view.step(false, cx);
             assert_eq!(view.current(), Some(2));
-            view.append_matches(second, vec![found(1), found(2)], cx);
-            view.append_matches(first, vec![found(9)], cx);
+            view.append_matches(second, 1, vec![found(1), found(2)], cx);
+            view.append_matches(first, 9, vec![found(9)], cx);
             assert_eq!(
                 shown(view),
                 [(first, 0), (first, 4), (first, 9), (second, 1), (second, 2), (third, 7)]
@@ -1325,21 +1367,57 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_line_found_again_replaces_its_match(cx: &mut gpui_kit::TestAppContext) {
+        let files = [file(1), file(2)];
+        let [first, second] = files.each_ref().map(|file| file.id);
+        let view = cx.new(|cx| SearchResultsView::across_files(cx));
+        view.update(cx, |view, cx| {
+            view.set_files(files.to_vec(), cx);
+            view.set_matches(
+                [(first, vec![found(0), found(4)]), (second, vec![found(1)])],
+                None,
+                cx,
+            );
+
+            view.step(true, cx);
+            view.step(true, cx);
+            assert_eq!(view.current(), Some(1), "the line still being written");
+
+            let longer = SearchMatch {
+                text: "longer".to_owned(),
+                ..found(4)
+            };
+
+            let appended = view.append_matches(first, 4, vec![longer.clone()], cx);
+            assert_eq!(appended.added, 0);
+            assert_eq!(view.current(), Some(1));
+            assert_eq!(view.row(1).map(|(_, found)| found), Some(&longer));
+
+            let appended = view.append_matches(first, 4, vec![longer, found(5)], cx);
+            assert_eq!(appended.added, 1);
+            assert_eq!(view.len(), 4);
+
+            view.append_matches(first, 4, Vec::new(), cx);
+            assert_eq!(view.len(), 2, "the line no longer matches");
+        });
+    }
+
+    #[gpui_kit::test]
     fn appended_matches_are_followed_until_stopped(cx: &mut gpui_kit::TestAppContext) {
         let file = file(1);
         let id = file.id;
         let view = cx.new(|cx| SearchResultsView::new(file, cx));
         view.update(cx, |view, cx| {
             assert!(!view.is_following(), "off until asked for");
-            assert!(!view.append_matches(id, vec![found(0)], cx));
+            assert!(!view.append_matches(id, 0, vec![found(0)], cx).followed);
             view.set_following(Toggle::On, cx);
-            assert!(view.append_matches(id, vec![found(0)], cx));
+            assert!(view.append_matches(id, 1, vec![found(1)], cx).followed);
             view.step(true, cx);
-            assert!(!view.append_matches(id, vec![found(1)], cx));
+            assert!(!view.append_matches(id, 2, vec![found(2)], cx).followed);
             assert_eq!(view.len(), 3);
             view.set_following(Toggle::On, cx);
             assert_eq!(view.current(), None);
-            assert!(view.append_matches(id, vec![found(2)], cx));
+            assert!(view.append_matches(id, 3, vec![found(3)], cx).followed);
 
             view.step(true, cx);
             view.set_matches([(id, vec![found(0)])], None, cx);

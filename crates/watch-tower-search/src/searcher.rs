@@ -20,6 +20,7 @@
 //! last one ended.
 
 use crate::line_matcher::LineMatcher;
+use crate::shared_limit::{MAX_MATCH_TEXT_BYTES, share_match_text};
 use grep::matcher::Matcher as _;
 use grep::regex::{RegexMatcher, RegexMatcherBuilder};
 use grep::searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
@@ -33,6 +34,13 @@ use watch_tower_tail::line_text::{DisplayLine, cap_line, trim_line_ending};
 use watch_tower_tail::{DecodingReader, EncodingChoice, LineEnds, LogSource};
 
 const SEARCH_HEAP_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+
+/// The most of a line that is searched. It has to leave room in
+/// `SEARCH_HEAP_LIMIT_BYTES` for the searcher's buffer to grow by doubling.
+pub const MAX_SEARCHED_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// How much match text a running search may collect before it is shortened.
+const MATCH_TEXT_SLACK_BYTES: usize = MAX_MATCH_TEXT_BYTES / 4;
 
 /// The most matches a search keeps, across a full search and its updates.
 pub const MAX_SEARCH_RESULTS: usize = 50_000;
@@ -185,7 +193,9 @@ impl SearchStart {
 /// Matches found in one region of a file, and where the next search should resume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchProgress {
-    /// The matching lines, in file order.
+    /// The matching lines, in file order. The last one may be a line without a
+    /// line ending yet, at [`Self::end_line`]. The next search finds it again,
+    /// so its matches replace those from its first line on.
     pub matches: Vec<SearchMatch>,
     /// Byte offset just past the last complete line that was searched.
     pub end_byte: u64,
@@ -193,6 +203,17 @@ pub struct SearchProgress {
     pub end_line: usize,
     /// Whether the search stopped at its result limit.
     pub limit_reached: bool,
+    /// Whether the end of a line over [`MAX_SEARCHED_LINE_BYTES`] was skipped.
+    pub skipped_text: bool,
+}
+
+impl SearchProgress {
+    /// How many of the matches the next search doesn't find again.
+    #[must_use]
+    pub fn settled_matches(&self) -> usize {
+        self.matches
+            .partition_point(|found| found.line_index < self.end_line)
+    }
 }
 
 /// A line that matches the search.
@@ -228,8 +249,69 @@ impl<R: Read> Read for TrackingReader<'_, R> {
     }
 }
 
+/// Passes on UTF-8 text, leaving out what a line has past `limit` bytes.
+struct LineLimitReader<R> {
+    inner: R,
+    limit: usize,
+    line_len: usize,
+    skipped: bool,
+}
+
+impl<R> LineLimitReader<R> {
+    const fn new(inner: R, limit: usize) -> Self {
+        Self {
+            inner,
+            limit,
+            line_len: 0,
+            skipped: false,
+        }
+    }
+
+    /// Moves what is to be kept to the front of `text`, and returns its length.
+    fn keep(&mut self, text: &mut [u8]) -> usize {
+        if self.line_len + text.len() <= self.limit {
+            self.line_len = memchr::memrchr(b'\n', text).map_or(self.line_len + text.len(), |ix| text.len() - ix - 1);
+            return text.len();
+        }
+
+        let mut kept = 0;
+        let mut start = 0;
+        while start < text.len() {
+            let newline = memchr::memchr(b'\n', &text[start..]).map(|ix| start + ix);
+            let end = newline.unwrap_or(text.len());
+            let len = (end - start).min(self.limit - self.line_len);
+            self.skipped |= len < end - start;
+            text.copy_within(start..start + len, kept);
+            kept += len;
+            self.line_len += len;
+            if newline.is_some() {
+                text[kept] = b'\n';
+                kept += 1;
+                self.line_len = 0;
+            }
+
+            start = end + 1;
+        }
+
+        kept
+    }
+}
+
+impl<R: Read> Read for LineLimitReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let n = self.inner.read(buf)?;
+            let kept = self.keep(&mut buf[..n]);
+            if kept > 0 || n == 0 {
+                return Ok(kept);
+            }
+        }
+    }
+}
+
 struct LossyLineSink<'a> {
     matches: Vec<SearchMatch>,
+    text_bytes: usize,
     limit: usize,
     query: &'a RegexMatcher,
 }
@@ -255,11 +337,16 @@ impl Sink for LossyLineSink<'_> {
             .unwrap_or(0);
 
         trace!(line_number = line_index + 1, "Recorded search match");
+        self.text_bytes += text.len();
         self.matches.push(SearchMatch {
             line_index,
             text,
             truncated,
         });
+
+        if self.text_bytes > MAX_MATCH_TEXT_BYTES + MATCH_TEXT_SLACK_BYTES {
+            self.text_bytes = share_match_text([&mut self.matches], MAX_MATCH_TEXT_BYTES);
+        }
 
         Ok(self.matches.len() < self.limit)
     }
@@ -268,9 +355,9 @@ impl Sink for LossyLineSink<'_> {
 /// Searches `source`, read in `encoding`, from `start`, which must be the start of a line, numbering
 /// lines from its line index.
 ///
-/// Only complete lines are searched: a final line without a newline is left
-/// for the next search, which resumes from [`SearchProgress::end_byte`].
-/// Setting `cancel` stops the search.
+/// A final line without a newline is searched as it is, and again by the next
+/// search, which resumes from [`SearchProgress::end_byte`]. Setting `cancel`
+/// stops the search.
 ///
 /// # Errors
 /// Returns [`SearchError::Cancelled`] if `cancel` was set,
@@ -291,6 +378,7 @@ pub fn search_file_from(
             end_byte: start.byte,
             end_line: start.line,
             limit_reached: limit == 0,
+            skipped_text: false,
         });
     }
 
@@ -314,7 +402,10 @@ pub fn search_file_from(
         end_byte: start.byte,
     };
 
-    let mut reader = DecodingReader::new(tracking, encoding, start.byte);
+    let mut reader = LineLimitReader::new(
+        DecodingReader::new(tracking, encoding, start.byte),
+        MAX_SEARCHED_LINE_BYTES,
+    );
 
     let mut searcher = SearcherBuilder::new()
         .binary_detection(BinaryDetection::none())
@@ -326,6 +417,7 @@ pub fn search_file_from(
 
     let mut sink = LossyLineSink {
         matches: Vec::new(),
+        text_bytes: 0,
         limit,
         query: &query_matcher,
     };
@@ -339,14 +431,11 @@ pub fn search_file_from(
     result.map_err(|err| SearchError::io(&err))?;
 
     let limit_reached = sink.matches.len() >= limit;
-    let read = reader.get_ref();
+    let skipped_text = reader.skipped;
+    let read = reader.inner.get_ref();
     let complete_lines = read.complete_lines;
     let mut found = sink.matches;
-    if !limit_reached {
-        // A trailing partial line is searched again by the next search.
-        found.retain(|m| m.line_index < complete_lines);
-    }
-
+    share_match_text([&mut found], MAX_MATCH_TEXT_BYTES);
     for m in &mut found {
         m.line_index += start.line;
     }
@@ -367,6 +456,7 @@ pub fn search_file_from(
         end_byte: read.end_byte,
         end_line: start.line + complete_lines,
         limit_reached,
+        skipped_text,
     })
 }
 
@@ -519,7 +609,7 @@ mod tests {
         raw.push(b't');
         fs::write(&temp.path, &raw).expect("write log");
         let first = search_from(&temp.path, "error", 0, 0);
-        assert_eq!(first.matches.len(), 1);
+        assert_eq!((first.matches.len(), first.settled_matches()), (2, 1));
         assert_eq!((first.end_byte, first.end_line), (to_offset(complete), 2));
 
         raw.push(0);
@@ -595,13 +685,19 @@ mod tests {
     }
 
     #[test]
-    fn resumed_search_only_reports_new_complete_lines() {
+    fn a_resumed_search_finds_the_open_line_again() {
         let temp = temp_log("resume");
         fs::write(&temp.path, "error one\nok\nerror par").expect("write log");
 
         let first = search_from(&temp.path, "error", 0, 0);
-        assert_eq!(first.matches.len(), 1);
-        assert_eq!(first.matches[0].line_index, 0);
+        let lines: Vec<_> = first
+            .matches
+            .iter()
+            .map(|m| (m.line_index, m.text.as_str()))
+            .collect();
+
+        assert_eq!(lines, [(0, "error one"), (2, "error par")]);
+        assert_eq!(first.settled_matches(), 1);
         assert_eq!(first.end_line, 2);
         assert_eq!(first.end_byte, 13);
         assert!(!first.limit_reached);
@@ -683,6 +779,72 @@ mod tests {
             search_all(temp.dir.path(), "x", false, false),
             Err(SearchError::Failed { .. })
         ));
+    }
+
+    #[test]
+    fn a_last_line_without_a_line_ending_is_found() {
+        let temp = temp_log("unterminated");
+        fs::write(&temp.path, "starting\npanic: boom").expect("write log");
+        let progress = search_from(&temp.path, "panic", 0, 0);
+        assert_eq!(progress.matches.len(), 1);
+        assert_eq!(progress.matches[0].line_index, 1);
+        assert_eq!(progress.matches[0].text, "panic: boom");
+        assert_eq!((progress.end_byte, progress.end_line), (9, 1));
+    }
+
+    #[test]
+    fn a_line_too_long_to_search_whole_hides_no_other_matches() {
+        let temp = temp_log("huge-line");
+        let mut raw = b"error before\nerror".to_vec();
+        raw.resize(raw.len() + SEARCH_HEAP_LIMIT_BYTES + 1, 0);
+        raw.extend_from_slice(b"error\nerror after\n");
+        fs::write(&temp.path, &raw).expect("write log");
+        let progress = search_from(&temp.path, "error", 0, 0);
+        let lines: Vec<usize> = progress.matches.iter().map(|m| m.line_index).collect();
+        assert_eq!(lines, [0, 1, 2]);
+        assert!(progress.skipped_text);
+        assert_eq!(progress.end_byte, to_offset(raw.len()));
+        assert!(!search_from(&temp.path, "error", progress.end_byte, 3).skipped_text);
+    }
+
+    #[test]
+    fn long_lines_are_cut_the_same_way_however_they_are_read() {
+        let text = b"abcdef\nabcd\n\nabcdefgh\nab";
+        for size in 1..=text.len() + 1 {
+            let mut reader = LineLimitReader::new(&text[..], 4);
+            let mut read = Vec::new();
+            let mut buf = vec![0; size];
+            loop {
+                let n = reader.read(&mut buf).expect("read");
+                if n == 0 {
+                    break;
+                }
+
+                read.extend_from_slice(&buf[..n]);
+            }
+
+            assert_eq!(read, b"abcd\nabcd\n\nabcd\nab", "{size} bytes at a time");
+            assert!(reader.skipped);
+        }
+
+        let mut reader = LineLimitReader::new(&b"abcd\nabcd\n"[..], 4);
+        io::copy(&mut reader, &mut io::sink()).expect("read");
+        assert!(!reader.skipped);
+    }
+
+    #[test]
+    fn many_long_matches_keep_a_limited_amount_of_text() {
+        let temp = temp_log("much-text");
+        let long = format!("error {}\n", "x".repeat(MAX_DISPLAY_LINE_BYTES - 6));
+        let count = MAX_MATCH_TEXT_BYTES / MAX_DISPLAY_LINE_BYTES * 2;
+        fs::write(&temp.path, format!("error short\n{}", long.repeat(count))).expect("write log");
+        let found = search_from(&temp.path, "error", 0, 0).matches;
+        assert_eq!(found.len(), count + 1, "every match is listed");
+        let held: usize = found.iter().map(|m| m.text.capacity()).sum();
+        assert!(held <= MAX_MATCH_TEXT_BYTES, "{held}");
+        assert_eq!(found[0].text, "error short");
+        assert!(!found[0].truncated);
+        assert!(found[1].truncated && found[1].text.len() > 1024);
     }
 
     #[test]

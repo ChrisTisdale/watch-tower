@@ -40,13 +40,15 @@ pub struct SearchCursor {
     pub content_generation: u64,
     pub end_byte: u64,
     pub end_line: usize,
+    /// The matches before `end_line`, which a resumed search doesn't find again.
     pub match_count: usize,
     pub limit_reached: bool,
+    pub skipped_text: bool,
     pub file_len: Option<u64>,
 }
 
 /// Where a search that extends the last one starts.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SearchResume {
     pub start: SearchStart,
     pub match_count: usize,

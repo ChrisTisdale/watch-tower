@@ -540,6 +540,7 @@ search-pattern-error-at = { $message } at position { $position }
 search-no-matches = No matches for “{ $query }”
 search-live-off = Live search is off. New lines aren’t searched.
 search-out-of-date = The file changed since this search. Results may be out of date.
+search-skipped-text = Some lines are too long to search whole. Only their first { $size } MB was searched.
 search-limit-note = Showing the first { $count } matches. Narrow the query to see the rest.
 search-scope = Results in { $file }
 search-all-files = All files
