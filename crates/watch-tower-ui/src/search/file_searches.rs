@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -369,13 +369,6 @@ impl FileSearches {
                 (false, true) if busy => FileChangeAction::Defer,
                 (false, true) => FileChangeAction::Rerun,
             }
-        } else if !busy
-            && search
-                .cursor
-                .as_ref()
-                .is_some_and(|cursor| cursor.content_generation == now.generation && cursor.file_len == now.len)
-        {
-            FileChangeAction::Nothing
         } else {
             file_change_action(
                 live,

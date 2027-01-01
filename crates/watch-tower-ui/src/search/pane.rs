@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -1132,6 +1132,56 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn loading_lines_of_an_unchanged_file_starts_no_search(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, format!("panic\n{}", "line\n".repeat(200_000))).expect("write file");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::test_support::app_state(tmp.path()));
+        });
+
+        let buffer = cx.new(|cx| FileBufferModel::open(path.clone(), cx));
+        let (pane, cx) =
+            cx.add_window_view(|window, cx| SearchPane::new(&buffer, WeakEntity::new_invalid(), window, cx));
+
+        pane.update_in(cx, |pane, window, cx| {
+            pane.set_live(Toggle::On, cx);
+            pane.query_input
+                .update(cx, |input, cx| input.set_value("panic", window, cx));
+
+            pane.start_search(None, cx);
+        });
+
+        let searches = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, _| pane.search_generation)
+        };
+
+        let before = searches(cx);
+        let updates = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = std::rc::Rc::clone(&updates);
+        let _subscription = cx.update(|_, cx| cx.observe(&buffer, move |_, _| counted.set(counted.get() + 1)));
+        for first in [50_000, 100_000, 150_000] {
+            buffer.update(cx, |buffer, cx| {
+                buffer.display_lines(first..first + 10, cx);
+            });
+
+            assert_eq!(searches(cx), before);
+        }
+
+        assert!(updates.get() >= 3, "the lines were loaded");
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open the log");
+
+        std::io::Write::write_all(&mut log, b"more\n").expect("write file");
+        assert!(searches(cx) > before, "new lines are searched");
+    }
+
+    #[gpui_kit::test]
     fn a_line_still_being_written_is_found_and_listed_once(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let path = tmp.path().join("app.log");
@@ -1634,6 +1684,32 @@ mod tests {
             ),
             FileChangeAction::Nothing
         );
+    }
+
+    #[test]
+    fn live_search_ignores_updates_that_leave_the_file_unchanged() {
+        let searched = cursor(1, 100, false);
+        let read_ahead = SearchCursor {
+            file_len: Some(80),
+            ..cursor(1, 100, false)
+        };
+
+        for cursor in [searched, read_ahead] {
+            let action = |len| {
+                file_change_action(
+                    Toggle::On,
+                    true,
+                    false,
+                    Some(&cursor),
+                    EncodingChoice::Detect,
+                    1,
+                    Some(len),
+                )
+            };
+
+            assert_eq!(action(100), FileChangeAction::Nothing);
+            assert_eq!(action(101), FileChangeAction::Extend);
+        }
     }
 
     #[test]
