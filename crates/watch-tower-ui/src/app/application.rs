@@ -3604,7 +3604,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn closing_go_to_line_with_a_key_outlines_nothing_until_the_next_key(cx: &mut TestAppContext) {
+    fn going_to_a_line_with_the_keyboard_outlines_nothing_until_an_arrow_key(cx: &mut TestAppContext) {
         use gpui_kit::component::WindowExt;
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let (app, cx) = open_tabs(cx, tmp.path(), &["a.log"]);
@@ -3612,6 +3612,7 @@ mod tests {
         settle(cx);
         cx.update(|window, cx| {
             crate::commands::shortcuts::apply(cx);
+            crate::controls::watch_keyboard_navigation(cx);
             window.activate_window();
         });
 
@@ -3620,7 +3621,14 @@ mod tests {
             .read_with(cx, |app, _| app.active_session().cloned())
             .expect("a tab is open");
 
+        let outlined = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| crate::controls::focus_outline(true, window, cx).is_some())
+        };
+
         for keys in ["escape", "2 0 enter"] {
+            cx.simulate_keystrokes("secondary-g");
+            assert!(!outlined(cx));
+
             cx.simulate_keystrokes("secondary-l");
             settle(cx);
             assert!(cx.update(WindowExt::has_active_dialog));
@@ -3633,14 +3641,10 @@ mod tests {
             settle(cx);
             assert!(!cx.update(WindowExt::has_active_dialog));
             assert!(cx.update(|window, cx| session.focus_handle(cx).contains_focused(window, cx)));
-            assert!(
-                !cx.update(|window, _| window.last_input_was_keyboard()),
-                "{keys}"
-            );
-            assert_eq!(row_under_pointer(cx), None, "{keys}");
+            assert!(!outlined(cx), "{keys}");
 
             cx.simulate_keystrokes("down");
-            assert!(cx.update(|window, _| window.last_input_was_keyboard()));
+            assert!(outlined(cx));
         }
     }
 
