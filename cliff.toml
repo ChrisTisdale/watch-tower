@@ -1,0 +1,107 @@
+[changelog]
+header = """
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+"""
+body = '''
+{%- set repo = "https://github.com/ChrisTisdale/watch-tower" -%}
+{%- set titles = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"] -%}
+{%- set_global issues = [] -%}
+{%- set_global uncategorized = [] -%}
+{%- for commit in commits -%}
+  {%- set parts = commit.message | split(pat="\n") | first | split(pat="(#") -%}
+  {%- if parts | length == 1 -%}
+    {%- set_global uncategorized = uncategorized | concat(with=commit) -%}
+  {%- endif -%}
+  {%- for part in parts -%}
+    {%- if not loop.first -%}
+      {%- set_global issues = issues | concat(with=part | split(pat=")") | first) -%}
+    {%- endif -%}
+  {%- endfor -%}
+{%- endfor -%}
+{%- set issues = issues | unique | sort -%}
+{%- if version -%}
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{%- else -%}
+## [Unreleased]
+{%- endif %}
+{% for title in titles -%}
+{%- set_global items = [] -%}
+{%- for commit in commits -%}
+  {%- if commit.group == title or commit.breaking and commit.group == "Hidden" and title == "Changed" -%}
+    {%- set_global items = items | concat(with=commit) -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- if items | length > 0 %}
+### {{ title }}
+{% for commit in items %}
+- {% if commit.breaking %}**Breaking:** {% endif %}{{ commit.message | replace_regex(from='\(#(\d+)\)', to='([#$1](' ~ repo ~ '/pull/$1))') | trim | upper_first }}
+{%- endfor %}
+{% endif -%}
+{%- endfor %}
+### Commit Statistics
+
+{% set count = statistics.commit_count -%}
+{%- set newest = commits | first -%}
+{%- set oldest = commits | last -%}
+{%- set span = (newest.committer.timestamp - oldest.committer.timestamp) / 86400 | int -%}
+{%- set conventional = statistics.conventional_commit_count %} - {{ count }} commit{{ count | pluralize }} contributed to the release{% if span > 0 %} over the course of {{ span }} calendar day{{ span | pluralize }}{% endif %}.
+{% if previous.timestamp -%}
+{%- set days = (newest.committer.timestamp - previous.timestamp) / 86400 | int -%}
+{%- if days > 0 %} - {{ days }} day{{ days | pluralize }} passed between releases.
+{% endif -%}
+{%- endif %} - {{ conventional }} commit{% if conventional == 1 %} was{% else %}s were{% endif %} understood as [conventional](https://www.conventionalcommits.org).
+{% if issues | length == 0 %} - 0 issues like '(#ID)' were seen in commit messages
+{% else %} - {{ issues | length }} unique issue{% if issues | length == 1 %} was{% else %}s were{% endif %} worked on: {% for id in issues %}[#{{ id }}]({{ repo }}/issues/{{ id }}){% if not loop.last %}, {% endif %}{% endfor %}
+{% endif %}
+### Commit Details
+
+<details><summary>view details</summary>
+
+{% for id in issues %} * **[#{{ id }}]({{ repo }}/issues/{{ id }})**
+{% set needle = "(#" ~ id ~ ")" -%}
+{%- for commit in commits -%}
+{%- set subject = commit.message | split(pat="\n") | first -%}
+{%- if subject is containing(needle) %}    - {{ subject | replace_regex(from=' *\(#\d+\)', to='') | trim | upper_first }} ([`{{ commit.id | truncate(length=7, end="") }}`]({{ repo }}/commit/{{ commit.id }}))
+{% endif -%}
+{%- endfor -%}
+{%- endfor -%}
+{%- if uncategorized | length > 0 %} * **Uncategorized**
+{% for commit in uncategorized %}    - {{ commit.message | split(pat="\n") | first | trim | upper_first }} ([`{{ commit.id | truncate(length=7, end="") }}`]({{ repo }}/commit/{{ commit.id }}))
+{% endfor -%}
+{%- endif -%}
+</details>
+
+{% if version and previous.version -%}
+[{{ version | trim_start_matches(pat="v") }}]: {{ repo }}/compare/{{ previous.version }}...{{ version }}
+{%- elif version -%}
+[{{ version | trim_start_matches(pat="v") }}]: {{ repo }}/releases/tag/{{ version }}
+{%- elif previous.version -%}
+[Unreleased]: {{ repo }}/compare/{{ previous.version }}...HEAD
+{%- else -%}
+[Unreleased]: {{ repo }}/commits/HEAD
+{%- endif %}
+
+'''
+trim = false
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+commit_parsers = [
+  { message = '^feat: [Aa]dding issue templates', group = "Hidden" },
+  { message = '^[a-z]+\(ci\)!?:', group = "Hidden" },
+  { message = '^(feat|add)(\([^)]*\))?!?:', group = "Added" },
+  { message = '^(change|perf)(\([^)]*\))?!?:', group = "Changed" },
+  { message = '^deprecate(\([^)]*\))?!?:', group = "Deprecated" },
+  { message = '^(remove|revert)(\([^)]*\))?!?:', group = "Removed" },
+  { message = '^fix(\([^)]*\))?!?:', group = "Fixed" },
+  { message = '^security(\([^)]*\))?!?:', group = "Security" },
+  { message = '.*', group = "Hidden" },
+]
+tag_pattern = "v[0-9].*"
+sort_commits = "newest"
