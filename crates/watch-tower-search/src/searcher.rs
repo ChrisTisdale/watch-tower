@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -25,7 +25,7 @@ use grep::matcher::Matcher as _;
 use grep::regex::{RegexMatcher, RegexMatcherBuilder};
 use grep::searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use snafu::Snafu;
-use std::io::{self, Read, Seek as _, SeekFrom};
+use std::io::{self, BufRead as _, BufReader, Read, Seek as _, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{debug, trace};
 use watch_tower_config::MatchOptions;
@@ -249,6 +249,73 @@ impl<R: Read> Read for TrackingReader<'_, R> {
     }
 }
 
+/// How much decoded text is read at a time.
+const READ_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Passes on UTF-8 text, leaving out the carriage returns at the end of each
+/// line, as the log view does, so that `$` matches before them.
+struct LineEndingReader<R> {
+    inner: BufReader<R>,
+    /// Carriage returns read but not passed on, as their line may end there.
+    held: usize,
+    /// Carriage returns to pass on, as their line went on.
+    released: usize,
+}
+
+impl<R: Read> LineEndingReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner: BufReader::with_capacity(READ_BUFFER_BYTES, inner),
+            held: 0,
+            released: 0,
+        }
+    }
+}
+
+impl<R: Read> Read for LineEndingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut filled = 0;
+        while filled < buf.len() {
+            if self.released > 0 {
+                let len = self.released.min(buf.len() - filled);
+                buf[filled..filled + len].fill(b'\r');
+                self.released -= len;
+                filled += len;
+                continue;
+            }
+
+            if filled > 0 && self.inner.buffer().is_empty() {
+                break;
+            }
+
+            let text = self.inner.fill_buf()?;
+            let Some(&next) = text.first() else {
+                break;
+            };
+
+            if next == b'\r' {
+                self.held += 1;
+                self.inner.consume(1);
+                continue;
+            }
+
+            let held = std::mem::take(&mut self.held);
+            if held > 0 && next != b'\n' {
+                self.released = held;
+                continue;
+            }
+
+            let end = memchr::memchr(b'\r', text).unwrap_or(text.len());
+            let len = end.min(buf.len() - filled);
+            buf[filled..filled + len].copy_from_slice(&text[..len]);
+            self.inner.consume(len);
+            filled += len;
+        }
+
+        Ok(filled)
+    }
+}
+
 /// Passes on UTF-8 text, leaving out what a line has past `limit` bytes.
 struct LineLimitReader<R> {
     inner: R,
@@ -403,7 +470,7 @@ pub fn search_file_from(
     };
 
     let mut reader = LineLimitReader::new(
-        DecodingReader::new(tracking, encoding, start.byte),
+        LineEndingReader::new(DecodingReader::new(tracking, encoding, start.byte)),
         MAX_SEARCHED_LINE_BYTES,
     );
 
@@ -432,7 +499,7 @@ pub fn search_file_from(
 
     let limit_reached = sink.matches.len() >= limit;
     let skipped_text = reader.skipped;
-    let read = reader.inner.get_ref();
+    let read = reader.inner.inner.get_ref().get_ref();
     let complete_lines = read.complete_lines;
     let mut found = sink.matches;
     share_match_text([&mut found], MAX_MATCH_TEXT_BYTES);
@@ -503,11 +570,24 @@ mod tests {
     }
 
     fn search_from(path: &Path, query: &str, byte: u64, line: usize) -> SearchProgress {
+        search_with(path, query, &MatchOptions::default(), byte, line)
+    }
+
+    fn regex_from(path: &Path, query: &str, byte: u64, line: usize) -> SearchProgress {
+        let options = MatchOptions {
+            is_regex: true.into(),
+            ..MatchOptions::default()
+        };
+
+        search_with(path, query, &options, byte, line)
+    }
+
+    fn search_with(path: &Path, query: &str, options: &MatchOptions, byte: u64, line: usize) -> SearchProgress {
         search_file_from(
             &path.into(),
             EncodingChoice::Detect,
             query,
-            &MatchOptions::default(),
+            options,
             &SearchStart { byte, line },
             MAX_SEARCH_RESULTS,
             &AtomicBool::new(false),
@@ -805,6 +885,69 @@ mod tests {
         assert!(progress.skipped_text);
         assert_eq!(progress.end_byte, to_offset(raw.len()));
         assert!(!search_from(&temp.path, "error", progress.end_byte, 3).skipped_text);
+    }
+
+    #[test]
+    fn the_end_of_a_line_matches_before_any_line_ending() {
+        let temp = temp_log("line-endings");
+        for raw in [
+            "foo\nfoo bar\nfoo\n",
+            "foo\r\nfoo bar\r\nfoo\r\n",
+            "foo\r\nfoo bar\nfoo\r",
+        ] {
+            fs::write(&temp.path, raw).expect("write log");
+            let progress = regex_from(&temp.path, "^foo$", 0, 0);
+            let lines: Vec<usize> = progress.matches.iter().map(|m| m.line_index).collect();
+            assert_eq!(lines, [0, 2], "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_resumed_search_counts_carriage_returns() {
+        let temp = temp_log("resumed-crlf");
+        fs::write(&temp.path, "foo\r\nfo").expect("write log");
+        let first = regex_from(&temp.path, "foo$", 0, 0);
+        assert_eq!((first.end_byte, first.end_line), (5, 1));
+        fs::write(&temp.path, "foo\r\nfoo\r\n").expect("write log");
+        let second = regex_from(&temp.path, "foo$", first.end_byte, first.end_line);
+        let lines: Vec<usize> = second.matches.iter().map(|m| m.line_index).collect();
+        assert_eq!(lines, [1]);
+        assert_eq!((second.end_byte, second.end_line), (10, 2));
+    }
+
+    #[test]
+    fn only_carriage_returns_that_end_a_line_are_left_out() {
+        struct Chunks<'a>(std::slice::Chunks<'a, u8>);
+
+        impl Read for Chunks<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let chunk = self.0.next().unwrap_or_default();
+                buf[..chunk.len()].copy_from_slice(chunk);
+                Ok(chunk.len())
+            }
+        }
+
+        let text = b"a\r\n\r\rb\r\r\n\n\r\nc\rd\r";
+        for chunk in 1..=text.len() {
+            for size in 1..=text.len() {
+                let mut reader = LineEndingReader::new(Chunks(text.chunks(chunk)));
+                let mut read = Vec::new();
+                let mut buf = vec![0; size];
+                loop {
+                    let n = reader.read(&mut buf).expect("read");
+                    if n == 0 {
+                        break;
+                    }
+
+                    read.extend_from_slice(&buf[..n]);
+                }
+
+                assert_eq!(
+                    read, b"a\n\r\rb\n\n\nc\rd",
+                    "chunks of {chunk}, {size} at a time"
+                );
+            }
+        }
     }
 
     #[test]
