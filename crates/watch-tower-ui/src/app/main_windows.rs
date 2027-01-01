@@ -711,7 +711,7 @@ pub fn open_for_client(files: Vec<ResolvedFile>, request: ActiveRequest, cx: &mu
     );
 }
 
-fn show_too_many_files(count: usize, window: &mut Window, cx: &mut App) {
+pub fn show_too_many_files(count: usize, window: &mut Window, cx: &mut App) {
     info!(count, "Showing that the folders have too many files");
     Notice::warning(translate!("folder-too-many-files", { "count" => count, "limit" => MAX_FOLDER_FILES }))
         .with_title(translate!("folder-too-many-files-title"))
@@ -1765,7 +1765,7 @@ mod tests {
         cx.clone()
             .update_window(window, |_, window, cx| {
                 watch_tower.update(cx, |_, cx| {
-                    WatchTower::open_files(vec![c], true, window, cx);
+                    WatchTower::open_files(vec![c], window, cx);
                 });
             })
             .expect("the window is open");
@@ -3708,7 +3708,7 @@ mod tests {
                 window
                     .update(cx, |_, window, cx| {
                         app.update(cx, |_, cx| {
-                            WatchTower::open_files(vec![path], true, window, cx);
+                            WatchTower::open_files(vec![path], window, cx);
                         });
                     })
                     .expect("the window is open");

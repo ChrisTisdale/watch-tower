@@ -47,6 +47,20 @@ status-version = v{ $version }
 config-load-error-title = Settings file couldn't be read
 config-load-error = { -product-name } is using default settings.
 config-load-error-moved = { -product-name } is using default settings. A backup of your settings file was made: { $file }
+config-settings-unreadable-title = { $count ->
+    [one] A setting couldn't be read
+   *[other] Some settings couldn't be read
+}
+config-settings-unreadable = { $count ->
+    [one] { -product-name } is using the default for { $settings }.
+   *[other] { -product-name } is using the defaults for these settings: { $settings }.
+}
+config-settings-unreadable-backup = { $count ->
+    [one] { -product-name } is using the default for { $settings }. A backup of your settings file was made: { $file }
+   *[other] { -product-name } is using the defaults for these settings: { $settings }. A backup of your settings file was made: { $file }
+}
+config-save-error-title = Settings couldn't be saved
+config-save-error = Your changes will be lost when { -product-name } closes.
 config-load-error-reveal = Show in Finder
 config-load-error-reveal-folder = Open containing folder
 notice-details = Details
@@ -54,6 +68,7 @@ notice-button-label = { $button }: { $message }
 notice-dismiss = Dismiss
 window-title-file = { $file } — { -product-name }
 tab-close-tooltip = Close { $name }
+folder-no-files = Couldn't find any files to open in { $folders }
 folder-too-many-files-title = Too many files to open
 folder-too-many-files = The folders you chose have { $count } files, and at most { $limit } can be opened at once. None were opened.
 move-tab-failed = Couldn't open a new window

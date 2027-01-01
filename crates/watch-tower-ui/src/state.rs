@@ -18,6 +18,7 @@
 
 use crate::commands::shortcuts;
 use crate::highlight_engine::{CompiledHighlightRule, recompile_highlight_rules};
+use crate::notice::Notice;
 use crate::rule_color::HighlightPalette;
 use crate::theme;
 use crate::theme::level_colors::LevelColors;
@@ -29,9 +30,10 @@ use std::time::Duration;
 use tracing::{debug, error, trace};
 use watch_tower_config::error_field;
 use watch_tower_config::{
-    AppConfig, Config, ConfigLoadProblem, LogViewConfig, LoggingConfig, LoggingError, SearchConfig,
+    AppConfig, Config, ConfigError, ConfigLoadProblem, LogViewConfig, LoggingConfig, LoggingError, SearchConfig,
 };
 use watch_tower_directories::AppDirectories;
+use watch_tower_localization::translate;
 
 bitflags! {
     /// What a settings change touches beyond saving and redrawing, so
@@ -63,6 +65,7 @@ pub struct AppState {
     save_task: Option<Task<()>>,
     save_dirs: Option<AppDirectories>,
     load_problem_reported: bool,
+    save_problem_reported: bool,
 }
 
 impl AppState {
@@ -87,6 +90,7 @@ impl AppState {
             save_task: None,
             save_dirs: None,
             load_problem_reported: false,
+            save_problem_reported: false,
         }
     }
 
@@ -250,9 +254,31 @@ impl AppState {
             |dirs| state.config.save_config_in(dirs),
         );
 
-        if let Err(err) = saved {
-            error!(error = error_field(&err), "Couldn't save the configuration");
+        match saved {
+            Ok(()) => state.save_problem_reported = false,
+            Err(err) => {
+                error!(error = error_field(&err), "Couldn't save the configuration");
+                if !state.save_problem_reported {
+                    let shown = Self::show_save_problem(&err, cx);
+                    cx.global_mut::<Self>().save_problem_reported = shown;
+                }
+            }
         }
+    }
+
+    fn show_save_problem(err: &ConfigError, cx: &mut App) -> bool {
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+            return false;
+        };
+
+        window
+            .update(cx, |_, window, cx| {
+                Notice::error(translate!("config-save-error"))
+                    .with_title(translate!("config-save-error-title"))
+                    .with_details(snafu::Report::from_error(err).to_string())
+                    .show(window, cx);
+            })
+            .is_ok()
     }
 
     pub fn flush_on_quit(cx: &App) {
@@ -318,6 +344,51 @@ mod tests {
         cx.run_until_parked();
         let text = std::fs::read_to_string(&saved).expect("saved");
         assert!(text.contains("font_size = 16"), "{text}");
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_save_is_reported_once_until_one_succeeds(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::{Root, WindowExt as _};
+        use gpui_kit::prelude::*;
+
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let blocker = tmp.path().join("config");
+        std::fs::write(&blocker, "not a folder").expect("write the file");
+        let dirs = AppDirectories {
+            config_dir: blocker.clone(),
+            log_dir: tmp.path().join("logs"),
+            state_dir: tmp.path().join("state"),
+        };
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(AppState::saving_in(AppConfig::default(), dirs));
+        });
+
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let content = cx.new(|_| gpui_kit::Empty);
+            Root::new(content, window, cx)
+        });
+
+        let notices_after_change = |cx: &mut gpui_kit::VisualTestContext, size: u8| {
+            cx.cx.update(|cx| {
+                AppState::update(cx, Changed::empty(), |config| {
+                    config.log_view.font_size = size;
+                });
+
+                AppState::flush_save(cx);
+            });
+
+            cx.update(|window, cx| window.notifications(cx).len())
+        };
+
+        assert_eq!(notices_after_change(cx, 14), 1);
+        assert_eq!(notices_after_change(cx, 15), 1, "reported already");
+        std::fs::remove_file(&blocker).expect("remove the file");
+        assert_eq!(notices_after_change(cx, 16), 1, "saved");
+        std::fs::remove_dir_all(&blocker).expect("remove the folder");
+        std::fs::write(&blocker, "not a folder").expect("write the file");
+        assert_eq!(notices_after_change(cx, 17), 2);
     }
 
     #[gpui_kit::test]

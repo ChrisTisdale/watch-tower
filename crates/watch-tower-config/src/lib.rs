@@ -30,6 +30,7 @@ mod log_view_config;
 mod logging_config;
 mod logging_error;
 mod recent_files_config;
+mod recovery;
 #[cfg(feature = "schema")]
 mod schema;
 mod search_config;
@@ -60,10 +61,10 @@ pub use logging_error::LoggingError;
 pub use recent_files_config::{
     DEFAULT_RECENT_FILES_LIMIT, MAX_RECENT_FILES_LIMIT, MissingRecentFiles, RecentFilesConfig,
 };
+pub use recovery::UnreadableSetting;
 #[cfg(feature = "schema")]
 pub use schema::config_schema;
 pub use search_config::SearchConfig;
-use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
 pub use shortcuts_config::{ShortcutDisplay, ShortcutsConfig};
 use snafu::ResultExt;
@@ -71,7 +72,7 @@ pub use startup_config::{SessionRestore, StartupConfig};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 pub use toggle::Toggle;
-use toml::de::DeTable;
+use toml::Table;
 use tracing::{debug, info, trace, warn};
 pub use visitor::StringOrI64Visitor;
 use watch_tower_directories::{AppDirectories, app_dirs};
@@ -133,14 +134,28 @@ pub struct Config {
 pub struct ConfigLoadProblem {
     /// The error, including its causes.
     pub error: String,
-    /// Where an unparsable file was moved, so defaults can be saved in its place.
-    pub moved_to: Option<PathBuf>,
+    /// The settings that use their default because they couldn't be read. If
+    /// there are none, all of them do.
+    pub unreadable: Vec<UnreadableSetting>,
+    /// The backup of the file, which saving the settings overwrites.
+    pub backup: Option<PathBuf>,
+}
+
+/// What a configuration file holds.
+#[derive(Debug, Default)]
+struct LoadedConfig {
+    config: Config,
+    unreadable: Vec<UnreadableSetting>,
+    unknown: Table,
 }
 
 /// The loaded configuration, and why the file couldn't be used, if it couldn't.
 #[derive(Debug, Default)]
 pub struct AppConfig {
     config: Config,
+    /// Settings in the file that this version doesn't know, such as those of a
+    /// later one. They are saved again.
+    unknown: Table,
     load_problem: Option<ConfigLoadProblem>,
 }
 
@@ -148,71 +163,103 @@ impl AppConfig {
     /// Loads the configuration, falling back to defaults if it can't be used,
     /// so a bad file never stops the application from starting.
     ///
-    /// A file that fails to parse is renamed to `<name>.bak`, replacing an earlier
-    /// one, so saving the defaults doesn't overwrite it. [`Self::load_problem`] reports
-    /// what happened so it can be shown to the user.
+    /// A setting that can't be read uses its default, and the file is copied to
+    /// `<name>.bak`. A file that isn't valid TOML or has an unknown version is
+    /// renamed to that. Either replaces an earlier backup.
+    /// [`Self::load_problem`] reports what happened so it can be shown to the user.
     #[must_use]
     pub fn load_config_or_default() -> Self {
         match app_dirs() {
             Ok(app_directories) => Self::load_or_default_in(app_directories),
             Err(err) => Self {
-                config: Config::default(),
                 load_problem: Some(ConfigLoadProblem {
                     error: snafu::Report::from_error(&err).to_string(),
-                    moved_to: None,
+                    unreadable: Vec::new(),
+                    backup: None,
                 }),
+                ..Self::default()
             },
         }
     }
 
     fn load_or_default_in(app_directories: &AppDirectories) -> Self {
-        match Config::from_file(None, app_directories) {
-            Ok(config) => Self {
+        let back_up_file = |back_up: fn(&Path, &Path) -> std::io::Result<()>| {
+            Config::get_global_config_file(app_directories)
+                .ok()
+                .flatten()
+                .and_then(|file| watch_tower_paths::resolve_path(&file).ok())
+                .and_then(|file| Self::back_up(&file, back_up))
+        };
+
+        match Config::load(app_directories) {
+            Ok(LoadedConfig {
                 config,
-                load_problem: None,
-            },
+                unreadable,
+                unknown,
+            }) => {
+                let load_problem = (!unreadable.is_empty()).then(|| {
+                    let error = unreadable
+                        .iter()
+                        .map(|setting| format!("{}: {}", setting.name, setting.error))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+
+                    warn!(%error, "Couldn't read some settings; using their defaults");
+                    ConfigLoadProblem {
+                        error,
+                        unreadable,
+                        backup: back_up_file(|from, to| fs::copy(from, to).map(|_| ())),
+                    }
+                });
+
+                Self {
+                    config,
+                    unknown,
+                    load_problem,
+                }
+            }
             Err(err) => {
                 let error = snafu::Report::from_error(&err).to_string();
-                let moved_to = if matches!(err, ConfigError::Parse { .. }) {
-                    Config::get_global_config_file(app_directories)
-                        .ok()
-                        .flatten()
-                        .and_then(|file| watch_tower_paths::resolve_path(&file).ok())
-                        .and_then(|file| Self::move_aside(&file))
+                let backup = if matches!(err, ConfigError::Parse { .. }) {
+                    back_up_file(|from, to| fs::rename(from, to))
                 } else {
                     None
                 };
 
                 warn!(
                     error = error_field(&err),
-                    moved_to = moved_to
+                    backup = backup
                         .as_ref()
                         .map(|path| tracing::field::display(path.display())),
                     "Couldn't load the configuration; using the defaults"
                 );
 
                 Self {
-                    config: Config::default(),
-                    load_problem: Some(ConfigLoadProblem { error, moved_to }),
+                    load_problem: Some(ConfigLoadProblem {
+                        error,
+                        unreadable: Vec::new(),
+                        backup,
+                    }),
+                    ..Self::default()
                 }
             }
         }
     }
 
-    fn move_aside(file: &Path) -> Option<PathBuf> {
+    fn back_up(file: &Path, back_up: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> Option<PathBuf> {
         let mut name = file.file_name()?.to_os_string();
         name.push(".bak");
         let target = file.with_file_name(name);
-        match fs::rename(file, &target) {
+        match back_up(file, &target) {
             Ok(()) => {
-                debug!(from = %file.display(), to = %target.display(), "Moved the unreadable configuration file aside");
+                debug!(from = %file.display(), to = %target.display(), "Backed up the configuration file");
                 Some(target)
             }
             Err(err) => {
                 warn!(
                     path = %file.display(),
                     error = error_field(&err),
-                    "Couldn't move the unreadable configuration file aside; saving settings will replace it"
+                    "Couldn't back up the configuration file; saving settings will replace it"
                 );
 
                 None
@@ -269,7 +316,7 @@ impl AppConfig {
             path: &resolved_dir,
         })?;
 
-        self.config.save_to_path(&target)
+        self.config.save_with(&self.unknown, &target)
     }
 
     fn resolve_save_target(config_dir: &Path) -> std::io::Result<PathBuf> {
@@ -307,8 +354,8 @@ impl AppConfig {
                     .flatten()
             })
             .and_then(|file| watch_tower_paths::resolve_path(&file).ok())
-            .and_then(|file| Config::read_logging_config(&file).ok())
-            .unwrap_or_default()
+            .and_then(|file| Config::read_config_file(&file).ok())
+            .map_or_else(LoggingConfig::default, |loaded| loaded.config.logging)
     }
 
     /// Applies the current logging settings to the running logger, without
@@ -342,12 +389,7 @@ impl Default for Config {
 }
 
 impl Config {
-    fn from_file(file_path: Option<&Path>, app_directories: &AppDirectories) -> Result<Self, ConfigError> {
-        if let Some(file_path) = file_path {
-            info!(path = %file_path.display(), "Loading the configuration");
-            return Self::read_config_file(file_path);
-        }
-
+    fn load(app_directories: &AppDirectories) -> Result<LoadedConfig, ConfigError> {
         let config_file = Self::get_global_config_file(app_directories)?;
         if let Some(config_file) = config_file
             && let Ok(config_file) = watch_tower_paths::resolve_path(&config_file)
@@ -361,7 +403,7 @@ impl Config {
             "No configuration file; using the defaults"
         );
 
-        Ok(Self::default())
+        Ok(LoadedConfig::default())
     }
 
     /// The settings file in the configuration folder, if there is one. An
@@ -399,42 +441,45 @@ impl Config {
         Ok(None)
     }
 
-    fn get_version(content: &DeTable) -> ConfigFileVersion {
-        content
-            .get_key_value("version")
-            .and_then(|v| ConfigFileVersion::deserialize(v.1.to_owned().into_deserializer()).ok())
-            .unwrap_or(ConfigFileVersion::V1)
-    }
-
-    fn read_config_file(file_path: &Path) -> Result<Self, ConfigError> {
+    fn read_config_file(file_path: &Path) -> Result<LoadedConfig, ConfigError> {
         trace!(path = %file_path.display(), "Reading the configuration file");
         let content = fs::read_to_string(file_path).with_context(|_| ReadSnafu { path: file_path })?;
+        let parse_error = || ParseSnafu { path: file_path };
+        let mut file: Table = content.parse().with_context(|_| parse_error())?;
+        let version = file
+            .get("version")
+            .cloned()
+            .map_or_else(
+                || Ok(ConfigFileVersion::default()),
+                ConfigFileVersion::deserialize,
+            )
+            .with_context(|_| parse_error())?;
 
-        let table = DeTable::parse(&content).context(ParseSnafu { path: file_path })?;
-
-        let version = Self::get_version(table.as_ref());
         debug!(path = %file_path.display(), %version, "Parsed the configuration file");
-        let mut config = match version {
+        let (mut config, unreadable) = match version {
             ConfigFileVersion::V1 => {
-                Self::deserialize(table.into_deserializer()).with_context(|_| ParseSnafu { path: file_path })?
+                if let Ok(config) = toml::from_str::<Self>(&content) {
+                    (config, Vec::new())
+                } else {
+                    let unreadable = recovery::take_unreadable(&mut file);
+                    let config = Self::deserialize(file.clone()).with_context(|_| parse_error())?;
+                    (config, unreadable)
+                }
             }
         };
 
+        let known = Table::try_from(&config).context(SerializeSnafu)?;
+        let unknown = recovery::unknown_settings(&file, &known);
+        if !unknown.is_empty() {
+            debug!(path = %file_path.display(), "The configuration has settings this version doesn't know");
+        }
+
         Self::resolve_logging_path(&mut config.logging, file_path)?;
-        Ok(config)
-    }
-
-    fn read_logging_config(file_path: &Path) -> Result<LoggingConfig, ConfigError> {
-        let content = fs::read_to_string(file_path).with_context(|_| ReadSnafu { path: file_path })?;
-        let table = DeTable::parse(&content).context(ParseSnafu { path: file_path })?;
-        let mut logging = match table.get_ref().get("logging") {
-            Some(section) => LoggingConfig::deserialize(section.to_owned().into_deserializer())
-                .with_context(|_| ParseSnafu { path: file_path })?,
-            None => LoggingConfig::default(),
-        };
-
-        Self::resolve_logging_path(&mut logging, file_path)?;
-        Ok(logging)
+        Ok(LoadedConfig {
+            config,
+            unreadable,
+            unknown,
+        })
     }
 
     fn resolve_logging_path(logging: &mut LoggingConfig, file_path: &Path) -> Result<(), ConfigError> {
@@ -457,7 +502,20 @@ impl Config {
     /// # Errors
     /// Returns [`ConfigError`] if serialization or writing fails.
     pub fn save_to_path(&self, file_path: &Path) -> Result<(), ConfigError> {
-        let settings = toml::to_string_pretty(self).context(SerializeSnafu)?;
+        self.save_with(&Table::new(), file_path)
+    }
+
+    fn save_with(&self, unknown: &Table, file_path: &Path) -> Result<(), ConfigError> {
+        let settings = if unknown.is_empty() {
+            toml::to_string_pretty(self)
+        } else {
+            Table::try_from(self).and_then(|mut settings| {
+                recovery::add_unknown(&mut settings, unknown);
+                toml::to_string_pretty(&settings)
+            })
+        }
+        .context(SerializeSnafu)?;
+
         let content = format!("#:schema {}\n\n{settings}", self.version.schema_url());
         Self::write_atomically(file_path, content.as_bytes()).with_context(|_| WriteSnafu { path: file_path })?;
         debug!(path = %file_path.display(), bytes = content.len(), "Saved the configuration");
@@ -508,29 +566,81 @@ mod tests {
         }
     }
 
+    fn read(file: &Path) -> Config {
+        Config::read_config_file(file)
+            .expect("read the configuration")
+            .config
+    }
+
+    fn write_config(directories: &AppDirectories, text: &str) -> PathBuf {
+        fs::create_dir_all(&directories.config_dir).unwrap();
+        let file = directories.config_dir.join(GLOBAL_CONFIG_FILE);
+        fs::write(&file, text).unwrap();
+        file
+    }
+
     #[test]
-    fn the_logging_section_is_read_even_when_the_rest_is_invalid() {
+    fn one_unreadable_setting_leaves_the_others() {
         let tmp = tempfile::tempdir().expect("create temporary folder");
-        let file = tmp.path().join(GLOBAL_CONFIG_FILE);
-        fs::write(
-            &file,
-            "[logging]\nlevel = 'debug'\nlogging_path = 'diagnostics'\n[log_view]\nfont_size = 'huge'\n",
-        )
-        .unwrap();
+        let directories = test_directories(tmp.path());
+        let text = "[logging]\nlevel = 'debug'\nlogging_path = 'diagnostics'\n\
+                    [log_view]\nfont_size = 'huge'\ntab_width = 8\n";
 
-        assert!(Config::read_config_file(&file).is_err());
-        let logging = Config::read_logging_config(&file).unwrap();
-        assert_eq!(logging.level, LoggingLevel::Debug);
-        assert_eq!(logging.logging_path, Some(tmp.path().join("diagnostics")));
+        let file = write_config(&directories, text);
+        let app = AppConfig::load_or_default_in(&directories);
+        assert_eq!(app.config().logging.level, LoggingLevel::Debug);
+        assert!(
+            app.config()
+                .logging
+                .logging_path
+                .as_ref()
+                .is_some_and(|path| path.is_absolute() && path.ends_with("config/diagnostics"))
+        );
+        assert_eq!(app.config().log_view.tab_width, 8);
+        assert_eq!(app.config().log_view.font_size, DEFAULT_CONTENT_FONT_SIZE);
 
-        fs::write(&file, "version = 1\n").unwrap();
-        assert_eq!(
-            Config::read_logging_config(&file).unwrap(),
-            LoggingConfig::default()
+        let problem = app.load_problem().expect("problem is reported");
+        assert_eq!(problem.unreadable.len(), 1);
+        assert_eq!(problem.unreadable[0].name, "log_view.font_size");
+        assert!(problem.error.contains("log_view.font_size"));
+        let backup = problem.backup.as_ref().expect("a backup was made");
+        assert_eq!(fs::read_to_string(backup).unwrap(), text);
+        assert_eq!(fs::read_to_string(&file).unwrap(), text, "still in place");
+    }
+
+    #[test]
+    fn settings_of_a_later_version_survive_saving() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let directories = test_directories(tmp.path());
+        let file = write_config(
+            &directories,
+            "minimap = true\n[log_view]\nwrap = 'words'\ntab_width = 8\n[bookmarks]\nlimit = 3\n",
         );
 
-        fs::write(&file, "[logging\n").unwrap();
-        assert!(Config::read_logging_config(&file).is_err());
+        let mut app = AppConfig::load_or_default_in(&directories);
+        assert_eq!(app.load_problem(), None);
+        app.config_mut().log_view.tab_width = 2;
+        app.save_config_in(&directories).expect("save");
+
+        let text = fs::read_to_string(&file).unwrap();
+        let saved: Table = text.parse().expect("valid TOML");
+        assert_eq!(saved["minimap"].as_bool(), Some(true));
+        assert_eq!(saved["log_view"]["wrap"].as_str(), Some("words"));
+        assert_eq!(saved["log_view"]["tab_width"].as_integer(), Some(2));
+        assert_eq!(saved["bookmarks"]["limit"].as_integer(), Some(3));
+        assert_eq!(read(&file), *app.config());
+    }
+
+    #[test]
+    fn a_file_of_an_unknown_version_is_moved_aside() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let directories = test_directories(tmp.path());
+        let file = write_config(&directories, "version = 2\n[log_view]\ntab_width = 8\n");
+        let app = AppConfig::load_or_default_in(&directories);
+        assert_eq!(app.config(), &Config::default());
+        let problem = app.load_problem().expect("problem is reported");
+        assert!(problem.unreadable.is_empty() && problem.backup.is_some());
+        assert!(!file.exists());
     }
 
     #[test]
@@ -548,13 +658,13 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let file = root.join(GLOBAL_CONFIG_FILE);
         Config::default().save_to_path(&file).unwrap();
-        let reloaded = Config::from_file(Some(&file), &test_directories(&root)).unwrap();
+        let reloaded = read(&file);
         assert_eq!(reloaded.logging.logging_path, None);
         reloaded.save_to_path(&file).unwrap();
         assert!(!fs::read_to_string(&file).unwrap().contains("logging_path"));
 
         fs::write(&file, "[logging]\nlogging_path = \"diagnostics\"\n").unwrap();
-        let reloaded = Config::from_file(Some(&file), &test_directories(&root)).unwrap();
+        let reloaded = read(&file);
         assert_eq!(
             reloaded.logging.logging_path,
             Some(root.join("diagnostics"))
@@ -577,7 +687,9 @@ mod tests {
         app.save_config_in(&directories)
             .expect("save into missing directory");
 
-        let reloaded = Config::from_file(None, &directories).expect("reload saved configuration");
+        let reloaded = Config::load(&directories)
+            .expect("reload saved configuration")
+            .config;
         assert_eq!(reloaded.locale.locale.as_deref(), Some("de"));
         assert_eq!(reloaded.logging.level, LoggingLevel::Debug);
     }
@@ -600,7 +712,7 @@ mod tests {
         assert_eq!(app.config(), &Config::default());
         let problem = app.load_problem().expect("problem is reported");
         assert!(problem.error.contains("TOML"), "{}", problem.error);
-        let moved_to = problem.moved_to.clone().expect("file moved aside");
+        let moved_to = problem.backup.clone().expect("file moved aside");
         assert_eq!(moved_to.file_name(), Some("config.toml.bak".as_ref()));
         assert_eq!(fs::read_to_string(&moved_to).unwrap(), "[appearance");
         assert!(!fs::exists(&file).unwrap());
@@ -676,7 +788,7 @@ mod tests {
 
         cfg.save_to_path(&cfg_path).expect("save config");
 
-        let reloaded = Config::from_file(Some(&cfg_path), &test_directories(&temp_dir)).expect("reload config");
+        let reloaded = read(&cfg_path);
         assert_eq!(reloaded.locale.locale.as_deref(), Some("de-DE"));
         assert_eq!(
             reloaded.locale.number_format(),
@@ -702,10 +814,7 @@ mod tests {
             let text = fs::read_to_string(&path).unwrap();
             assert_eq!(text.lines().next(), Some(first.as_str()));
             assert_eq!(text.matches("#:schema").count(), 1);
-            Config::from_file(Some(&path), &test_directories(tmp.path()))
-                .unwrap()
-                .save_to_path(&path)
-                .unwrap();
+            read(&path).save_to_path(&path).unwrap();
         }
     }
 

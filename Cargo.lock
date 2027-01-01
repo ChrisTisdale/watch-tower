@@ -9090,6 +9090,7 @@ dependencies = [
  "watch-tower-config",
  "watch-tower-directories",
  "watch-tower-ipc",
+ "watch-tower-paths",
  "watch-tower-platform",
  "watch-tower-ui",
 ]
@@ -9196,6 +9197,7 @@ dependencies = [
  "snafu",
  "tempfile",
  "tracing",
+ "url",
 ]
 
 [[package]]
