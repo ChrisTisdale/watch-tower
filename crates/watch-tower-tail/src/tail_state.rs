@@ -23,7 +23,7 @@
 
 use crate::encoding::{EncodingChoice, TextEncoding};
 use crate::error_field;
-use crate::file_index::{PageLoad, PageRequest, ScanCursor, ScanDelta};
+use crate::file_index::{PageLoad, PageRequest, ScanControl, ScanCursor, ScanDelta};
 use crate::source::{LogSource, SourceFacts};
 use crate::{DisplayLine, LineCopy, PagedFileIndex, ReadProblem};
 use std::collections::hash_map::Entry;
@@ -32,12 +32,12 @@ use std::io;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use tracing::{debug, info, trace, warn};
 
 const PREFETCH_PAGES: usize = 1;
 
+/// How long a scan may go without reading anything, and a page read may take.
 /// A read from a network share that has gone away can block for minutes, or for good.
 const STALLED_AFTER: Duration = Duration::from_secs(20);
 
@@ -49,9 +49,10 @@ const SCAN_TAIL_PAGES: usize = 4;
 enum ScanState {
     Idle,
     Running {
-        since: Instant,
+        progress_at: Instant,
+        bytes_read: u64,
         rescan: bool,
-        cancel: Arc<AtomicBool>,
+        control: Arc<ScanControl>,
     },
 }
 
@@ -75,7 +76,7 @@ pub struct ScanJob {
     id: u64,
     cursor: ScanCursor,
     tail_pages: usize,
-    cancel: Arc<AtomicBool>,
+    control: Arc<ScanControl>,
 }
 
 impl ScanJob {
@@ -83,7 +84,7 @@ impl ScanJob {
     /// pages the scan changed, so they go into the cache with it.
     #[must_use]
     pub fn run(self) -> ScanRun {
-        let result = PagedFileIndex::scan(&self.cursor, &self.cancel);
+        let result = PagedFileIndex::scan(&self.cursor, &self.control);
         let pages = result.as_ref().ok().and_then(|delta| {
             let request = delta.changed_pages(self.cursor.source(), self.tail_pages)?;
             Some(request.read(&mut None))
@@ -205,8 +206,8 @@ impl TailState {
 
         debug!(path = %self.path().display(), ?choice, "Choosing the encoding");
         self.index.set_encoding(choice);
-        if let ScanState::Running { cancel, .. } = &self.scan {
-            cancel.store(true, Ordering::Relaxed);
+        if let ScanState::Running { control, .. } = &self.scan {
+            control.cancel();
             self.scan = ScanState::Idle;
         }
 
@@ -320,7 +321,7 @@ impl TailState {
     /// Starts a scan for appended bytes, returning the job to run with
     /// [`ScanJob::run`]. While one is running it returns `None` and asks for
     /// another scan once that one finishes, unless the running one has
-    /// stalled: then it is given up, its result ignored, and a new one starts.
+    /// stopped reading: then it is given up, its result ignored, and a new one starts.
     ///
     /// When the last page is cached, someone has been looking at the end of
     /// the file, so the job also reads the last pages the scan changes. They
@@ -333,12 +334,19 @@ impl TailState {
 
     fn begin_scan_at(&mut self, now: Instant) -> Option<ScanJob> {
         if let ScanState::Running {
-            since,
+            progress_at,
+            bytes_read,
             rescan,
-            cancel,
+            control,
         } = &mut self.scan
         {
-            let elapsed = now.saturating_duration_since(*since);
+            let read = control.bytes_read();
+            if read != *bytes_read {
+                *bytes_read = read;
+                *progress_at = now;
+            }
+
+            let elapsed = now.saturating_duration_since(*progress_at);
             if elapsed < STALLED_AFTER {
                 *rescan = true;
                 return None;
@@ -347,19 +355,20 @@ impl TailState {
             warn!(
                 path = %self.index.path().display(),
                 ?elapsed,
-                "A scan of the file has not finished; starting another"
+                "A scan of the file has stopped reading; starting another"
             );
 
-            cancel.store(true, Ordering::Relaxed);
+            control.cancel();
         }
 
         trace!(path = %self.path().display(), "Checking disk for appended bytes");
         self.scan_id += 1;
-        let cancel = Arc::new(AtomicBool::new(false));
+        let control = Arc::new(ScanControl::default());
         self.scan = ScanState::Running {
-            since: now,
+            progress_at: now,
+            bytes_read: 0,
             rescan: false,
-            cancel: Arc::clone(&cancel),
+            control: Arc::clone(&control),
         };
 
         let tail_shown = self
@@ -370,7 +379,7 @@ impl TailState {
             id: self.scan_id,
             cursor: self.index.scan_cursor(),
             tail_pages: if tail_shown { SCAN_TAIL_PAGES } else { 0 },
-            cancel,
+            control,
         })
     }
 
@@ -962,6 +971,55 @@ mod tests {
         assert!(!state.is_scanning());
         assert!(scan(&mut state).changed);
         assert_eq!(state.len(), 2);
+    }
+
+    #[test]
+    fn a_slow_scan_that_keeps_reading_is_not_given_up() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write file");
+        let mut state = TailState::new(path);
+        let start = Instant::now();
+        let slow = state.begin_scan_at(start).expect("first scan starts");
+        let control = Arc::clone(&slow.control);
+        for check in 1..10 {
+            control.add_read(1);
+            assert!(
+                state.begin_scan_at(start + STALLED_AFTER * check).is_none(),
+                "it has read more since the last check"
+            );
+        }
+
+        assert!(state.finish_scan(slow.run()).changed);
+        assert_eq!(state.len(), 1);
+    }
+
+    #[test]
+    fn a_scan_that_stops_reading_partway_is_given_up() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\n").expect("write file");
+        let mut state = TailState::new(path);
+        let start = Instant::now();
+        let stuck = state.begin_scan_at(start).expect("first scan starts");
+        stuck.control.add_read(1);
+        let last_read = start + STALLED_AFTER;
+        assert!(state.begin_scan_at(last_read).is_none());
+        assert!(state.begin_scan_at(last_read + STALLED_AFTER / 2).is_none());
+        assert!(state.begin_scan_at(last_read + STALLED_AFTER).is_some());
+        assert!(stuck.run().result.is_err(), "it was cancelled");
+    }
+
+    #[test]
+    fn a_scan_reports_the_bytes_it_reads() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let path = tmp.path().join("app.log");
+        std::fs::write(&path, "one\ntwo\n").expect("write file");
+        let mut state = TailState::new(path);
+        let job = state.begin_scan().expect("no scan running");
+        let control = Arc::clone(&job.control);
+        assert!(state.finish_scan(job.run()).changed);
+        assert_eq!(control.bytes_read(), 8);
     }
 
     #[test]
