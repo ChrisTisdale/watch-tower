@@ -64,7 +64,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData"] }
 libc = { version = "0.2.192" }
-wayland-client = { version = "0.31.15", features = ["system"] }
+wayland-client = { version = "0.31.15", features = ["dlopen", "system"] }
 wayland-protocols = { version = "0.32.13", default-features = false, features = ["client", "staging"] }
 rustix = { version = "1.1.7" }
 

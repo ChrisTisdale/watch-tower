@@ -35,7 +35,7 @@ cargo install --locked typos-cli cargo-deny
 Watch Tower runs on Wayland or X11 and draws with Vulkan, so make sure your graphics driver supports it. One build supports both display servers, so the commands below install the packages for both:
 
 - **X11** (`libxcb` and `libxkbcommon-x11`): always needed, even if you only use Wayland, because the build links to them.
-- **Wayland** (`wayland`, or `libwayland` on Debian and Ubuntu): needed to run on Wayland, and to build `watch-tower-ipc` or `watch-tower-platform` on their own, such as with `cargo nextest run -p`. The full app builds without it.
+- **Wayland** (`wayland`, or `libwayland` on Debian and Ubuntu): needed to run on Wayland. The build doesn't need it, because the app loads it when it starts.
 
 The Vulkan validation layers are included too: debug builds use them to report graphics errors.
 
