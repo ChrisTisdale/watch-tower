@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -40,7 +40,7 @@ mod toggle;
 mod visitor;
 mod windows_config;
 
-use crate::error::{ParseSnafu, ReadSnafu, ResolveSnafu, SerializeSnafu, WriteSnafu};
+use crate::error::{NotBackedUpSnafu, ParseSnafu, ReadSnafu, ResolveSnafu, SerializeSnafu, WriteSnafu};
 pub use appearance_config::{AppearanceConfig, ThemeConfig, ThemeSource};
 pub use editor_config::EditorConfig;
 pub use error::{ConfigError, InvalidValue};
@@ -157,6 +157,9 @@ pub struct AppConfig {
     /// later one. They are saved again.
     unknown: Table,
     load_problem: Option<ConfigLoadProblem>,
+    /// Whether the file is still the one that `load_problem` is about, without a
+    /// backup, so saving must not replace it.
+    only_copy: bool,
 }
 
 impl AppConfig {
@@ -164,8 +167,9 @@ impl AppConfig {
     /// so a bad file never stops the application from starting.
     ///
     /// A setting that can't be read uses its default, and the file is copied to
-    /// `<name>.bak`. A file that isn't valid TOML or has an unknown version is
-    /// renamed to that. Either replaces an earlier backup.
+    /// `<name>.bak`. A file that isn't UTF-8 or valid TOML, or has an unknown
+    /// version, is renamed to that. Either replaces an earlier backup. A file
+    /// without a backup isn't replaced by saving.
     /// [`Self::load_problem`] reports what happened so it can be shown to the user.
     #[must_use]
     pub fn load_config_or_default() -> Self {
@@ -177,6 +181,7 @@ impl AppConfig {
                     unreadable: Vec::new(),
                     backup: None,
                 }),
+                only_copy: true,
                 ..Self::default()
             },
         }
@@ -215,12 +220,21 @@ impl AppConfig {
                 Self {
                     config,
                     unknown,
+                    only_copy: load_problem
+                        .as_ref()
+                        .is_some_and(|problem| problem.backup.is_none()),
                     load_problem,
                 }
             }
             Err(err) => {
                 let error = snafu::Report::from_error(&err).to_string();
-                let backup = if matches!(err, ConfigError::Parse { .. }) {
+                let unusable = match &err {
+                    ConfigError::Parse { .. } => true,
+                    ConfigError::Read { source, .. } => source.kind() == std::io::ErrorKind::InvalidData,
+                    _ => false,
+                };
+
+                let backup = if unusable {
                     back_up_file(|from, to| fs::rename(from, to))
                 } else {
                     None
@@ -235,6 +249,7 @@ impl AppConfig {
                 );
 
                 Self {
+                    only_copy: backup.is_none(),
                     load_problem: Some(ConfigLoadProblem {
                         error,
                         unreadable: Vec::new(),
@@ -259,7 +274,7 @@ impl AppConfig {
                 warn!(
                     path = %file.display(),
                     error = error_field(&err),
-                    "Couldn't back up the configuration file; saving settings will replace it"
+                    "Couldn't back up the configuration file; saving settings won't replace it"
                 );
 
                 None
@@ -293,8 +308,9 @@ impl AppConfig {
     /// Saves the current configuration to the global `config.toml` file.
     ///
     /// # Errors
-    /// Returns [`ConfigError`] if the directory cannot be created, serialized, or written.
-    pub fn save_config(&self) -> Result<(), ConfigError> {
+    /// Returns [`ConfigError`] if the directory cannot be created, serialized, or written,
+    /// or the file couldn't be read at startup and has no backup.
+    pub fn save_config(&mut self) -> Result<(), ConfigError> {
         self.save_config_in(app_dirs().map_err(|_| ConfigError::HomeDirectory)?)
     }
 
@@ -302,7 +318,7 @@ impl AppConfig {
     ///
     /// # Errors
     /// As [`Self::save_config`].
-    pub fn save_config_in(&self, app_directories: &AppDirectories) -> Result<(), ConfigError> {
+    pub fn save_config_in(&mut self, app_directories: &AppDirectories) -> Result<(), ConfigError> {
         let resolved_dir =
             watch_tower_paths::resolve_home_path(&app_directories.config_dir).with_context(|_| ResolveSnafu {
                 path: &app_directories.config_dir,
@@ -316,7 +332,13 @@ impl AppConfig {
             path: &resolved_dir,
         })?;
 
-        self.config.save_with(&self.unknown, &target)
+        if self.only_copy && fs::exists(&target).with_context(|_| WriteSnafu { path: &target })? {
+            return NotBackedUpSnafu { path: target }.fail();
+        }
+
+        self.config.save_with(&self.unknown, &target)?;
+        self.only_copy = false;
+        Ok(())
     }
 
     fn resolve_save_target(config_dir: &Path) -> std::io::Result<PathBuf> {
@@ -695,6 +717,72 @@ mod tests {
     }
 
     #[test]
+    fn a_file_in_another_encoding_is_backed_up() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let directories = test_directories(tmp.path());
+        let file = write_config(&directories, "");
+        let raw = b"[log_view]\ntab_width = 8 # \xe9\n";
+        fs::write(&file, raw).unwrap();
+        let mut app = AppConfig::load_or_default_in(&directories);
+        assert_eq!(app.config(), &Config::default());
+        let problem = app.load_problem().expect("problem is reported");
+        let backup = problem.backup.clone().expect("a backup was made");
+        app.save_config_in(&directories).expect("save defaults");
+        assert_eq!(fs::read(backup).unwrap(), raw);
+        assert_eq!(read(&file), Config::default());
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_backed_up_is_not_replaced() {
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let directories = test_directories(tmp.path());
+        for text in ["[appearance", "[log_view]\ntab_width = 'wide'\n"] {
+            let file = write_config(&directories, text);
+            let blocker = directories.config_dir.join("config.toml.bak");
+            fs::create_dir_all(blocker.join("inside")).unwrap();
+            let mut app = AppConfig::load_or_default_in(&directories);
+            assert!(
+                app.load_problem()
+                    .is_some_and(|problem| problem.backup.is_none())
+            );
+            assert!(matches!(
+                app.save_config_in(&directories),
+                Err(ConfigError::NotBackedUp { .. })
+            ));
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+
+            fs::remove_file(&file).unwrap();
+            app.save_config_in(&directories)
+                .expect("save once the file is gone");
+
+            app.save_config_in(&directories)
+                .expect("save over its own file");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_without_read_access_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let directories = test_directories(tmp.path());
+        let file = write_config(&directories, "[log_view]\ntab_width = 8\n");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&file).is_ok() {
+            return;
+        }
+
+        let mut app = AppConfig::load_or_default_in(&directories);
+        assert!(matches!(
+            app.save_config_in(&directories),
+            Err(ConfigError::NotBackedUp { .. })
+        ));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read(&file).log_view.tab_width, 8);
+    }
+
+    #[test]
     fn unparsable_config_is_moved_aside_and_defaults_are_used() {
         let tmp = tempfile::tempdir().expect("create temporary folder");
         let root = tmp.path().join("root");
@@ -708,7 +796,7 @@ mod tests {
         let file = root.join(GLOBAL_CONFIG_FILE);
         fs::write(&file, "[appearance").unwrap();
 
-        let app = AppConfig::load_or_default_in(&directories);
+        let mut app = AppConfig::load_or_default_in(&directories);
         assert_eq!(app.config(), &Config::default());
         let problem = app.load_problem().expect("problem is reported");
         assert!(problem.error.contains("TOML"), "{}", problem.error);

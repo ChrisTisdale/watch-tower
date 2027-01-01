@@ -4,7 +4,7 @@ Watch Tower reads its settings from a `config.toml` file in [TOML](https://toml.
 
 If you edit the file by hand, close Watch Tower first. The file is only read at startup, and changing something in Settings rewrites it, which removes any comments you added.
 
-If a setting has a value Watch Tower can't read, it uses the default for that setting only and copies the file to `config.toml.bak`. If the file isn't valid TOML, or is for a later version of the format, Watch Tower renames it to `config.toml.bak` and starts with the defaults. Either replaces any earlier backup. A notice tells you when this happens and shows the full path of the backup. It closes after 30 seconds, or when you dismiss it.
+If a setting has a value Watch Tower can't read, it uses the default for that setting only and copies the file to `config.toml.bak`. If the file isn't valid TOML in UTF-8, or is for a later version of the format, Watch Tower renames it to `config.toml.bak` and starts with the defaults. Either replaces any earlier backup. If the file can't be read or backed up at all, Watch Tower leaves it as it is and doesn't save your settings until you fix it and restart. A notice tells you when this happens and shows the full path of the backup. It closes after 30 seconds, or when you dismiss it.
 
 Settings that Watch Tower doesn't know, such as those of a later version, are ignored but stay in the file.
 

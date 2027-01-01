@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -249,10 +249,10 @@ impl AppState {
         }
 
         trace!("Saving the configuration");
-        let saved = state.save_dirs.as_ref().map_or_else(
-            || state.config.save_config(),
-            |dirs| state.config.save_config_in(dirs),
-        );
+        let saved = match &state.save_dirs {
+            Some(dirs) => state.config.save_config_in(dirs),
+            None => state.config.save_config(),
+        };
 
         match saved {
             Ok(()) => state.save_problem_reported = false,
