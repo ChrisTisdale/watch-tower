@@ -68,6 +68,8 @@ fn move_outside(modifiers: Modifiers, window: &Window, cx: &mut App) {
 
 /// A pointer that stays where it closed a dialog. Nothing under it looks
 /// hovered until it moves, as it points at whatever the dialog covered.
+/// The pane that gets the focus back isn't outlined until the next key press,
+/// even if a key closed the dialog.
 #[derive(Debug, Clone, Default)]
 pub struct RestingPointer {
     pressed_at: Rc<Cell<Option<Point<Pixels>>>>,
@@ -75,11 +77,6 @@ pub struct RestingPointer {
 
 impl RestingPointer {
     pub fn rest(&self, window: &Window, cx: &mut App) {
-        // Hover is hidden already, and a move would end keyboard focus styles.
-        if window.last_input_was_keyboard() {
-            return;
-        }
-
         self.pressed_at.set(Some(window.mouse_position()));
         move_outside(window.modifiers(), window, cx);
     }

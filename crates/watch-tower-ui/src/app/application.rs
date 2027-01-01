@@ -3603,6 +3603,47 @@ mod tests {
         }
     }
 
+    #[gpui_kit::test]
+    fn closing_go_to_line_with_a_key_outlines_nothing_until_the_next_key(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt;
+        let tmp = tempfile::tempdir().expect("create temporary folder");
+        let (app, cx) = open_tabs(cx, tmp.path(), &["a.log"]);
+        std::fs::write(tmp.path().join("a.log"), "line\n".repeat(50)).expect("write the log");
+        settle(cx);
+        cx.update(|window, cx| {
+            crate::commands::shortcuts::apply(cx);
+            window.activate_window();
+        });
+
+        focus_active(&app, cx);
+        let session = app
+            .read_with(cx, |app, _| app.active_session().cloned())
+            .expect("a tab is open");
+
+        for keys in ["escape", "2 0 enter"] {
+            cx.simulate_keystrokes("secondary-l");
+            settle(cx);
+            assert!(cx.update(WindowExt::has_active_dialog));
+            assert!(
+                !cx.update(|window, cx| session.focus_handle(cx).contains_focused(window, cx)),
+                "neither the log nor its search box has the focus"
+            );
+
+            cx.simulate_keystrokes(keys);
+            settle(cx);
+            assert!(!cx.update(WindowExt::has_active_dialog));
+            assert!(cx.update(|window, cx| session.focus_handle(cx).contains_focused(window, cx)));
+            assert!(
+                !cx.update(|window, _| window.last_input_was_keyboard()),
+                "{keys}"
+            );
+            assert_eq!(row_under_pointer(cx), None, "{keys}");
+
+            cx.simulate_keystrokes("down");
+            assert!(cx.update(|window, _| window.last_input_was_keyboard()));
+        }
+    }
+
     fn notifications(cx: &mut gpui_kit::VisualTestContext) -> usize {
         use gpui_kit::component::WindowExt as _;
         cx.update(|window, cx| window.notifications(cx).len())

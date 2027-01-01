@@ -121,6 +121,7 @@ impl Render for LinePrompt {
                     .child(
                         Input::new(&self.input)
                             .small()
+                            .focus_bordered(false)
                             .aria_label(translate!("go-to-line-field"))
                             .when(self.invalid, |input| input.border_color(danger)),
                     )
