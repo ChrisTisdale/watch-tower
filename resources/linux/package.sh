@@ -29,9 +29,14 @@ SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 export GLIBC_VERSION VERSION SOURCE_DATE_EPOCH
 
 mkdir -p "$out"
-for packager in deb rpm archlinux; do
+for packager in deb rpm; do
     nfpm package --config resources/linux/nfpm.yaml --packager "$packager" --target "$out"
 done
+
+# nfpm leaves the -beta.1 of a pre-release out of the version pacman sees. It
+# keeps 1.0.0beta.1, which pacman sorts before 1.0.0.
+VERSION=$(echo "$VERSION" | sed 's/-//') \
+    nfpm package --config resources/linux/nfpm.yaml --packager archlinux --target "$out"
 
 name=watch-tower-$VERSION-linux-x86_64
 staging=$(mktemp -d)
