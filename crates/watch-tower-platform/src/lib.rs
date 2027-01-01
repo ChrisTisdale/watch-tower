@@ -1,6 +1,6 @@
 /*
  * watch-tower
- * Copyright (C) 2026 Chris Tisdale
+ * Copyright (C) 2026-2027 Chris Tisdale
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -20,7 +20,8 @@
 //! runtime, [detaching](launch) from the terminal, the [endpoint](ipc) through
 //! which later launches reach the running process, bringing a window to the
 //! front for a later launch on Wayland, finding the window at the pointer on
-//! macOS, opening a file in a text [editor], and the look of the
+//! macOS, opening a file in a text [editor], [cancelling](blocked_io) the I/O
+//! of a blocked thread, and the look of the
 //! [KDE Plasma](plasma) desktop.
 //!
 //! Each platform takes the icon differently:
@@ -37,6 +38,7 @@
 //!   feature also run under X11, where the ID becomes the window class and
 //!   the icon is set on each window as well.
 
+pub mod blocked_io;
 #[cfg(target_os = "macos")]
 pub mod command_line;
 pub mod editor;
