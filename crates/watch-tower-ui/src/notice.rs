@@ -98,18 +98,23 @@ impl Notice {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn success(message: impl Into<SharedString>) -> Self {
+        Self::plain(message).with_kind(Some(NotificationType::Success))
+    }
+
     pub fn warning(message: impl Into<SharedString>) -> Self {
-        Self {
-            kind: Some(NotificationType::Warning),
-            ..Self::plain(message)
-        }
+        Self::plain(message).with_kind(Some(NotificationType::Warning))
     }
 
     pub fn error(message: impl Into<SharedString>) -> Self {
-        Self {
-            kind: Some(NotificationType::Error),
-            ..Self::plain(message)
-        }
+        Self::plain(message).with_kind(Some(NotificationType::Error))
+    }
+
+    #[must_use]
+    pub const fn with_kind(mut self, kind: Option<NotificationType>) -> Self {
+        self.kind = kind;
+        self
     }
 
     #[must_use]
